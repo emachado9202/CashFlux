@@ -50,6 +50,14 @@ async function twoBrowsers(app, browser, request, label) {
   await login(other, username, password);
   await nav(other, "/transactions");
   await expect(other.getByTestId(`txn-row-${transactionID}`)).toBeVisible({ timeout: 60000 });
+  await waitForSync(other);
+  // A new browser clones the household: its own starting data is neither
+  // uploaded nor held against the first browser's.
+  for (const page of [other, app]) {
+    await nav(page, "/accounts");
+    await nav(page, "/transactions");
+    expect((await syncState(page)).conflicts || 0).toBe(0);
+  }
   return { suffix, transactionID, other, otherContext };
 }
 
