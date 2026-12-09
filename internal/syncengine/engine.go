@@ -149,8 +149,22 @@ type Config struct {
 	ArchiveLegacyConflict func(context.Context, StoredConflict) error
 	// KeepLocalCopy keeps this device's data (localJSON) beside the server
 	// copy it is about to take (serverJSON), downloadable, before a device
-	// that never synced clones the workspace. Nothing is uploaded.
-	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte) error
+	// with no record of syncing the workspace (never synced, or its sync
+	// record was cleared) clones it. Nothing is uploaded. kept says what the
+	// copy holds, so the person can be told plainly.
+	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte, kept KeptCopy) error
+	// AppBookkeeping reports the rows the app keeps for itself that no
+	// person would judge (a "last seen" marker, say). A clash on one takes
+	// the incoming value without asking. Nil means none: every clash
+	// outside the activity log waits for the person.
+	AppBookkeeping func(table, id string) bool
+}
+
+// KeptCopy describes a device's earlier data saved before a clone.
+type KeptCopy struct {
+	// Records counts the household records the server lacks or holds
+	// differently: what the person may want to look at in the saved copy.
+	Records int
 }
 
 // Engine is the single serialized git-like sync coordinator for one workspace
@@ -266,6 +280,25 @@ func (e *Engine) MarkUntracked() error {
 	return e.state.SaveCursor(cursor)
 }
 
+// MarkReplaced records that the whole local dataset was replaced (an import,
+// a restore, or any other whole-copy apply). Like MarkUntracked, the next
+// cycle diffs the dataset against the base copy and sends its new and changed
+// records as commits; unlike it, a record the replacement lacks is not
+// deleted on the server but held for the user to decide.
+func (e *Engine) MarkReplaced() error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	cursor, err := e.loadCursor()
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
+	if cursor.Untracked && cursor.Replaced {
+		return nil
+	}
+	cursor.Untracked, cursor.Replaced = true, true
+	return e.state.SaveCursor(cursor)
+}
+
 // EnqueueRecords durably appends local record changes as one commit. A change
 // to a record waiting for a decision updates this device's version of it
 // instead: it is never pushed over the incoming version.
@@ -289,21 +322,44 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
+	base, err := e.state.LoadBase(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
 	heldIndex := make(map[RecordKey]int, len(held))
 	for i, h := range held {
 		heldIndex[h.Key()] = i
 	}
+	// A change's before-image must be what this device was expected to hold.
+	// An edit read before a pull landed and queued after it carries the old
+	// value; queued as is, it would merge against the wrong ancestor. Such a
+	// change is left to the next cycle's comparison of the store with the
+	// base copy, which sees the edit against the right value.
+	var expected *workset
+	if base != nil {
+		expected = e.newWorksetLocked(base, outbox, held)
+	}
 	var queued []store.RecordChange
-	heldChanged := false
+	heldChanged, stale := false, false
 	for _, c := range changes {
-		if i, ok := heldIndex[RecordKey{Table: c.Table, ID: c.ID}]; ok {
+		k := RecordKey{Table: c.Table, ID: c.ID}
+		if i, ok := heldIndex[k]; ok {
 			held[i].Ours = c.After
 			held[i].OursChangedAt = e.cfg.Now()
 			held[i].OursChanged = true
 			heldChanged = true
 			continue
 		}
+		if expected != nil && !expected.sameOnThisDevice(k, expected.local(k), c.Before) {
+			stale = true
+			continue
+		}
 		queued = append(queued, c)
+	}
+	if stale && !cursor.Untracked {
+		e.cfg.Logger.Info("v2 local change read before the last pull; comparing the store instead", "workspace", e.cfg.Scope.WorkspaceID)
+		cursor.Untracked = true
+		heldChanged = true // saves the cursor with the rest
 	}
 	if len(queued) > 0 {
 		outbox = EnqueueOutbox(outbox, OutboxEntry{
@@ -440,10 +496,11 @@ func (e *Engine) syncOnceLocked(ctx context.Context) error {
 		return err
 	}
 	if isOffline {
-		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, false)
+		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, false)
 		return ErrOffline
 	}
-	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, true)
+	// Records still waiting for a decision keep saying so while a cycle runs.
+	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, true)
 
 	head, err := e.ensureBaseLocked(ctx, &cursor)
 	if err != nil {
@@ -633,7 +690,9 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 			return e.cfg.LocalizeRecord(k.Table, k.ID, incoming, local)
 		}
 	}
-	w.autoResolve = autoResolvePolicy
+	w.autoResolve = func(h HeldConflict) (syncconflict.Choice, bool) {
+		return autoResolvePolicy(h, e.cfg.AppBookkeeping)
+	}
 	return w
 }
 
@@ -641,19 +700,20 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 // by itself, which no person could judge:
 //   - Activity rows are this device's own history, so a same-ID clash keeps
 //     both and anything else takes the incoming row;
-//   - app bookkeeping (appkv) and stored preferences (settingskv) already
-//     merge field by field, so only a same-field clash gets here, and it
-//     takes the incoming value, as whole-copy sync always did.
+//   - rows bookkeeping says are pure app bookkeeping (a "last seen" marker,
+//     say) take the incoming value.
 //
-// Everything else, household settings included, waits for the person.
-func autoResolvePolicy(h HeldConflict) (syncconflict.Choice, bool) {
-	switch h.Table {
-	case "audit_log":
+// Everything else waits for the person: household records, household
+// settings, and every stored preference or per-person setting, whose loss
+// someone would notice.
+func autoResolvePolicy(h HeldConflict, bookkeeping func(table, id string) bool) (syncconflict.Choice, bool) {
+	if h.Table == "audit_log" {
 		if h.Kind == syncconflict.KindCreateCreate {
 			return syncconflict.ChoiceBoth, true
 		}
 		return syncconflict.ChoiceTheirs, true
-	case "appkv", "settingskv":
+	}
+	if bookkeeping != nil && bookkeeping(h.Table, h.ID) {
 		return syncconflict.ChoiceTheirs, true
 	}
 	return "", false
@@ -681,6 +741,9 @@ func (e *Engine) commitWorksetLocked(w *workset, cursor *WorkspaceCursor, base *
 	all, err := e.state.LoadOutbox()
 	if err != nil {
 		return err
+	}
+	if w.baseSeq != cursor.AppliedSeq {
+		cursor.AppliedChangeID = w.baseChangeID
 	}
 	cursor.AppliedSeq = w.baseSeq
 	if err := e.state.SaveSyncState(e.cfg.Scope, SyncState{
@@ -739,6 +802,9 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 	if err != nil {
 		return 0, fmt.Errorf("list v2 changes: %w", err)
 	}
+	if LogRolledBack(*cursor, firstPage) {
+		return e.recloneAfterRollbackLocked(ctx, cursor)
+	}
 	head := firstPage.Head
 	if head <= cursor.AppliedSeq && !cursor.Untracked && !heldNeedsRemerge(held) {
 		return head, nil
@@ -749,8 +815,12 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 		if err != nil {
 			return head, fmt.Errorf("read this device's data: %w", err)
 		}
-		if n := w.captureUntracked(rows); n > 0 {
-			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n)
+		n, err := w.captureUntracked(rows, cursor.Replaced)
+		if err != nil {
+			return head, err
+		}
+		if n > 0 {
+			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n, "replaced", cursor.Replaced)
 		}
 	}
 	for _, h := range w.heldList() {
@@ -779,7 +849,7 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 		batches, head = n, newHead
 	}
 	cursor.ChangesSinceSnapshot += batches
-	cursor.Untracked = false
+	cursor.Untracked, cursor.Replaced = false, false
 	if err := e.commitWorksetLocked(w, cursor, base); err != nil {
 		return head, err
 	}
@@ -812,10 +882,14 @@ func (e *Engine) bootstrapFromSnapshotLocked(ctx context.Context, w *workset, si
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
-	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, since > 0); err != nil {
+	mode := serverStateExact
+	if since > 0 {
+		mode = serverStateGuarded
+	}
+	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, mode); err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
-	w.baseSeq = snap.CoversSeq
+	w.baseSeq, w.baseChangeID = snap.CoversSeq, ""
 	page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: snap.CoversSeq, Limit: e.cfg.PageLimit})
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, fmt.Errorf("list v2 changes after snapshot: %w", err)
@@ -837,9 +911,14 @@ func (e *Engine) decryptSnapshotRows(ctx context.Context, blob []byte) ([]store.
 
 // rebasePagesLocked walks the log from page onward, in order, folding this
 // device's own accepted commits and rebasing everyone else's. With
-// guardWholeCopies a whole copy that would remove most of the workspace is
-// refused (the shape of a stale device publishing an old copy).
-func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, guardWholeCopies bool) (int, int64, error) {
+// holdWholeCopyDeletes a whole copy in the log never deletes a record: what
+// it lacks is held for the user to decide (the shape of a stale device, or an
+// older app version, publishing its entire copy).
+func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopyDeletes bool) (int, int64, error) {
+	wholeCopyMode := serverStateExact
+	if holdWholeCopyDeletes {
+		wholeCopyMode = serverStateHoldDeletes
+	}
 	head := page.Head
 	pos := w.baseSeq
 	batches := 0
@@ -868,7 +947,7 @@ func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backend
 			case batch.Kind == BatchKindSnapshot:
 				var rows []store.RecordRow
 				if rows, err = store.DatasetRecords(batch.SnapshotJSON); err == nil {
-					err = w.applyServerState(rows, meta, guardWholeCopies)
+					err = w.applyServerState(rows, meta, wholeCopyMode)
 				}
 			default:
 				for _, c := range store.CoalesceChanges(batch.Changes) {
@@ -880,7 +959,7 @@ func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backend
 			if err != nil {
 				return batches, head, fmt.Errorf("rebase v2 change seq %d: %w", ch.Seq, err)
 			}
-			w.baseSeq = ch.Seq
+			w.baseSeq, w.baseChangeID = ch.Seq, ch.ChangeID
 			batches++
 		}
 		if pos >= head || len(page.Changes) == 0 {
@@ -994,7 +1073,7 @@ func (e *Engine) pushLocked(ctx context.Context, cursor *WorkspaceCursor) (bool,
 		if err := w.foldOwn(entry.ChangeID, entry.Changes, remoteMeta{Seq: resp.Seqs[i], DeviceID: e.cfg.DeviceID}); err != nil {
 			return false, err
 		}
-		w.baseSeq = resp.Seqs[i]
+		w.baseSeq, w.baseChangeID = resp.Seqs[i], entry.ChangeID
 	}
 	cursor.ChangesSinceSnapshot += len(mine)
 	return false, e.commitWorksetLocked(w, cursor, base)

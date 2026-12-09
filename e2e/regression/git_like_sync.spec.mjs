@@ -38,6 +38,17 @@ async function editPayee(page, id, value) {
 }
 
 // Two browsers signed in to one new account, both holding one transaction.
+// dismissRenamePrompt closes the "Always show ... as ...?" payee prompt, which
+// can open some seconds after an edit is saved and would cover what a test
+// clicks next.
+async function dismissRenamePrompt(page) {
+  const prompt = page.getByRole("dialog").filter({ hasText: "Always show" });
+  await expect.poll(async () => {
+    if (await prompt.isVisible().catch(() => false)) await prompt.getByRole("button", { name: "Cancel" }).click({ timeout: 2_000 }).catch(() => {});
+    return !(await prompt.isVisible().catch(() => false)) && !(await page.locator(".flip-backdrop.show").isVisible().catch(() => false));
+  }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
+}
+
 async function twoBrowsers(app, browser, request, label) {
   logSync(app, "first");
   await app.clock.setFixedTime(new Date());
@@ -139,9 +150,7 @@ test("the same field changed on two devices waits for a decision and is never pu
   } finally { await otherContext.close(); }
 });
 
-// The conflicts screen (/sync/conflicts) is built separately; remove the fixme
-// once it ships with these test ids.
-test.fixme("keeping this device's version on the conflicts screen reaches the other device", async ({ app, browser, request }) => {
+test("keeping this device's version on the conflicts screen reaches the other device", async ({ app, browser, request }) => {
   test.setTimeout(600000);
   const { suffix, transactionID, other, otherContext } = await twoBrowsers(app, browser, request, "git-resolve");
   try {
@@ -151,6 +160,7 @@ test.fixme("keeping this device's version on the conflicts screen reaches the ot
     await waitForSync(other);
     await app.context().setOffline(false);
     await expect(app.getByTestId("sync-conflicts-badge")).toBeVisible({ timeout: 90000 });
+    await dismissRenamePrompt(app);
     await app.getByTestId("sync-conflicts-badge").click();
     const row = app.getByTestId(`sync-conflict-row-transactions-${transactionID}`);
     await expect(row).toBeVisible({ timeout: 30000 });

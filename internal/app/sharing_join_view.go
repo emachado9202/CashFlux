@@ -8,10 +8,10 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"syscall/js"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/prefs"
 	"github.com/monstercameron/CashFlux/internal/sharedws"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
@@ -149,8 +149,8 @@ func joinDecision(record func() error, refresh func()) {
 // the flow leaves the connect step.
 var joinConnectChecks int
 
-// joinReloadsKey counts, for this browser tab, the reloads the connect step
-// made to pick up a newer saved household (sessionStorage survives them).
+// joinReloadsKey counts the reloads the connect step made to pick up a newer
+// saved household.
 const joinReloadsKey = "cashflux:join:reloads"
 
 // connectForJoin runs one connect check (see nextJoinConnect): it turns sync
@@ -168,8 +168,7 @@ func connectForJoin(atom state.Atom[prefs.Prefs]) string {
 	switch plan.Action {
 	case joinConnectReload:
 		sharingLog().Info("this page's household is out of date; reloading to turn sync on for joining")
-		setJoinReloads(joinReloads() + 1)
-		reloadPage()
+		setJoinReloadsThen(joinReloads()+1, reloadPage)
 	case joinConnectEnable:
 		enableSyncForJoin(atom, p)
 	case joinConnectWait:
@@ -198,28 +197,34 @@ func endJoinConnect(phase joinPhase) {
 }
 
 func joinReloads() int {
-	store := js.Global().Get("sessionStorage")
-	if !store.Truthy() {
-		return 0
-	}
-	raw := store.Call("getItem", joinReloadsKey)
-	if raw.Type() != js.TypeString {
-		return 0
-	}
-	n, _ := strconv.Atoi(raw.String())
+	n, _ := strconv.Atoi(browserstore.GetString(joinReloadsKey))
 	return n
 }
 
+// setJoinReloads keeps the count in browserstore, which survives the reloads
+// it counts. It is a plain counter, nothing personal (stored unencrypted, so
+// it reads the same while the device is locked), and it is cleared as soon
+// as the flow leaves the connect step.
 func setJoinReloads(n int) {
-	store := js.Global().Get("sessionStorage")
-	if !store.Truthy() {
-		return
-	}
 	if n == 0 {
-		store.Call("removeItem", joinReloadsKey)
+		browserstore.Remove(joinReloadsKey)
 		return
 	}
-	store.Call("setItem", joinReloadsKey, strconv.Itoa(n))
+	browserstore.Set(joinReloadsKey, strconv.Itoa(n))
+}
+
+// setJoinReloadsThen saves the count and runs then only once the save is
+// durable, so a reload can never outrun the count that bounds it. If the
+// save fails, then does not run: no reload happens, and the next connect
+// check tries again.
+func setJoinReloadsThen(n int, then func()) {
+	browserstore.SetDurable(joinReloadsKey, strconv.Itoa(n), func(err error) {
+		if err != nil {
+			sharingLog().Warn("could not save the join reload count; not reloading", "err", err)
+			return
+		}
+		then()
+	})
 }
 
 // reloadJoinPage is the person's own "reload" on the connect step: it

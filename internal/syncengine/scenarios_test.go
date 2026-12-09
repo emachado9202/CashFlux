@@ -262,8 +262,22 @@ func TestIncidentReplayWithUnknownStaleDeviceUploadsNoDeletes(t *testing.T) {
 	}
 	a.sync()
 	assertIncidentDataPresent(t, a, b)
+	// With no record of what B last synced, its record the server lacks may
+	// be new or a deletion it missed: it waits for B's decision ("add this?").
+	if a.has("categories", "cat-from-b") {
+		t.Fatal("a record of unknown origin was sent without a decision")
+	}
+	held := b.held()
+	if len(held) != 1 || held[0].ID != "cat-from-b" || held[0].Kind != syncconflict.KindEditDelete || held[0].Base != nil || held[0].Theirs != nil {
+		t.Fatalf("held = %+v, want cat-from-b as an add-this decision", held)
+	}
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{{Table: "categories", ID: "cat-from-b", Choice: syncconflict.ChoiceOurs}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
 	if !a.has("categories", "cat-from-b") {
-		t.Fatal("B's own new record did not reach A")
+		t.Fatal("B's record did not reach A once B chose to add it")
 	}
 	assertConverged(t, a, b)
 }
@@ -455,7 +469,7 @@ func TestLogTruncationBootstrapsFromSnapshot(t *testing.T) {
 	assertConverged(t, a, b)
 }
 
-func TestOlderClientWholeCopyIsTakenAsServerStateButNeverWipesData(t *testing.T) {
+func TestOlderClientWholeCopyNeverDeletesItHoldsWhatItLacks(t *testing.T) {
 	server, a, b := twoDevices(t)
 	for i := 0; i < 30; i++ {
 		i := i
@@ -463,24 +477,61 @@ func TestOlderClientWholeCopyIsTakenAsServerStateButNeverWipesData(t *testing.T)
 	}
 	a.sync()
 	b.sync()
-	// An older client publishes its whole copy: one renamed account.
+	// An older client publishes its whole copy: one renamed account. Its
+	// edits arrive like any other edit.
 	ds, _ := a.local.ExportRedactedJSON()
 	renamed := strings.Replace(string(ds), `"name": "Checking"`, `"name": "Old client name"`, 1)
 	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "old-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: json.RawMessage(renamed)})
 	b.sync()
 	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Old client name" {
-		t.Fatalf("a whole copy was not taken as the server state: %q", acc.Name)
+		t.Fatalf("an edit in a whole copy was not taken: %q", acc.Name)
 	}
-	// A stale older client publishes a copy missing most categories.
+	if len(b.held()) != 0 {
+		t.Fatalf("a whole copy lacking nothing held %d records", len(b.held()))
+	}
+	// A stale older client publishes a copy missing every bulk category and
+	// with an older account name.
 	stale := newSQLiteLocalAdapter(t)
 	seedHousehold(t, stale.db)
 	staleJSON, _ := stale.ExportRedactedJSON()
 	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "stale-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: staleJSON})
-	if err := b.engine.SyncOnce(context.Background()); err == nil {
-		t.Fatal("a whole copy removing most of the workspace was applied")
+	allDeletes := func() int { return len(deletesFrom(t, server, "a")) + len(deletesFrom(t, server, "b")) }
+	deletesBefore := allDeletes()
+	for _, d := range []*testDevice{a, b} {
+		d.sync()
+		d.assertInvariant()
+		for i := 0; i < 30; i++ {
+			if !d.has("categories", fmt.Sprintf("bulk-%d", i)) {
+				t.Fatalf("%s: a whole copy deleted bulk-%d", d.name, i)
+			}
+		}
+		held := d.held()
+		if len(held) != 30 {
+			t.Fatalf("%s: held %d records, want the 30 the copy lacks", d.name, len(held))
+		}
+		for _, h := range held {
+			if h.Kind != syncconflict.KindEditDelete || h.Theirs != nil || h.Ours == nil {
+				t.Fatalf("%s: %s/%s held as %s (theirs %s), want an edit-delete with only this device's copy", d.name, h.Table, h.ID, h.Kind, h.Theirs)
+			}
+		}
 	}
-	if !b.has("categories", "bulk-29") {
-		t.Fatal("data was removed")
+	if got := allDeletes(); got != deletesBefore {
+		t.Fatalf("holding a whole copy's missing records pushed %d deletes", got-deletesBefore)
+	}
+	// The user decides: keep one, accept the removal of another.
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{
+		{Table: "categories", ID: "bulk-0", Choice: syncconflict.ChoiceOurs},
+		{Table: "categories", ID: "bulk-1", Choice: syncconflict.ChoiceTheirs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.assertInvariant()
+	b.sync()
+	if !b.has("categories", "bulk-0") || b.has("categories", "bulk-1") {
+		t.Fatal("the decisions were not applied on the deciding device")
+	}
+	if len(b.held()) != 28 {
+		t.Fatalf("held %d after two decisions, want 28", len(b.held()))
 	}
 }
 
@@ -650,22 +701,48 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func TestAppBookkeepingClashTakesTheIncomingValue(t *testing.T) {
-	_, a, b := twoDevices(t)
-	put := func(v string) func(db *store.SQLiteStore) error {
-		return func(db *store.SQLiteStore) error {
-			return db.ReplayChanges([]store.RecordChange{{Table: "appkv", ID: "cashflux:last-screen", After: json.RawMessage(fmt.Sprintf("%q", v))}})
-		}
+func TestOnlyAppBookkeepingClashesSettleWithoutAsking(t *testing.T) {
+	bookkeeping := func(c *Config) {
+		c.AppBookkeeping = func(table, id string) bool { return table == "appkv" && id == "cashflux:notify:lastSeen" }
 	}
-	a.edit(put("budgets"))
-	a.sync()
-	b.edit(put("goals"))
-	b.sync()
-	if len(b.held()) != 0 {
-		t.Fatalf("app bookkeeping was held for a decision: %+v", b.held())
+	tests := []struct {
+		name     string
+		table    string
+		id       string
+		wantHeld bool
+	}{
+		{name: "a last-seen marker takes the incoming value", table: "appkv", id: "cashflux:notify:lastSeen"},
+		{name: "a stored preference waits for the person", table: "settingskv", id: "cashflux:prefs", wantHeld: true},
+		{name: "a person's saved app data waits for the person", table: "appkv", id: "cashflux:subs:confirmed", wantHeld: true},
 	}
-	a.sync()
-	assertConverged(t, a, b)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newMemBlobSyncServer()
+			a := newDevice(t, server, "A", bookkeeping)
+			seedHousehold(t, a.local.db)
+			a.sync()
+			b := newDevice(t, server, "B", fresh, bookkeeping)
+			b.sync()
+			put := func(v string) func(db *store.SQLiteStore) error {
+				return func(db *store.SQLiteStore) error {
+					raw, _ := json.Marshal(fmt.Sprintf(`{"value":%q}`, v))
+					return db.ReplayChanges([]store.RecordChange{{Table: tc.table, ID: tc.id, After: raw}})
+				}
+			}
+			a.edit(put("from A"))
+			a.sync()
+			b.edit(put("from B"))
+			b.sync()
+			if got := len(b.held()) == 1; got != tc.wantHeld {
+				t.Fatalf("held = %+v, want held %v", b.held(), tc.wantHeld)
+			}
+			if tc.wantHeld {
+				return
+			}
+			a.sync()
+			assertConverged(t, a, b)
+		})
+	}
 }
 
 // A device that never synced this workspace but already holds data of its
@@ -691,7 +768,10 @@ func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
 			a.sync()
 			var kept [][]byte
 			b := newDevice(t, server, "B", func(c *Config) {
-				c.KeepLocalCopy = func(_ context.Context, local, _ []byte) error {
+				c.KeepLocalCopy = func(_ context.Context, local, _ []byte, copy KeptCopy) error {
+					if copy.Records != 1 {
+						t.Errorf("kept copy reports %d differing records, want 1", copy.Records)
+					}
 					kept = append(kept, local)
 					return tc.archiveErr
 				}
@@ -796,5 +876,143 @@ func TestDeviceFieldsStayOnTheirDevice(t *testing.T) {
 	}
 	if len(a.held())+len(b.held()) != 0 {
 		t.Fatal("a device field was held as a conflict")
+	}
+}
+
+// TestEditReadBeforeAPullIsComparedAgainstTheRightValue pins H2: an edit whose
+// before-image was read before a pull landed, and queued after it, is not
+// queued with that stale before-image (which would merge against the wrong
+// ancestor and raise a false conflict). The store comparison sends it instead.
+func TestEditReadBeforeAPullIsComparedAgainstTheRightValue(t *testing.T) {
+	_, a, b := twoDevices(t)
+	staleBefore := json.RawMessage(b.rows()["accounts/acc-1"])
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "A1") })
+	a.sync()
+	b.sync() // the pull lands A1 on B
+	// B's edit was read before that pull: its before-image is the old record.
+	var change store.RecordChange
+	func() {
+		acc, _, _ := b.local.db.GetAccount("acc-1")
+		acc.Institution = "Changed on B"
+		if err := b.local.db.PutAccount(acc); err != nil {
+			t.Fatal(err)
+		}
+		change = store.RecordChange{Table: "accounts", ID: "acc-1", Before: staleBefore, After: json.RawMessage(b.rows()["accounts/acc-1"])}
+	}()
+	if err := b.engine.EnqueueRecords("b-stale", []store.RecordChange{change}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range b.outbox() {
+		for _, c := range e.Changes {
+			if string(c.Before) == string(staleBefore) {
+				t.Fatal("an edit was queued with a before-image older than the base copy")
+			}
+		}
+	}
+	// Meanwhile A renames again; B's edit touches another field.
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "A3") })
+	a.sync()
+	b.sync()
+	a.sync()
+	if len(b.held()) != 0 {
+		t.Fatalf("a stale before-image raised a false conflict: %+v", b.held())
+	}
+	for _, d := range []*testDevice{a, b} {
+		acc, _, _ := d.local.db.GetAccount("acc-1")
+		if acc.Name != "A3" || acc.Institution != "Changed on B" {
+			t.Fatalf("%s: acc-1 = %q / %q, want A's name and B's institution", d.name, acc.Name, acc.Institution)
+		}
+	}
+}
+
+// TestImportedCopySendsItsRecordsButHoldsWhatItLacks pins H1: replacing the
+// whole dataset (an import or restore) sends the copy's new and changed
+// records, but a record the copy lacks is held for the user, never deleted on
+// the server.
+func TestImportedCopySendsItsRecordsButHoldsWhatItLacks(t *testing.T) {
+	server, a, b := twoDevices(t)
+	// The backup B will restore: the household before cat-new existed, with
+	// the account renamed and one category of its own.
+	backup := newSQLiteLocalAdapter(t)
+	seedHousehold(t, backup.db)
+	if err := renameAccount(backup.db, "acc-1", "From the backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := addCategory(backup.db, "cat-backup", "Only in the backup"); err != nil {
+		t.Fatal(err)
+	}
+	backupJSON, err := backup.ExportRedactedJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-new", "Added on A") })
+	a.sync()
+	b.sync()
+	deletesBefore := len(deletesFrom(t, server, "B"))
+
+	if err := b.local.ApplyRemoteSnapshot(backupJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.engine.MarkReplaced(); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
+
+	if got := len(deletesFrom(t, server, "B")); got != deletesBefore {
+		t.Fatalf("restoring a backup pushed %d deletes", got-deletesBefore)
+	}
+	if !a.has("categories", "cat-new") {
+		t.Fatal("a record the backup lacked was deleted on another device")
+	}
+	if !a.has("categories", "cat-backup") {
+		t.Fatal("a record only in the backup was not sent")
+	}
+	if acc, _, _ := a.local.db.GetAccount("acc-1"); acc.Name != "From the backup" {
+		t.Fatalf("a record the backup changed was not sent: %q", acc.Name)
+	}
+	var held *HeldConflict
+	for _, h := range b.held() {
+		if h.Table == "categories" && h.ID == "cat-new" {
+			h := h
+			held = &h
+		}
+	}
+	if held == nil || held.Kind != syncconflict.KindDeleteEdit || held.Ours != nil || held.Theirs == nil {
+		t.Fatalf("the record the backup lacks was not held as a decision: %+v", b.held())
+	}
+	if b.has("categories", "cat-new") {
+		t.Fatal("the held record should stay as the backup left it until decided")
+	}
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{{Table: "categories", ID: "cat-new", Choice: syncconflict.ChoiceTheirs}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	if !b.has("categories", "cat-new") {
+		t.Fatal("keeping the server's record did not bring it back")
+	}
+	a.sync()
+	assertConverged(t, a, b)
+}
+
+// A record waiting for a decision keeps its plain-English status through
+// every later cycle, including the moment a new cycle starts.
+func TestWaitingDecisionStaysInTheStatusWhileSyncing(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.sync()
+	var seen []StatusSnapshot
+	b.engine.cfg.OnStatus = func(s StatusSnapshot) { seen = append(seen, s) }
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	seen = nil
+	b.sync()
+	if len(seen) == 0 {
+		t.Fatal("no status was published")
+	}
+	for _, s := range seen {
+		if s.Conflicts == 1 && s.Message != ConflictsMessage(1) {
+			t.Errorf("%s status with a waiting decision says %q, want %q", s.Phase, s.Message, ConflictsMessage(1))
+		}
 	}
 }

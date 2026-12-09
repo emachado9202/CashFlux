@@ -9,6 +9,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
 	"github.com/monstercameron/CashFlux/internal/syncmerge"
 )
 
@@ -30,8 +31,12 @@ import (
 //     before): the server copy becomes the base, and
 //     the device's differences are merged in record by record. With no
 //     trusted ancestor a difference never deletes anything: a record only the
-//     server has is taken, one only this device has is offered as a create,
-//     and one both have with different content is held for a decision.
+//     server has is taken, and one only this device has, or one both have
+//     with different content, is held for a decision.
+//
+// Records already held for a decision stay held through every case but the
+// clone (whose earlier data is kept as a copy): only their incoming side is
+// refreshed from the server.
 //
 // It returns the server head when it had to read it, else the applied seq.
 func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) (int64, error) {
@@ -54,6 +59,10 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	if err != nil {
 		return 0, err
 	}
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
+	if err != nil {
+		return 0, err
+	}
 	scoped := OutboxForScope(all, e.cfg.Scope)
 	var records []OutboxEntry
 	hadWholeCopy := false
@@ -73,14 +82,15 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			e.cfg.Logger.Info("v2 upgraded to git-like sync from a clean copy", "workspace", e.cfg.Scope.WorkspaceID, "seq", cursor.AppliedSeq)
 			clean.Seq = cursor.AppliedSeq
 			return cursor.AppliedSeq, e.state.SaveSyncState(e.cfg.Scope, SyncState{
-				Cursor: *cursor,
-				Base:   clean,
-				Outbox: replaceScopeOutbox(all, e.cfg.Scope, records),
+				Cursor:    *cursor,
+				Base:      clean,
+				Outbox:    replaceScopeOutbox(all, e.cfg.Scope, records),
+				Conflicts: held,
 			})
 		}
 	}
 
-	server, head, err := e.serverStateLocked(ctx)
+	server, head, headChangeID, err := e.serverStateLocked(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -88,12 +98,17 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	if err != nil {
 		return 0, fmt.Errorf("read this device's data: %w", err)
 	}
-	w := e.newWorksetLocked(nil, nil, nil)
-	w.baseSeq = head
+	w := e.newWorksetLocked(nil, nil, held)
+	w.baseSeq, w.baseChangeID = head, headChangeID
+	if cursor.AppliedSeq == head {
+		cursor.AppliedChangeID = headChangeID
+	}
 	switch {
 	case head == 0:
 		e.cfg.Logger.Info("v2 first device: offering every record as a commit", "workspace", e.cfg.Scope.WorkspaceID, "records", len(actual))
-		w.captureUntracked(actual)
+		if _, err := w.captureUntracked(actual, false); err != nil {
+			return 0, err
+		}
 	case cursor.AppliedSeq == 0 && len(records) > 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
 		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
 		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
@@ -106,7 +121,11 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		if err := e.keepPreCloneCopyLocked(ctx, server, actual); err != nil {
 			return 0, err
 		}
-		e.cfg.Logger.Info("v2 new device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server), "dropped queued", len(records))
+		e.cfg.Logger.Info("v2 new device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server), "dropped queued", len(records), "dropped held", len(w.held))
+		if len(w.held) > 0 {
+			w.held = map[RecordKey]*HeldConflict{}
+			w.changedHeld = true
+		}
 		dataset, err := store.RecordsDataset(server)
 		if err != nil {
 			return 0, err
@@ -115,22 +134,21 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			return 0, fmt.Errorf("apply the server copy: %w", err)
 		}
 		// The applied copy is the server copy as this device stores it: with
-		// its own preferences and the rows loading adds. That is the base, so
+		// its own preferences and the rows loading adds. The base keeps the
+		// server's values; this device's view of them is noted beside it, so
 		// none of those differences is ever pushed as an edit.
 		applied, err := e.local.Records()
 		if err != nil {
 			return 0, fmt.Errorf("read the applied server copy: %w", err)
 		}
-		if err := e.adoptServerState(w, applied, nil, nil, adoptBaseOnly); err != nil {
-			return 0, err
-		}
+		w.adoptAppliedCopy(server, applied)
 	default:
 		e.cfg.Logger.Info("v2 merging this device's data into the server copy", "workspace", e.cfg.Scope.WorkspaceID, "local", len(actual), "server", len(server), "queued", len(records))
 		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptMergeAll); err != nil {
 			return 0, err
 		}
 	}
-	cursor.SnapshotSeq, cursor.ChangesSinceSnapshot, cursor.Untracked = 0, 0, false
+	cursor.SnapshotSeq, cursor.ChangesSinceSnapshot, cursor.Untracked, cursor.Replaced = 0, 0, false, false
 	if err := e.commitWorksetLocked(w, cursor, nil); err != nil {
 		return 0, err
 	}
@@ -189,7 +207,7 @@ func (e *Engine) keepPreCloneCopyLocked(ctx context.Context, server, actual []st
 	if err != nil {
 		return err
 	}
-	if err := e.cfg.KeepLocalCopy(ctx, local, serverJSON); err != nil {
+	if err := e.cfg.KeepLocalCopy(ctx, local, serverJSON, KeptCopy{Records: own}); err != nil {
 		return fmt.Errorf("keep this device's earlier copy before taking the server copy: %w", err)
 	}
 	e.cfg.Logger.Info("v2 new device: kept this device's earlier copy", "workspace", e.cfg.Scope.WorkspaceID, "records", own)
@@ -292,7 +310,7 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 			}
 			theirs = localized
 		}
-		w.base[k] = theirs
+		w.setBase(k, r.Value, theirs)
 	}
 	if mode == adoptBaseOnly {
 		return nil
@@ -307,7 +325,14 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		}
 	}
 	for _, k := range keys {
-		ours, theirs := have[k], w.base[k]
+		if h, ok := w.held[k]; ok {
+			// Still waiting for the person: refresh only the incoming side,
+			// and merge again next cycle in case they now agree.
+			h.Theirs, h.OursChanged = w.serverView(k), true
+			w.changedHeld = true
+			continue
+		}
+		ours, theirs := have[k], w.local(k)
 		if syncmerge.Equal(ours, theirs) {
 			continue
 		}
@@ -315,6 +340,18 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		ancestor, queued := anc[k]
 		if mode == adoptQueuedOnly && !queued {
 			// Not this device's work: the record becomes the server's.
+			continue
+		}
+		if !queued && theirs == nil && ours != nil && !deviceStateTables[k.Table] {
+			// A household record only this device holds, with nothing to say
+			// whether it is new here or was deleted elsewhere since: sending
+			// it would bring a deletion back. The person decides ("add this?").
+			h := &HeldConflict{
+				Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditDelete,
+				Ours: ours, OursChangedAt: w.now(), TheirsChangedAt: w.now(),
+			}
+			w.held[k] = h
+			w.changedHeld = true
 			continue
 		}
 		r := syncmerge.Merge(ancestor, ours, theirs)
@@ -340,30 +377,30 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 // serverStateLocked reads the server state at its head: the newest snapshot
 // plus every change after it, each whole copy in the log taken as the server
 // state at its sequence.
-func (e *Engine) serverStateLocked(ctx context.Context) ([]store.RecordRow, int64, error) {
+func (e *Engine) serverStateLocked(ctx context.Context) ([]store.RecordRow, int64, string, error) {
 	w := e.newWorksetLocked(nil, nil, nil)
 	w.localize, w.autoResolve = nil, nil
 	page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: 0, Limit: e.cfg.PageLimit})
 	if err != nil {
-		return nil, 0, fmt.Errorf("list v2 changes: %w", err)
+		return nil, 0, "", fmt.Errorf("list v2 changes: %w", err)
 	}
 	if page.Head == 0 {
-		return nil, 0, nil
+		return nil, 0, "", nil
 	}
 	if DetectLogTruncation(0, page.Head, page.Changes) {
 		if page, err = e.bootstrapFromSnapshotLocked(ctx, w, 0); err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 	} else if snap, err := e.transport.GetSnapshot(ctx, backendrpc.GetSnapshotRequest{Workspace: e.cfg.Scope.WorkspaceID}); err == nil && snap.Found && snap.CoversSeq > 0 {
 		// Starting from the newest snapshot keeps a clone fast.
 		if page, err = e.bootstrapFromSnapshotLocked(ctx, w, 0); err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 	}
 	// Whole copies in the log are the server state at their sequence; a
 	// clone takes them as they are.
 	if _, _, err := e.rebasePagesLocked(ctx, w, page, false); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
-	return w.baseCopy(BaseCopy{}).Records, w.baseSeq, nil
+	return w.baseCopy(BaseCopy{}).Records, w.baseSeq, w.baseChangeID, nil
 }

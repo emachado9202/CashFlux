@@ -131,8 +131,8 @@ func TestMigrateV22ToV23AddsSharingSchemaAndKeepsChanges(t *testing.T) {
 	}
 	defer s.Close()
 	var version int
-	if err := s.db.QueryRow(`SELECT version FROM schema_meta WHERE id=1`).Scan(&version); err != nil || version != 23 {
-		t.Fatalf("schema version = %d, %v; want 23", version, err)
+	if err := s.db.QueryRow(`SELECT version FROM schema_meta WHERE id=1`).Scan(&version); err != nil || version != CurrentServerSchemaVersion {
+		t.Fatalf("schema version = %d, %v; want %d", version, err, CurrentServerSchemaVersion)
 	}
 	for _, table := range []string{"account_keys", "workspace_members", "workspace_invites", "workspace_key_wraps"} {
 		var name string

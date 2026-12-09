@@ -78,6 +78,7 @@ func TestCloudConflictReviewRendersV2DiffAndMergeAction(t *testing.T) {
 }
 
 func TestHostedHydrationWakeSyncAndManualSyncDoNotDeadlockOnPushBlocked(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	oldPull, oldWake := hostedPullWorkspaceRPC, lastWakeAt
 	t.Cleanup(func() {
@@ -162,6 +163,7 @@ func TestIdleAutosaveDuringHostedHydrationDoesNotRaiseUnsavedBanner(t *testing.T
 // explanation: it used to leave "syncing" on screen forever after the first-sync
 // button, because neither engine ran to replace it.
 func TestSampleDatasetRefusedSyncSettlesInsteadOfSpinning(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	if err := appstate.Init(nil, false); err != nil {
 		t.Fatalf("appstate.Init: %v", err)

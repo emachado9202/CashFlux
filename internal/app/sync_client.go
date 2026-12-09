@@ -857,6 +857,11 @@ var (
 )
 
 func pushActiveWorkspaceToBackend(dataset []byte, updatedAt time.Time) {
+	if !wholeCopySyncAllowed() {
+		// Record-level sync sends this edit; a whole copy would overwrite
+		// every other device's work with this device's view of the household.
+		return
+	}
 	if syncApplyPaused || activeWorkspaceIsMemberShared() {
 		// A workspace shared with this account syncs through v2 only; a v1
 		// snapshot would copy the household into this account's storage.
@@ -1069,6 +1074,11 @@ func requestBackendSyncNow() {
 		requestV2Sync()
 		return
 	}
+	if !wholeCopySyncAllowed() {
+		// No engine yet (locked store, no scope): wait for it rather than
+		// fall back to whole copies.
+		return
+	}
 	if app := appstate.Default; app != nil {
 		if dataset, err := app.ExportJSONRedacted(); err == nil {
 			pushActiveWorkspaceToBackend(dataset, time.Now().UTC())
@@ -1116,6 +1126,12 @@ func forceBackendResyncActiveWorkspace() {
 // content hash so flushBackendSyncQueue performs its create-before-blobs seed
 // path instead of sending artifact blobs to a workspace that does not exist.
 func forceBackendSeedActiveWorkspace() {
+	if !wholeCopySyncAllowed() {
+		// Record-level sync seeds an empty server itself: every record on
+		// this device goes up as a new record.
+		requestV2Sync()
+		return
+	}
 	r := loadRegistry()
 	w, ok := r.Active()
 	if !ok {
@@ -1135,6 +1151,10 @@ func flushBackendSyncQueue() {
 	}
 	pr := uistate.LoadPrefs().Normalize()
 	if !backendConnectionActive(pr) {
+		return
+	}
+	if !wholeCopySyncAllowed() {
+		retireWholeCopyQueue()
 		return
 	}
 	if !requireDatasetEncryption() {
@@ -1758,6 +1778,26 @@ func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 		markHostedHydrationError("CashFlux could not find the workspace to open. Reload this page and retry.")
 		return
 	}
+	if !wholeCopySyncAllowed() {
+		// Record-level sync owns this workspace. A whole copy from the server
+		// is never applied here: it may be older than what other devices have
+		// since recorded, and applying it is how a stale copy wins.
+		if !hostedHydrationRequired() {
+			requestV2Sync()
+			return
+		}
+		hydrateHostedThroughEngine(pr, reloadOnApply)
+		return
+	}
+	pullLegacyWholeCopy(pr, r, w, reloadOnApply, false)
+}
+
+// pullLegacyWholeCopy downloads and, when the rules allow, applies the
+// account's whole-copy (v1) snapshot. It runs for an older server without
+// record-level sync, and once for a hosted first open whose record-level log
+// is empty (seedOnly): there the older copy is the only place the household
+// exists, and record-level sync then sends its records as new records.
+func pullLegacyWholeCopy(pr prefs.Prefs, r workspace.Registry, w workspace.Workspace, reloadOnApply, seedOnly bool) {
 	requestedOwner := signedInUserID()
 	pullWorkspaceID := w.ID
 	pullMu.Lock()
@@ -1919,6 +1959,13 @@ func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 		// An established household on this device is authoritative. A newer
 		// legacy server timestamp must not replace it; resolve any divergence
 		// through the same preserved, version-checked client-first path.
+		if localIsUsers && seedOnly {
+			// The one-time older-copy load is only for a browser with nothing
+			// of its own; record-level sync takes it from here.
+			markHostedHydrationReady()
+			requestV2Sync()
+			return
+		}
 		if localIsUsers {
 			if !cryptobox.IsEnvelope(resp.Dataset) && !datasetEncryptionActive() {
 				meta.LegacyPlaintext, meta.Server = true, currentDatasetServerID()
@@ -2031,6 +2078,11 @@ func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 			logSyncError("backend sync import failed", err)
 			markHostedHydrationError("CashFlux could not import your server data.")
 			return
+		}
+		if seedOnly {
+			// Record-level sync compares this device with its (empty) base copy
+			// and sends every loaded record as a new record.
+			untrackedLocalChange, untrackedLocalReplace = true, true
 		}
 		if allowed, reason := syncstate.CheckPullScope(pulledWorkspaceID, activeWorkspaceID(), requestedOwner, signedInUserID()); !allowed {
 			syncApplyPaused = false
@@ -2449,6 +2501,10 @@ func refreshConflictBackupFromLive(app *appstate.App, item queuedSyncMutation) (
 // import — so the stash is never lost due to a mid-operation failure. Called by
 // SyncConflictHost's "Use server version" action. (C309 / #464)
 func resolveConflictUseServer() {
+	if !wholeCopySyncAllowed() {
+		// Held record conflicts are resolved one by one in the conflict view.
+		return
+	}
 	pr := uistate.LoadPrefs().Normalize()
 	if !backendConnectionActive(pr) {
 		return
@@ -2567,6 +2623,9 @@ func resolveConflictUseServer() {
 }
 
 func enqueueSyncMutation(item queuedSyncMutation) {
+	if !wholeCopySyncAllowed() {
+		return
+	}
 	item.PageID = currentSyncPageID()
 	item.AncestorHash = ""
 	upsertQueuedSyncMutation(item)

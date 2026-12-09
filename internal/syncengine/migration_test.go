@@ -5,6 +5,7 @@ package syncengine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/store"
@@ -80,14 +81,16 @@ func TestUnknownUpgradeMergesWithoutDeletingOrOverwriting(t *testing.T) {
 	}
 	// With no trusted ancestor, every record both sides hold differently
 	// waits for a decision (B's stale copy of acc-1 included); nothing is
-	// overwritten silently in either direction.
+	// overwritten silently in either direction. A record only B holds may be
+	// new or a deletion B missed, so it waits too ("add this?").
 	held := b.held()
-	if len(held) != 2 || held[0].ID != "acc-1" || held[1].ID != "cat-1" || held[0].Kind != syncconflict.KindCreateCreate {
+	if len(held) != 3 || held[0].ID != "acc-1" || held[1].ID != "acc-b" || held[2].ID != "cat-1" ||
+		held[0].Kind != syncconflict.KindCreateCreate || held[1].Kind != syncconflict.KindEditDelete || held[1].Theirs != nil {
 		t.Fatalf("held = %+v", held)
 	}
 	a.sync()
-	if !a.has("accounts", "acc-b") || !b.has("accounts", "acc-a") {
-		t.Fatal("records only one side had did not reach the other")
+	if a.has("accounts", "acc-b") || !b.has("accounts", "acc-a") {
+		t.Fatal("B's undecided record was sent, or A's new record did not reach B")
 	}
 	if c, _, _ := a.local.db.GetCategory("cat-1"); c.Name != "Groceries" {
 		t.Fatalf("B's undecided version reached A: %q", c.Name)
@@ -98,6 +101,7 @@ func TestUnknownUpgradeMergesWithoutDeletingOrOverwriting(t *testing.T) {
 	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{
 		{Table: "accounts", ID: "acc-1", Choice: syncconflict.ChoiceTheirs},
 		{Table: "categories", ID: "cat-1", Choice: syncconflict.ChoiceOurs},
+		{Table: "accounts", ID: "acc-b", Choice: syncconflict.ChoiceOurs},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -163,4 +167,45 @@ func TestJoinedMemberWithoutEditsClonesTheHousehold(t *testing.T) {
 		t.Fatalf("the member uploaded %d batches", n)
 	}
 	assertConverged(t, owner, member)
+}
+
+// A device whose base copy is lost while a record waits for a decision
+// rebuilds the base from the server and keeps the decision waiting: the
+// record is not merged away, sent, or overwritten.
+func TestBaseRebuildKeepsRecordsWaitingForADecision(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error {
+		acc, _, _ := db.GetAccount("acc-1")
+		acc.Name, acc.Institution = "From A", "Bank from A"
+		return db.PutAccount(acc)
+	})
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	if len(b.held()) != 1 || strings.Join(b.held()[0].ConflictingFields, ",") != "name" {
+		t.Fatalf("setup: held = %+v", b.held())
+	}
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A again") })
+	a.sync()
+	delete(b.state.bases, testScope)
+	before := batchesFrom(t, server, "B")
+	b.sync()
+	held := b.held()
+	if len(held) != 1 || held[0].ID != "acc-1" {
+		t.Fatalf("held after the rebuild = %+v", held)
+	}
+	if !strings.Contains(string(held[0].Ours), "From B") || !strings.Contains(string(held[0].Theirs), "From A again") {
+		t.Fatalf("held sides after the rebuild: ours %s, theirs %s", held[0].Ours, held[0].Theirs)
+	}
+	// The decision keeps its real ancestor: only the name is in question,
+	// the institution A changed alone still merges.
+	if got := strings.Join(held[0].ConflictingFields, ","); got != "name" || held[0].Base == nil {
+		t.Fatalf("the rebuilt decision lost its ancestor: fields %q, base %s", got, held[0].Base)
+	}
+	if got := batchesFrom(t, server, "B"); got != before {
+		t.Fatalf("B sent %d batches while the record waited for a decision", got-before)
+	}
+	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "From B" {
+		t.Fatalf("B's undecided version was replaced: %q", acc.Name)
+	}
 }

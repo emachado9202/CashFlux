@@ -596,7 +596,7 @@ func (v2BrowserStateStore) ClearLegacyConflict(scope conflictcheckpoint.Scope) e
 // server copy. It stays on this device, encrypted, and is never published, so
 // unlike a conflict archive it needs no verified dataset owner: a device that
 // never synced has not been claimed by any account yet.
-func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte) error {
+func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte, kept syncengine.KeptCopy) error {
 	app := appstate.Default
 	if current, ok := currentV2Scope(); !ok || !current.Same(scope) || app == nil || tabSuperseded() {
 		return errors.New("workspace changed before this device's copy was kept")
@@ -623,7 +623,7 @@ func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local,
 	if err := saveV2ConflictArchive(ctx, scope, complete, preview); err != nil {
 		return err
 	}
-	uistate.PostNotice(uistate.T("sync.keptLocalCopy"), false)
+	uistate.PostNotice(uistate.TN("sync.keptLocalCopy.one", "sync.keptLocalCopy.other", kept.Records), false)
 	return nil
 }
 
@@ -733,8 +733,9 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		ArchiveLegacyConflict: func(ctx context.Context, c syncengine.StoredConflict) error {
 			return preserveV2Conflict(ctx, c, c.LocalJSON)
 		},
-		KeepLocalCopy: func(ctx context.Context, local, server []byte) error {
-			return keepV2LocalCopy(ctx, scope, local, server)
+		AppBookkeeping: sharedws.AppBookkeeping,
+		KeepLocalCopy: func(ctx context.Context, local, server []byte, kept syncengine.KeptCopy) error {
+			return keepV2LocalCopy(ctx, scope, local, server, kept)
 		},
 	}, newV2Transport(scope), newV2Cipher(scope), v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
 	if err != nil {
@@ -744,7 +745,9 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	currentConflictResolver = func() syncconflict.Resolver { return eng }
 	v2SyncCoord.scope = scope
 	syncConflictsHeld.Store(int64(len(eng.Conflicts())))
-	if untrackedLocalChange {
+	if untrackedLocalReplace {
+		markV2Replaced(eng)
+	} else if untrackedLocalChange {
 		markV2Untracked(eng)
 	}
 	return eng, true
@@ -841,9 +844,10 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 			return err
 		}
 	} else if full && len(fullDataset) > 0 {
-		// A whole-dataset write (an import, a restore) is never uploaded as
-		// a copy: the next sync compares it with the base copy and sends
-		// the records that differ.
+		// A whole-dataset write is never uploaded as a copy: the next sync
+		// compares it with the base copy and sends the records that differ.
+		// An import or restore has already said so (noteLocalDatasetReplaced),
+		// which makes that comparison hold the records the copy lacks.
 		markV2Untracked(eng)
 	} else {
 		return nil
@@ -853,8 +857,9 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 }
 
 // untrackedLocalChange notes a local commit made while no sync engine could
-// queue it, so the next engine created looks for it.
-var untrackedLocalChange bool
+// queue it, so the next engine created looks for it. untrackedLocalReplace
+// says that commit replaced the whole dataset (see markV2Replaced).
+var untrackedLocalChange, untrackedLocalReplace bool
 
 // markV2Untracked tells the engine a local change bypassed its outbox; the
 // next sync finds it by comparing this device's data with the base copy and
@@ -865,6 +870,29 @@ func markV2Untracked(eng *syncengine.Engine) {
 		return
 	}
 	untrackedLocalChange = false
+}
+
+// noteLocalDatasetReplaced is called after the person replaces the whole
+// dataset (an import or a restore), or the app loads an older-server copy.
+// See markV2Replaced.
+func noteLocalDatasetReplaced() {
+	if eng, ok := ensureV2Engine(); ok {
+		markV2Replaced(eng)
+		return
+	}
+	untrackedLocalChange, untrackedLocalReplace = true, true
+}
+
+// markV2Replaced tells the engine the whole dataset was replaced (an import,
+// a restore or an older-server copy). The next sync sends the records it adds
+// or changes; records it lacks are held for the person to decide, never
+// deleted on the server.
+func markV2Replaced(eng *syncengine.Engine) {
+	if err := eng.MarkReplaced(); err != nil {
+		logSyncError("v2 replaced dataset could not be noted", err)
+		return
+	}
+	untrackedLocalChange, untrackedLocalReplace = false, false
 }
 
 func requestV2Sync() {
@@ -882,6 +910,10 @@ func requestV2Sync() {
 		return
 	}
 	if pushBlockedReason() != "" {
+		if uistate.SampleActive() && !hostedHydrationRequired() {
+			replaceSampleThroughEngine(eng)
+			return
+		}
 		settleSampleSyncStatus()
 		return
 	}
@@ -890,12 +922,76 @@ func requestV2Sync() {
 		defer cancel()
 		if err := eng.RequestSync(ctx); err != nil {
 			if rpcprotocol.IsCode(err, "Unimplemented") && !activeWorkspaceIsMemberShared() {
-				// Fallback gracefully if pointed at an older v1-only server.
-				flushBackendSyncQueue()
-				pullActiveWorkspaceFromBackend(true)
+				// The only door to whole-copy sync: an older server without
+				// record-level sync. Refused for a workspace already synced
+				// record by record (see noteBlobSyncMissing).
+				if noteBlobSyncMissing() {
+					flushBackendSyncQueue()
+					pullActiveWorkspaceFromBackend(true)
+				}
 				return
 			}
 			logSyncError("v2 sync cycle failed", err)
+			return
+		}
+		noteBlobSyncAvailable()
+	}()
+}
+
+// sampleReplaceRunning keeps one sample replacement in flight at a time.
+var sampleReplaceRunning atomic.Bool
+
+// replaceSampleThroughEngine is how a device still showing the seeded sample
+// takes the account's household once it signs in to a server with
+// record-level sync (see syncstate.DecideSampleDevice). The sample is never
+// uploaded: the device clones the server's records, or takes the account's
+// older whole copy once while the record log is still empty, and otherwise
+// keeps the sample and sends nothing.
+func replaceSampleThroughEngine(eng *syncengine.Engine) {
+	scope, ok := currentV2Scope()
+	if !ok || !sampleReplaceRunning.CompareAndSwap(false, true) {
+		return
+	}
+	pr := uistate.LoadPrefs().Normalize()
+	go func() {
+		defer sampleReplaceRunning.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		cursor, err := (v2BrowserStateStore{}).LoadCursor(scope)
+		if err != nil {
+			logSyncError("sample replacement could not read the sync record", err)
+			settleSampleSyncStatus()
+			return
+		}
+		probe, err := probeHostedV2(ctx, pr, scope.WorkspaceID)
+		if err != nil {
+			if rpcprotocol.IsCode(err, "Unimplemented") && !activeWorkspaceIsMemberShared() {
+				if noteBlobSyncMissing() {
+					pullActiveWorkspaceFromBackend(true)
+				}
+				return
+			}
+			logSyncError("sample replacement could not look at the server", err)
+			settleSampleSyncStatus()
+			return
+		}
+		noteBlobSyncAvailable()
+		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords) {
+		case syncstate.SampleClonesServer:
+			if err := eng.RequestSync(ctx); err != nil {
+				logSyncError("sample replacement clone failed", err)
+				return
+			}
+			uistate.SetSampleActive(false)
+			uistate.BumpDataRevision()
+			startV2Watch()
+		case syncstate.SampleTakesLegacyCopy:
+			r := loadRegistry()
+			if w, ok := r.Active(); ok && w.ID == scope.WorkspaceID {
+				pullLegacyWholeCopy(pr, r, w, true, true)
+			}
+		default:
+			settleSampleSyncStatus()
 		}
 	}()
 }

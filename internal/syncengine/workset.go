@@ -33,9 +33,18 @@ type remoteMeta struct {
 // caller then applies localChanges to the store and saves the rest together.
 type workset struct {
 	baseSeq int64
-	base    map[RecordKey]json.RawMessage
-	outbox  []OutboxEntry
-	held    map[RecordKey]*HeldConflict
+	// baseChangeID is the ID of the change at baseSeq when this step moved
+	// the base to a logged change ("" after a snapshot).
+	baseChangeID string
+	base         map[RecordKey]json.RawMessage
+	outbox       []OutboxEntry
+	held         map[RecordKey]*HeldConflict
+
+	// shown holds, for base records whose device-only parts differ on this
+	// device, the value this device shows. base itself keeps the server's
+	// values exactly, so a snapshot built from it never carries this
+	// device's own settings.
+	shown map[RecordKey]json.RawMessage
 
 	// start holds the local value of every record this step may change, as it
 	// was before the step, so the store update can be guarded against edits
@@ -56,6 +65,7 @@ func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl 
 	w := &workset{
 		base:         map[RecordKey]json.RawMessage{},
 		held:         map[RecordKey]*HeldConflict{},
+		shown:        map[RecordKey]json.RawMessage{},
 		start:        map[RecordKey]json.RawMessage{},
 		seen:         map[RecordKey]bool{},
 		rebasedIndex: -1,
@@ -67,6 +77,13 @@ func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl 
 		w.baseSeq = base.Seq
 		for _, r := range base.Records {
 			w.base[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+		}
+		for _, r := range base.Shown {
+			v := r.Value
+			if string(v) == "null" {
+				v = nil
+			}
+			w.shown[RecordKey{Table: r.Table, ID: r.ID}] = v
 		}
 	}
 	w.outbox = append([]OutboxEntry(nil), outbox...)
@@ -86,6 +103,11 @@ func (w *workset) baseCopy(tmpl BaseCopy) *BaseCopy {
 		out.Records = append(out.Records, store.RecordRow{Table: k.Table, ID: k.ID, Value: v})
 	}
 	store.SortRecords(out.Records)
+	out.Shown = nil
+	for k, v := range w.shown {
+		out.Shown = append(out.Shown, store.RecordRow{Table: k.Table, ID: k.ID, Value: v})
+	}
+	store.SortRecords(out.Shown)
 	return &out
 }
 
@@ -130,7 +152,47 @@ func (w *workset) local(k RecordKey) json.RawMessage {
 	if _, after, _, ok := w.pending(k); ok {
 		return after
 	}
+	if v, ok := w.shown[k]; ok {
+		return v
+	}
 	return w.base[k]
+}
+
+// serverView is the server's value for k as this device shows it.
+func (w *workset) serverView(k RecordKey) json.RawMessage {
+	if v, ok := w.shown[k]; ok {
+		return v
+	}
+	return w.base[k]
+}
+
+// setBase records the server's value for k, and what this device shows for
+// it when that differs.
+func (w *workset) setBase(k RecordKey, raw, shown json.RawMessage) {
+	if raw == nil {
+		delete(w.base, k)
+	} else {
+		w.base[k] = raw
+	}
+	if syncmerge.Equal(raw, shown) {
+		delete(w.shown, k)
+	} else {
+		w.shown[k] = shown
+	}
+}
+
+// sameOnThisDevice reports whether a record this device holds (have) is the
+// expected one once device-only parts are taken from have: a difference in
+// those parts alone is not a change to send.
+func (w *workset) sameOnThisDevice(k RecordKey, expected, have json.RawMessage) bool {
+	if syncmerge.Equal(expected, have) {
+		return true
+	}
+	if w.localize == nil || expected == nil || have == nil {
+		return false
+	}
+	shown, err := w.localize(k, expected, have)
+	return err == nil && syncmerge.Equal(shown, have)
 }
 
 // expectedLocal returns every record this device should hold.
@@ -138,6 +200,13 @@ func (w *workset) expectedLocal() map[RecordKey]json.RawMessage {
 	out := make(map[RecordKey]json.RawMessage, len(w.base))
 	for k, v := range w.base {
 		out[k] = v
+	}
+	for k, v := range w.shown {
+		if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
 	}
 	for _, e := range w.outbox {
 		for _, c := range e.Changes {
@@ -222,6 +291,7 @@ func (w *workset) dropEmptyRebased() {
 // applyRemote rebases one server change under this device's local work.
 func (w *workset) applyRemote(k RecordKey, theirs json.RawMessage, meta remoteMeta) error {
 	w.markStart(k)
+	raw := theirs
 	if w.localize != nil {
 		localized, err := w.localize(k, theirs, w.local(k))
 		if err != nil {
@@ -229,11 +299,7 @@ func (w *workset) applyRemote(k RecordKey, theirs json.RawMessage, meta remoteMe
 		}
 		theirs = localized
 	}
-	if theirs == nil {
-		delete(w.base, k)
-	} else {
-		w.base[k] = theirs
-	}
+	w.setBase(k, raw, theirs)
 	if h, ok := w.held[k]; ok {
 		h.Theirs, h.TheirsSeq, h.TheirsDevice, h.TheirsAuthorID, h.TheirsChangedAt = theirs, meta.Seq, meta.DeviceID, meta.AuthorID, meta.At
 		w.changedHeld = true
@@ -408,15 +474,34 @@ func (w *workset) foldOwn(changeID string, changes []store.RecordChange, meta re
 	return nil
 }
 
+// serverStateMode says how a whole server copy's missing records are treated.
+type serverStateMode int
+
+const (
+	// serverStateExact takes the copy as the server state: a record it lacks
+	// is deleted. Used for a clone, which has nothing of its own to lose.
+	serverStateExact serverStateMode = iota
+	// serverStateGuarded is exact, but refuses a copy that would remove most
+	// of the workspace. Used for a compacted snapshot.
+	serverStateGuarded
+	// serverStateHoldDeletes applies the copy's creates and edits, and holds
+	// every record it lacks as a conflict for the user to decide. Used for a
+	// whole copy in the change log: an older app version uploads its entire
+	// view of the household, so a missing record says only that the device
+	// had not seen it (or had an older copy), not that anyone deleted it.
+	serverStateHoldDeletes
+)
+
 // applyServerState treats a whole server copy (a snapshot batch or a
 // downloaded snapshot) as the server state at that point: every record that
-// differs from the base copy becomes an incoming change.
-func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guardDeletes bool) error {
+// differs from the base copy becomes an incoming change, except as mode says
+// for records the copy lacks.
+func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, mode serverStateMode) error {
 	next := make(map[RecordKey]json.RawMessage, len(rows))
 	for _, r := range rows {
 		next[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
 	}
-	if guardDeletes {
+	if mode == serverStateGuarded {
 		if err := checkRowLoss(w.base, next); err != nil {
 			return err
 		}
@@ -432,13 +517,12 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guar
 	}
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	for _, k := range keys {
-		theirs := next[k]
-		if w.localize != nil {
-			localized, err := w.localize(k, theirs, w.local(k))
-			if err != nil {
+		theirs, present := next[k]
+		if !present && mode == serverStateHoldDeletes {
+			if err := w.holdIncomingDelete(k, meta); err != nil {
 				return err
 			}
-			theirs = localized
+			continue
 		}
 		if syncmerge.Equal(theirs, w.base[k]) {
 			continue
@@ -448,6 +532,35 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guar
 		}
 	}
 	return nil
+}
+
+// holdIncomingDelete takes a deletion implied by a whole copy into the base
+// copy without deleting this device's record: it becomes a held edit-delete
+// conflict ("the other side removed it; keep it?"). A record this device is
+// itself changing goes through the normal merge, which holds it as well
+// unless this device deleted it too.
+func (w *workset) holdIncomingDelete(k RecordKey, meta remoteMeta) error {
+	if _, held := w.held[k]; held {
+		return w.applyRemote(k, nil, meta)
+	}
+	if _, _, _, pending := w.pending(k); pending {
+		return w.applyRemote(k, nil, meta)
+	}
+	ours := w.local(k)
+	if ours == nil {
+		w.setBase(k, nil, nil)
+		return nil
+	}
+	w.markStart(k)
+	w.setBase(k, nil, nil)
+	w.held[k] = &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditDelete,
+		Base: ours, Ours: ours, Theirs: nil, AutoMerged: ours,
+		TheirsChangedAt: meta.At, TheirsSeq: meta.Seq,
+		TheirsDevice: meta.DeviceID, TheirsAuthorID: meta.AuthorID,
+	}
+	w.changedHeld = true
+	return w.autoResolveHeld(w.held[k])
 }
 
 // checkRowLoss refuses a whole server copy that would delete a large share of
@@ -500,9 +613,12 @@ func (w *workset) localChanges() []store.RecordChange {
 
 // captureUntracked compares the local store with what the device should hold
 // and turns each difference into a local commit (or this device's new
-// version of a held record). before is the expected value, the trusted
-// ancestor, so a record missing locally really was deleted here.
-func (w *workset) captureUntracked(actual []store.RecordRow) int {
+// version of a held record), and reports how many records differed. before
+// is the expected value, the trusted
+// ancestor, so a record missing locally really was deleted here, unless
+// replaced says the whole dataset was swapped for another copy: then a record
+// on the server that the copy lacks is held as a decision instead of deleted.
+func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int, error) {
 	expected := w.expectedLocal()
 	have := make(map[RecordKey]json.RawMessage, len(actual))
 	for _, r := range actual {
@@ -520,10 +636,16 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	n := 0
 	for _, k := range keys {
-		if syncmerge.Equal(expected[k], have[k]) {
+		if w.sameOnThisDevice(k, expected[k], have[k]) {
 			continue
 		}
 		n++
+		if replaced && have[k] == nil {
+			if err := w.holdImpliedDelete(k); err != nil {
+				return n, err
+			}
+			continue
+		}
 		if h, ok := w.held[k]; ok {
 			h.Ours = have[k]
 			h.OursChangedAt = w.now()
@@ -537,5 +659,57 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 		}
 		w.setPending(k, before, have[k])
 	}
-	return n
+	return n, nil
+}
+
+// adoptAppliedCopy makes server the base after it was applied to the local
+// store as applied: every difference loading made (device settings, rows it
+// adds or leaves out) is noted as this device's view, not as an edit.
+func (w *workset) adoptAppliedCopy(server, applied []store.RecordRow) {
+	have := make(map[RecordKey]json.RawMessage, len(applied))
+	for _, r := range applied {
+		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	for _, r := range server {
+		k := RecordKey{Table: r.Table, ID: r.ID}
+		w.setBase(k, r.Value, have[k])
+		delete(have, k)
+	}
+	for k, v := range have {
+		w.shown[k] = v
+	}
+}
+
+// holdImpliedDelete holds a record that a replacing copy (an import or a
+// restore) lacks. It is not deleted on the server: the person decides whether
+// to remove it everywhere or bring it back here. A record that exists only in
+// this device's unsent commits has nothing on the server to keep, so its
+// commits are simply dropped.
+func (w *workset) holdImpliedDelete(k RecordKey) error {
+	w.markStart(k)
+	server := w.base[k]
+	if v, ok := w.shown[k]; ok {
+		server = v
+	}
+	w.removeKey(k)
+	if server == nil {
+		delete(w.held, k)
+		w.changedHeld = true
+		return nil
+	}
+	at := w.now()
+	if h, ok := w.held[k]; ok {
+		h.Ours, h.OursChangedAt, h.OursChanged = nil, at, false
+		h.Kind, h.ConflictingFields = syncconflict.KindDeleteEdit, nil
+		w.changedHeld = true
+		return nil
+	}
+	h := &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: syncconflict.KindDeleteEdit,
+		Base: server, Ours: nil, Theirs: server, AutoMerged: server,
+		OursChangedAt: at, TheirsChangedAt: at, TheirsSeq: w.baseSeq,
+	}
+	w.held[k] = h
+	w.changedHeld = true
+	return w.autoResolveHeld(h)
 }

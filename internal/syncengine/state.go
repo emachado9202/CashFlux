@@ -40,8 +40,17 @@ type WorkspaceCursor struct {
 	// Untracked records that the local dataset changed without the change
 	// reaching the outbox (an import, or an edit while sync could not queue
 	// it). The next cycle turns the difference into record commits.
-	Untracked      bool     `json:"untracked,omitempty"`
-	AckedChangeIDs []string `json:"ackedChangeIds,omitempty"`
+	Untracked bool `json:"untracked,omitempty"`
+	// Replaced records that the whole local dataset was replaced (an import
+	// or a restore). The next comparison sends its new and changed records,
+	// but a record it lacks is held for the user to decide: an older copy
+	// lacking a record is no proof that anyone deleted it.
+	Replaced bool `json:"replaced,omitempty"`
+	// AppliedChangeID is the ID of the change at AppliedSeq, when known. The
+	// server reports the ID it holds there; a different one means its log
+	// was rolled back or restored under this device.
+	AppliedChangeID string   `json:"appliedChangeId,omitempty"`
+	AckedChangeIDs  []string `json:"ackedChangeIds,omitempty"`
 }
 
 // Scope returns the conflictcheckpoint.Scope corresponding to this cursor.
@@ -239,6 +248,11 @@ type BaseCopy struct {
 	WorkspaceID string            `json:"workspaceId"`
 	Seq         int64             `json:"seq"`
 	Records     []store.RecordRow `json:"records"`
+	// Shown is this device's own view of base records that differ here:
+	// device-only settings, rows the app adds when it loads a copy, or (a
+	// null value) rows loading leaves out. Records stays the server's values
+	// exactly; Shown never leaves the device.
+	Shown []store.RecordRow `json:"shown,omitempty"`
 }
 
 // Scope returns the scope the base copy belongs to.

@@ -60,6 +60,11 @@ type ListChangesRequest struct {
 type ListChangesResponse struct {
 	Changes []BlobChange `json:"changes"`
 	Head    int64        `json:"head"`
+	// SinceChangeID is the ID of the change stored at the requested Since
+	// sequence, when Since > 0 and that change is still in the log. A client
+	// compares it with the change it last applied there: a different ID (or
+	// a head below Since) means the log was rolled back or restored.
+	SinceChangeID string `json:"sinceChangeId,omitempty"`
 }
 
 // PutSnapshotRequest stores an opaque snapshot covering a log sequence.

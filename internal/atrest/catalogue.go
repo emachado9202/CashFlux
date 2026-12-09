@@ -51,6 +51,7 @@ var catalogue = []Entry{
 	{"dataset:gen", MustEncrypt, "Cross-tab generation reveals household activity timing."},
 	{"seeded", MayStayPlain, "Only records whether sample data has been initialized."},
 	{"sampleActive", MayStayPlain, "Only records whether the sample banner is active."},
+	{"join:reloads", MayStayPlain, "Only counts the reloads made while joining a shared household."},
 	{"checkpoints", MustEncrypt, "Checkpoint index metadata accompanies financial snapshots."},
 	{"checkpoint-data:", MustEncrypt, "Contains a complete household snapshot."},
 	{"sync-queue", MustEncrypt, "Queued changes contain household data and account linkage."},

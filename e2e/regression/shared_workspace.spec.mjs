@@ -4,7 +4,6 @@
 // this server, so only the invite admits them), sets a passcode and waits;
 // the owner's open device approves them; both then see each other's edits.
 // Removing the member stops their access.
-import { readFile } from "node:fs/promises";
 import { test, expect, nav, openVia } from "./fixtures.mjs";
 import { startServer, createPasswordAccount, configureRemote, login, waitForSync, startWithAccount, addUniqueTransaction, ledgerEntry, openCloudSettings, E2E_PASSCODE } from "./sv0_helpers.mjs";
 
@@ -49,19 +48,15 @@ async function editPayee(page, id, value) {
   await expect(row).toContainText(value, { timeout: 30_000 });
 }
 
-// savedConflictCopies downloads every conflict copy saved on this device.
-async function savedConflictCopies(page, name = "Download local copy") {
-  await nav(page, "/settings");
-  await page.locator(".settings-page .set-tab-strip button", { hasText: "Data" }).first().click();
-  const archives = page.getByTestId("sync-conflict-archives");
-  if (!(await archives.isVisible({ timeout: 5_000 }).catch(() => false))) return [];
-  const copies = [];
-  const buttons = archives.getByRole("button", { name });
-  for (let i = 0; i < await buttons.count(); i++) {
-    const [download] = await Promise.all([page.waitForEvent("download"), buttons.nth(i).click()]);
-    copies.push(JSON.parse((await readFile(await download.path())).toString("utf8")));
-  }
-  return copies;
+// dismissRenamePrompt closes the "Always show ... as ...?" payee prompt, which
+// can open some seconds after an edit is saved and would cover what a test
+// clicks next.
+async function dismissRenamePrompt(page) {
+  const prompt = page.getByRole("dialog").filter({ hasText: "Always show" });
+  await expect.poll(async () => {
+    if (await prompt.isVisible().catch(() => false)) await prompt.getByRole("button", { name: "Cancel" }).click({ timeout: 2_000 }).catch(() => {});
+    return !(await prompt.isVisible().catch(() => false)) && !(await page.locator(".flip-backdrop.show").isVisible().catch(() => false));
+  }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
 }
 
 async function unlockGuest(page) {
@@ -194,8 +189,9 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     console.log("shared: both accounts see each other's edits");
 
     // A member's offline edit that meets the owner's edit of the same
-    // transaction is settled like any other conflict: the member keeps
-    // syncing and the losing edit is kept in a saved copy on the member.
+    // transaction waits for the member's decision (git-like sync): neither
+    // edit is pushed over the other, and the one not chosen goes away only
+    // by that decision.
     await nav(guestPage, "/transactions");
     const sharedRow = guestPage.locator('tr[data-testid^="txn-row-"]').filter({ hasText: `Owner bagel ${suffix}` }).first();
     const sharedID = (await sharedRow.getAttribute("data-testid")).slice("txn-row-".length);
@@ -209,21 +205,46 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
       const text = await page.getByTestId(`txn-row-${sharedID}`).innerText().catch(() => "");
       return text.includes(`Guest edit ${suffix}`) ? "guest" : text.includes(`Owner edit ${suffix}`) ? "owner" : "";
     };
+    const badge = guestPage.getByTestId("sync-conflicts-badge");
     let lastConflict = "";
+    await expect.poll(async () => {
+      await unlockGuest(guestPage);
+      const state = await syncState(guestPage);
+      const count = await badge.getAttribute("data-count", { timeout: 2_000 }).catch(() => "");
+      const seen = `${state.state}:${state.message || ""} badge=${count}`;
+      if (seen !== lastConflict) { console.log("shared: after the competing edit", seen); lastConflict = seen; }
+      return count;
+    }, { timeout: 180_000, intervals: [1000, 2000] }).toBe("1");
+    // Until the member decides, each device still shows its own edit.
+    await nav(app, "/transactions");
+    await nav(guestPage, "/transactions");
+    expect(await payeeOn(app)).toBe("owner");
+    expect(await payeeOn(guestPage)).toBe("guest");
+    // The member opens the decision, sees both payees, and keeps the owner's.
+    await dismissRenamePrompt(guestPage);
+    await badge.click();
+    await expect(guestPage.getByTestId("sync-conflicts-screen")).toBeVisible({ timeout: 30_000 });
+    const conflictRow = guestPage.getByTestId(`sync-conflict-row-transactions-${sharedID}`);
+    await expect(conflictRow).toBeVisible({ timeout: 30_000 });
+    await conflictRow.click();
+    // The row names the record; its two payees show in the decision beside it.
+    const detail = guestPage.getByTestId("sync-conflict-detail");
+    await expect(detail).toContainText(`Guest edit ${suffix}`, { timeout: 30_000 });
+    await expect(detail).toContainText(`Owner edit ${suffix}`);
+    await detail.getByTestId("sync-conflict-keep-theirs").click();
+    await expect(badge).toBeHidden({ timeout: 60_000 });
+    // Back to the ledger the way a person goes, by the sidebar link.
+    await guestPage.getByRole("link", { name: /^Transactions/ }).first().click();
+    await expect(guestPage.locator('#main[data-route="/transactions"]').first()).toBeVisible({ timeout: 30_000 });
+    let lastSettled = "";
     await expect.poll(async () => {
       await unlockGuest(guestPage);
       const states = await Promise.all([syncState(app), syncState(guestPage)]);
       const seen = `${states.map(s => `${s.state}:${s.message || ""}`).join(" | ")} ${await payeeOn(app)}/${await payeeOn(guestPage)}`;
-      if (seen !== lastConflict) { console.log("shared: after the competing edit", seen); lastConflict = seen; }
-      return states.every(s => s.state === "synced") && (await payeeOn(app)) !== "" && (await payeeOn(app)) === (await payeeOn(guestPage));
+      if (seen !== lastSettled) { console.log("shared: after the member's decision", seen); lastSettled = seen; }
+      return states.every(s => s.state === "synced") && (await payeeOn(app)) === "owner" && (await payeeOn(guestPage)) === "owner";
     }, { timeout: 180_000, intervals: [1000, 2000] }).toBe(true);
-    const settled = await payeeOn(guestPage);
-    console.log("shared: member and owner settled on the", settled, "edit");
-    // Whichever edit won, the member's device kept the other one: its own
-    // edit in a saved local copy, or the owner's in a saved server copy.
-    const [lostPayee, button] = settled === "owner" ? [`Guest edit ${suffix}`, "Download local copy"] : [`Owner edit ${suffix}`, "Download server preview"];
-    const copies = await savedConflictCopies(guestPage, button);
-    expect(copies.some(copy => (copy.transactions || []).some(t => t.id === sharedID && t.payee === lostPayee)), `the losing edit "${lostPayee}" is kept in a saved copy on the member's device`).toBe(true);
+    console.log("shared: member and owner settled on the owner's edit by the member's decision");
 
     // The owner removes the guest: the key rotates and the guest loses access.
     await openCloudSettings(app);
