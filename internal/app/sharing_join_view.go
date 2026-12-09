@@ -173,7 +173,9 @@ func connectForJoin(atom state.Atom[prefs.Prefs]) string {
 	case joinConnectEnable:
 		enableSyncForJoin(atom, p)
 	case joinConnectWait:
-		if joinConnectChecks%5 == 0 && !backendConnectionActive(p) {
+		// Sync is on but not connected, or the account is not confirmed yet:
+		// nudge it now and every few checks after.
+		if (joinConnectChecks-1)%3 == 0 && (!backendConnectionActive(p) || signedInUserID() == "") {
 			restartBackendSync()
 		}
 	}
