@@ -45,6 +45,11 @@ jobs:
         run: |
           set -euo pipefail
           SHA_TAG="sha-$(git rev-parse --short=7 HEAD)"
+          # Publish under the repository owner's namespace, so a fork pushes to
+          # its own registry and never to the upstream author's. GHCR names must
+          # be lowercase.
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cashflux"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
@@ -82,8 +87,8 @@ jobs:
           push: true
           provenance: false
           tags: |
-            ghcr.io/monstercameron/cashflux:${{ steps.meta.outputs.version }}
-            ghcr.io/monstercameron/cashflux:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -94,25 +99,34 @@ jobs:
       # Notify only. No tag, no command and no payload the box will act on — the
       # secret proves the request came from here, and the box decides the rest.
       #
-      # Skipped rather than failed when the secret is absent, so publishing still
-      # works before the hook is wired up; the droplet's daily fallback timer
+      # The hook URL comes from the CASHFLUX_DEPLOY_HOOK_URL repository variable,
+      # never from this file, so a fork cannot send its secret to someone else's
+      # server by accident.
+      #
+      # Skipped rather than failed when the URL or secret is absent, so publishing
+      # still works before the hook is wired up; the droplet's daily fallback timer
       # picks the release up within a day either way.
       - name: Trigger droplet deploy
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           HOOK_SECRET: ${{ secrets.CASHFLUX_DEPLOY_HOOK_SECRET }}
+          HOOK_URL: ${{ vars.CASHFLUX_DEPLOY_HOOK_URL }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "${HOOK_SECRET}" ]]; then
-            echo "::warning::CASHFLUX_DEPLOY_HOOK_SECRET is not set — skipping the deploy hook."
+          if [[ -z "${HOOK_URL}" || -z "${HOOK_SECRET}" ]]; then
+            echo "::warning::CASHFLUX_DEPLOY_HOOK_URL variable or CASHFLUX_DEPLOY_HOOK_SECRET secret is not set — skipping the deploy hook."
             echo "The droplet's fallback timer will pick this release up within a day."
             exit 0
+          fi
+          if [[ "${HOOK_URL}" != https://* ]]; then
+            echo "::error::CASHFLUX_DEPLOY_HOOK_URL must be an https:// URL"
+            exit 1
           fi
           code="$(curl -sS -o /dev/stderr -w '%{http_code}' -X POST \
             -H "X-Cashflux-Deploy-Token: ${HOOK_SECRET}" \
             --max-time 30 \
-            https://budget.earlcameron.com/internal/deploy-hook || true)"
+            "${HOOK_URL}" || true)"
           echo "deploy hook responded ${code}"
           # 2xx means accepted. The rollout itself is gated on the box, so this
           # step must not claim success for the DEPLOY, only for the request.

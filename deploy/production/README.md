@@ -140,11 +140,14 @@ and rollback is `docker compose down && systemctl start cashflux`.
 
 1. Tag `vX.Y.Z` and push it. `.github/workflows/release.yml` builds
    `Dockerfile.server` for **linux/amd64** (the maintainer's machine is arm64 —
-   an image built there runs nowhere here), pushes `ghcr.io/monstercameron/cashflux:vX.Y.Z`
+   an image built there runs nowhere here), pushes `ghcr.io/<repository owner>/cashflux:vX.Y.Z`
    plus a `sha-` tag, and refuses to publish if the tag disagrees with
-   `internal/version/version.go`.
-2. It then POSTs `https://budget.earlcameron.com/internal/deploy-hook` with a
-   shared-secret header. **No tag and no command travel with that request** — it
+   `internal/version/version.go`. The namespace is the repository owner's, so a
+   fork publishes to its own registry.
+2. It then POSTs the URL in the `CASHFLUX_DEPLOY_HOOK_URL` repository variable
+   (for example `https://<your domain>/internal/deploy-hook`) with a
+   shared-secret header. The step is skipped while the variable or the
+   `CASHFLUX_DEPLOY_HOOK_SECRET` secret is unset. **No tag and no command travel with that request** — it
    only says "something new may exist".
 3. nginx forwards it to the `webhook` daemon on 127.0.0.1:9309, which runs
    `autoupdate/cashflux-autoupdate.sh`. That script decides for itself: newest

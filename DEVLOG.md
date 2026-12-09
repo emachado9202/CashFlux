@@ -1,3 +1,8 @@
+## 2026-12-08 — Make the release workflow fork-safe
+
+- `release.yml` hardcoded `ghcr.io/monstercameron/cashflux` and `https://budget.earlcameron.com/internal/deploy-hook`. In this fork, setting `CASHFLUX_DEPLOY_HOOK_SECRET` would have POSTed the secret to the upstream author's server.
+- The image namespace now comes from `GITHUB_REPOSITORY_OWNER` (lowercased for GHCR), and the hook URL from the `CASHFLUX_DEPLOY_HOOK_URL` repository variable, which must be `https://`. The hook step is skipped while the URL or the secret is missing, as before. Checked with actionlint.
+
 ## 2026-12-08 — Stop PayPal CREATED events from granting access
 
 - Security audit finding: the server creates the PayPal subscription itself at checkout, and PayPal posts `BILLING.SUBSCRIPTION.CREATED` before the payer approves. `paypalSubscriptionStatus` mapped that to `trialing`; with no `TrialEnd` or `CurrentPeriodEnd` stored, `subscriptionCloudActive` returned true indefinitely, so starting checkout and abandoning it unlocked the cloud tier for free.
