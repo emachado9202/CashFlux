@@ -67,14 +67,15 @@ func newV2Transport(scope conflictcheckpoint.Scope) syncengine.Transport {
 
 func (t sharedV2Transport) AppendChanges(ctx context.Context, req backendrpc.AppendChangesRequest) (backendrpc.AppendChangesResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
-	return t.base.AppendChanges(ctx, req)
+	resp, err := t.base.AppendChanges(ctx, req)
+	return resp, memberRemoteError(t.localID, err)
 }
 
 func (t sharedV2Transport) ListChanges(ctx context.Context, req backendrpc.ListChangesRequest) (backendrpc.ListChangesResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
 	resp, err := t.base.ListChanges(ctx, req)
 	if err != nil {
-		return resp, err
+		return resp, memberRemoteError(t.localID, err)
 	}
 	for _, ch := range resp.Changes {
 		if err := checkLegacyPayload(t.localID, ch.Blob, ch.Seq); err != nil {
@@ -129,13 +130,17 @@ func saveLegacyBound(localID string, seq int64) {
 
 func (t sharedV2Transport) PutSnapshot(ctx context.Context, req backendrpc.PutSnapshotRequest) (backendrpc.PutSnapshotResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
-	return t.base.PutSnapshot(ctx, req)
+	resp, err := t.base.PutSnapshot(ctx, req)
+	return resp, memberRemoteError(t.localID, err)
 }
 
 func (t sharedV2Transport) GetSnapshot(ctx context.Context, req backendrpc.GetSnapshotRequest) (backendrpc.GetSnapshotResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
 	resp, err := t.base.GetSnapshot(ctx, req)
-	if err == nil && resp.Found {
+	if err != nil {
+		return resp, memberRemoteError(t.localID, err)
+	}
+	if resp.Found {
 		if err := checkLegacyPayload(t.localID, resp.Blob, resp.CoversSeq); err != nil {
 			return backendrpc.GetSnapshotResponse{}, err
 		}
@@ -246,6 +251,11 @@ func (c sharedV2Cipher) codec(ctx context.Context) (*sharedws.Codec, error) {
 		}
 		return codec, nil
 	}
+	if !mark.Binding.IsOwner() && mark.AccessEnded {
+		// The server already said this account can no longer reach the
+		// workspace; do not ask again until the person joins again.
+		return nil, sharedws.ErrAccessEnded
+	}
 	if mark.Binding.ServerID != "" {
 		if id, err := sharingServerID(); err == nil && id != mark.Binding.ServerID {
 			return nil, errors.New("this shared workspace belongs to a different server")
@@ -258,7 +268,7 @@ func (c sharedV2Cipher) codec(ctx context.Context) (*sharedws.Codec, error) {
 			return nil, errSharingAwaiting
 		}
 		if err != nil {
-			return nil, err
+			return nil, memberRemoteError(localID, err)
 		}
 	}
 	codec.Binding, codec.Chain, codec.Shared = mark.Binding, chain, true

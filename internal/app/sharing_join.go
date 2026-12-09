@@ -245,6 +245,8 @@ func advanceJoin(ctx context.Context) joinState {
 			m = sharedws.WorkspaceMark{Fresh: true}
 		}
 		m.Binding = b
+		// Joining again from a new invite restores access a removal ended.
+		m.AccessEnded = false
 		s.SetMark(m)
 		return nil
 	}); err != nil {

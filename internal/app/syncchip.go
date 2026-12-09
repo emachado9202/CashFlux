@@ -48,6 +48,10 @@ func syncChipFace(state string) (labelKey, cls string, ok bool) {
 		return "sync.lockedDifferentPasscode", "sync-chip sync-warn", true
 	case syncStateIdentityUnknown:
 		return "sync.identityUnknownLabel", "sync-chip sync-warn", true
+	case syncStateAccessEnded:
+		// Calm, not an error: nothing failed on this device and nothing is
+		// lost; the household is simply no longer shared with this person.
+		return "sync.accessEndedLabel", "sync-chip sync-off", true
 	case "sample-data":
 		return "sync.sampleData", "sync-chip sync-warn", true
 	case "error":

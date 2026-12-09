@@ -5,8 +5,10 @@ package sharedws
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 )
 
 // RPC is the cashflux.v2.Sharing surface the client uses. The wasm layer
@@ -63,4 +65,22 @@ var (
 	ErrNoPinnedOwnerKey = errors.New("sharedws: owner signing key was not pinned")
 	// ErrInvalidBinding means a binding has an empty required field.
 	ErrInvalidBinding = errors.New("sharedws: workspace binding is incomplete")
+	// ErrAccessEnded means the server no longer lets this member reach the
+	// owner's workspace: the owner removed them, or deleted the workspace.
+	ErrAccessEnded = errors.New("sharedws: this account no longer has access to the shared workspace")
 )
+
+// MemberAccessError classifies an error from a request a member device made
+// for the owner's workspace. The server answers NotFound, and only NotFound,
+// when the caller cannot reach a workspace (it never says whether the
+// workspace exists), so for a member binding that answer means access has
+// ended and the error is wrapped with ErrAccessEnded. Any other error,
+// including PermissionDenied (read-only access, the owner's lapsed cloud
+// plan) and every transient failure, and any error on an owner binding, is
+// returned unchanged so sync retries it.
+func MemberAccessError(b Binding, err error) error {
+	if err == nil || b.IsOwner() || errors.Is(err, ErrAccessEnded) || !rpcprotocol.IsCode(err, "NotFound") {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrAccessEnded, err)
+}

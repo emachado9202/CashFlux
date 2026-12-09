@@ -241,7 +241,18 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
         lastState = state;
       }
       return state;
-    }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("error");
+    }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("access-ended");
+    // The removed member is told calmly, in plain English, what happened and
+    // what to do, and never sees the server's raw error.
+    const pulse = guestPage.getByTestId("sync-pulse");
+    await expect(pulse).toHaveAttribute("aria-label", new RegExp(`You no longer have access to ${owner.username}'s household\\. Ask ${owner.username} to invite you again\\.`));
+    await expect(pulse).not.toHaveAttribute("aria-label", /workspace not found|key wraps/);
+    await guestPage.reload();
+    await expect.poll(async () => {
+      await unlockGuest(guestPage);
+      return guestPage.getByTestId("sync-pulse").getAttribute("data-sync-state", { timeout: 2_000 }).catch(() => "");
+    }, { timeout: 60_000, intervals: [1000, 2000] }).toBe("access-ended");
+    console.log("shared: removed guest is told plainly that access ended");
     await nav(guestPage, "/transactions");
     await expect(guestPage.getByText(`After removal ${suffix}`, { exact: true })).toHaveCount(0);
     console.log("shared: removed guest can no longer sync");

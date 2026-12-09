@@ -107,6 +107,10 @@ var sharingKeys = Catalog{
 	"join.otherServer":       "The invitation is on %s, but this browser is connected to %s. Joining signs this browser in to %s instead, and your current connection stops syncing here.",
 	"join.otherServerUse":    "Switch to %s and join",
 	"join.otherServerCancel": "Cancel",
+	// A member whose access ended (the owner removed them).
+	"sync.accessEndedLabel":  "No longer shared with you",
+	"sync.accessEnded":       "You no longer have access to %s. Ask %s to invite you again.",
+	"cloud1.accessEndedHint": "This household is no longer shared with you, so it has stopped syncing. What is already on this device stays here.",
 }
 
 func init() {

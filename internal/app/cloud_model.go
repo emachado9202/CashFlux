@@ -8,6 +8,10 @@ import (
 	"github.com/monstercameron/CashFlux/internal/prefs"
 )
 
+// syncStateAccessEnded is the sync status of a member workspace whose access
+// ended: the owner removed this person, so it no longer syncs.
+const syncStateAccessEnded = "access-ended"
+
 // cloudStep describes the next setup task, never a successful upload.
 type cloudStep string
 
@@ -89,6 +93,8 @@ func cloudFace(f cloudFacts, step cloudStep) (title, hint string) {
 		return "cloud1.attention", "cloud1.identityHint"
 	case "sample-data":
 		return "cloud1.attention", "cloud1.sampleHint"
+	case syncStateAccessEnded:
+		return "sync.accessEndedLabel", "cloud1.accessEndedHint"
 	case "error":
 		return "cloud1.attention", "cloud1.attentionHint"
 	}
@@ -149,7 +155,7 @@ func cloudHeroTone(f cloudFacts, step cloudStep) string {
 	switch f.State {
 	case "error", "conflict", "locked-different-passcode", "needs-rebind", "rebind", "identity-unknown":
 		return "danger"
-	case "locked", "needs-data-protection", "offline", "sample-data":
+	case "locked", "needs-data-protection", "offline", "sample-data", syncStateAccessEnded:
 		return "warn"
 	}
 	if !f.Protected && f.SignedIn {

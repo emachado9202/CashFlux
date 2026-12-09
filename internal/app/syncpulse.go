@@ -68,7 +68,7 @@ func syncPulseTone(state string) (cls string, ok bool) {
 	switch state {
 	case "synced", "syncing":
 		return "sync-ok", true
-	case "offline":
+	case "offline", syncStateAccessEnded:
 		return "sync-off", true
 	case "conflict", "locked", syncStateRebind, "sample-data":
 		// rebind used to fall to the default and render a display:none slot, so

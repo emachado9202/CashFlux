@@ -681,6 +681,12 @@ func requestV2Sync() {
 	if browserstore.Locked() || syncApplyPaused || tabSuperseded() {
 		return
 	}
+	if st, ended := sharedAccessEndedStatus(); ended {
+		// A removed member's household cannot sync; asking again would only
+		// repeat the server's refusal.
+		setSyncStatus(st)
+		return
+	}
 	eng, ok := ensureV2Engine()
 	if !ok {
 		return
@@ -706,7 +712,7 @@ func requestV2Sync() {
 
 func startV2Watch() {
 	scope, ok := currentV2Scope()
-	if !ok {
+	if !ok || sharedAccessEnded(scope.WorkspaceID) {
 		return
 	}
 	stopV2Watch()
@@ -749,7 +755,7 @@ func runV2WatchLoop(ctx context.Context, scope conflictcheckpoint.Scope, wake <-
 			return
 		}
 		pr := uistate.LoadPrefs().Normalize()
-		if !backendSessionReady() || !backendConnectionActive(pr) {
+		if !backendSessionReady() || !backendConnectionActive(pr) || sharedAccessEnded(scope.WorkspaceID) {
 			return
 		}
 		cursor, _ := (v2BrowserStateStore{}).LoadCursor(scope)

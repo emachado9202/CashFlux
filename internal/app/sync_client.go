@@ -2684,6 +2684,12 @@ func setSyncStatus(status syncStatus) {
 }
 
 func loadSyncStatus() syncStatus {
+	// A removed member's household stays visible with a plain explanation,
+	// whatever the connection is doing: signing in or reconnecting does not
+	// bring the access back, only a new invite does.
+	if ended, ok := sharedAccessEndedStatus(); ok {
+		return ended
+	}
 	var status syncStatus
 	if raw := lsGet(syncStatusKey); raw != "" {
 		_ = json.Unmarshal([]byte(raw), &status)
@@ -2737,6 +2743,8 @@ func syncStatusLabel() string {
 		return uistate.T("sync.lockedDifferentPasscode")
 	case syncStateIdentityUnknown:
 		return uistate.T("sync.identityUnknownLabel")
+	case syncStateAccessEnded:
+		return uistate.T("sync.accessEndedLabel")
 	case string(syncstate.PhaseSampleData):
 		return uistate.T("sync.sampleData")
 	case "conflict":
