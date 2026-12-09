@@ -994,3 +994,25 @@ func TestImportedCopySendsItsRecordsButHoldsWhatItLacks(t *testing.T) {
 	a.sync()
 	assertConverged(t, a, b)
 }
+
+// A record waiting for a decision keeps its plain-English status through
+// every later cycle, including the moment a new cycle starts.
+func TestWaitingDecisionStaysInTheStatusWhileSyncing(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.sync()
+	var seen []StatusSnapshot
+	b.engine.cfg.OnStatus = func(s StatusSnapshot) { seen = append(seen, s) }
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	seen = nil
+	b.sync()
+	if len(seen) == 0 {
+		t.Fatal("no status was published")
+	}
+	for _, s := range seen {
+		if s.Conflicts == 1 && s.Message != ConflictsMessage(1) {
+			t.Errorf("%s status with a waiting decision says %q, want %q", s.Phase, s.Message, ConflictsMessage(1))
+		}
+	}
+}

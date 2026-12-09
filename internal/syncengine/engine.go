@@ -496,10 +496,11 @@ func (e *Engine) syncOnceLocked(ctx context.Context) error {
 		return err
 	}
 	if isOffline {
-		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, false)
+		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, false)
 		return ErrOffline
 	}
-	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, true)
+	// Records still waiting for a decision keep saying so while a cycle runs.
+	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, true)
 
 	head, err := e.ensureBaseLocked(ctx, &cursor)
 	if err != nil {
