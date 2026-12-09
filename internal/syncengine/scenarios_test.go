@@ -1,0 +1,624 @@
+// SPDX-License-Identifier: MIT
+
+package syncengine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
+	"github.com/monstercameron/CashFlux/internal/syncstate"
+)
+
+// fresh marks a device as holding nothing of its own (a new install).
+func fresh(c *Config) { c.HasLocalDataset = func() bool { return false } }
+
+// twoDevices starts a workspace on A (seeded household) and clones it to B.
+func twoDevices(t *testing.T) (*memBlobSyncServer, *testDevice, *testDevice) {
+	t.Helper()
+	server := newMemBlobSyncServer()
+	a := newDevice(t, server, "A")
+	seedHousehold(t, a.local.db)
+	a.sync()
+	b := newDevice(t, server, "B", fresh)
+	b.sync()
+	assertConverged(t, a, b)
+	return server, a, b
+}
+
+func TestFirstDeviceSeedsTheWorkspaceAsRecordCommits(t *testing.T) {
+	server := newMemBlobSyncServer()
+	a := newDevice(t, server, "A")
+	seedHousehold(t, a.local.db)
+	a.sync()
+	for _, b := range server.decodedLog(t, testScope.WorkspaceID) {
+		if b.Kind != BatchKindRecords {
+			t.Fatalf("first device uploaded a %s batch", b.Kind)
+		}
+	}
+	if a.engine.Status().Phase != syncstate.PhaseSynced {
+		t.Fatalf("status = %+v", a.engine.Status())
+	}
+	if snap, _ := server.GetSnapshot(context.Background(), getSnapshotReq()); !snap.Found {
+		t.Fatal("no compacted snapshot after the first sync")
+	}
+}
+
+func TestNewDeviceCloneDoesNotUploadItsDefaultHousehold(t *testing.T) {
+	server := newMemBlobSyncServer()
+	a := newDevice(t, server, "A")
+	seedHousehold(t, a.local.db)
+	a.sync()
+	b := newDevice(t, server, "B", fresh)
+	// The untouched default household a fresh install creates.
+	if err := addCategory(b.local.db, "default-cat", "Everyday"); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	if n := batchesFrom(t, server, "B"); n != 0 {
+		t.Fatalf("the new device uploaded %d batches", n)
+	}
+	if b.has("categories", "default-cat") || !b.has("accounts", "acc-1") {
+		t.Fatalf("clone did not take the server copy: %v", b.rows())
+	}
+	assertConverged(t, a, b)
+}
+
+func TestDevicesEditingDifferentRecordsOfflineBothGetEverything(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-a", "Savings") })
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-b", "Fuel") })
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Main checking") })
+	a.sync()
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+	if !a.has("categories", "cat-b") || !b.has("accounts", "acc-a") {
+		t.Fatal("an offline edit did not reach the other device")
+	}
+	if len(a.held())+len(b.held()) != 0 {
+		t.Fatal("independent edits were held as conflicts")
+	}
+}
+
+func TestStaleDeviceWithoutEditsUploadsNothingAndCatchesUp(t *testing.T) {
+	server, a, b := twoDevices(t)
+	before := batchesFrom(t, server, "B")
+	for i := 0; i < 5; i++ {
+		i := i
+		a.edit(func(db *store.SQLiteStore) error { return addAccount(db, fmt.Sprintf("acc-new-%d", i), "New") })
+		a.sync()
+	}
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed on A") })
+	a.sync()
+	b.sync()
+	if n := batchesFrom(t, server, "B"); n != before {
+		t.Fatalf("the stale device uploaded %d batches", n-before)
+	}
+	assertConverged(t, a, b)
+}
+
+func TestStaleDeviceEditsToUntouchedRecordsMergeAutomatically(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed on A") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameCategory(db, "cat-1", "Food") })
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+	if len(b.held()) != 0 {
+		t.Fatalf("held = %+v", b.held())
+	}
+}
+
+func TestSameRecordDifferentFieldsMergeByField(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed on A") })
+	b.edit(func(db *store.SQLiteStore) error {
+		acc, _, err := db.GetAccount("acc-1")
+		if err != nil {
+			return err
+		}
+		acc.Institution = "Credit union"
+		return db.PutAccount(acc)
+	})
+	a.sync()
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+	acc, _, _ := a.local.db.GetAccount("acc-1")
+	if acc.Name != "Renamed on A" || acc.Institution != "Credit union" {
+		t.Fatalf("fields were not merged: %+v", acc)
+	}
+}
+
+func TestSameFieldConflictIsHeldForThatRecordOnlyWhileTheRestSyncs(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-a", "From A") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-b", "From B") })
+	b.sync()
+	held := b.held()
+	if len(held) != 1 || held[0].Table != "accounts" || held[0].ID != "acc-1" || held[0].Kind != syncconflict.KindEditEdit {
+		t.Fatalf("held = %+v", held)
+	}
+	if !equalStrings(held[0].ConflictingFields, []string{"name"}) {
+		t.Fatalf("conflicting fields = %v", held[0].ConflictingFields)
+	}
+	// This device keeps showing its own version; everything else synced.
+	acc, _, _ := b.local.db.GetAccount("acc-1")
+	if acc.Name != "From B" || !b.has("categories", "cat-a") {
+		t.Fatalf("B shows %q and has cat-a=%v", acc.Name, b.has("categories", "cat-a"))
+	}
+	if st := b.engine.Status(); st.Conflicts != 1 || st.Message != "1 item needs your decision" {
+		t.Fatalf("status = %+v", st)
+	}
+	a.sync()
+	if !a.has("categories", "cat-b") {
+		t.Fatal("B's other edit did not reach A")
+	}
+	acc, _, _ = a.local.db.GetAccount("acc-1")
+	if acc.Name != "From A" {
+		t.Fatalf("B pushed its held version: A shows %q", acc.Name)
+	}
+	for _, batch := range server.decodedLog(t, testScope.WorkspaceID) {
+		if batch.DeviceID != "B" {
+			continue
+		}
+		for _, c := range batch.Changes {
+			if c.Table == "accounts" && c.ID == "acc-1" {
+				t.Fatal("the held record was pushed before a decision")
+			}
+		}
+	}
+	items := b.engine.Conflicts()
+	if len(items) != 1 || items[0].DisplayName != "From B" || items[0].TheirsDevice != "A" || items[0].TheirsAuthor != "user-A" || items[0].TheirsSeq == 0 {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
+func TestDeleteAgainstEditIsHeld(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameCategory(db, "cat-1", "Food") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error {
+		_, err := db.DeleteCategory("cat-1")
+		return err
+	})
+	b.sync()
+	var found bool
+	for _, h := range b.held() {
+		if h.Table == "categories" && h.ID == "cat-1" {
+			found = true
+			if h.Kind != syncconflict.KindDeleteEdit || h.Ours != nil {
+				t.Fatalf("held = %+v", h)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("delete against edit was not held: %+v", b.held())
+	}
+	if b.has("categories", "cat-1") {
+		t.Fatal("the incoming edit brought back a record this device deleted before a decision")
+	}
+}
+
+// The 2026-12-09 incident: B was offline for a day while A added 9 accounts
+// and 22 categories; B came online with its old copy. A's data must survive on
+// every device and B must upload nothing.
+func TestIncidentReplayStaleDeviceComesBackOnline(t *testing.T) {
+	server, a, b := twoDevices(t)
+	before := batchesFrom(t, server, "B")
+	addIncidentData(t, a)
+	b.sync()
+	if n := batchesFrom(t, server, "B"); n != before {
+		t.Fatalf("B uploaded %d batches", n-before)
+	}
+	a.sync()
+	assertConverged(t, a, b)
+	assertIncidentDataPresent(t, a, b)
+	c := newDevice(t, server, "C", fresh)
+	c.sync()
+	assertConverged(t, a, b, c)
+	assertIncidentDataPresent(t, c)
+}
+
+// The same incident where B is also upgrading from whole-copy sync with an
+// unknown state (no record of what it last synced, an old whole-copy entry
+// queued and an old conflict saved): B merges, uploads no deletions, and A's
+// data survives.
+func TestIncidentReplayWithUnknownStaleDeviceUploadsNoDeletes(t *testing.T) {
+	server, a, b := twoDevices(t)
+	addIncidentData(t, a)
+	// B upgrades: its old engine left a cursor without a base copy or synced
+	// hash, a queued whole copy, a saved whole-copy conflict, and one edit of
+	// its own the old engine never queued.
+	cursor, _ := b.state.LoadCursor(testScope)
+	delete(b.state.bases, testScope)
+	cursor.LastSyncedHash = ""
+	_ = b.state.SaveCursor(cursor)
+	old, _ := b.local.ExportRedactedJSON()
+	b.state.outbox = append(b.state.outbox, OutboxEntry{ChangeID: "old-whole-copy", ServerID: testScope.ServerID, AccountID: testScope.AccountID, WorkspaceID: testScope.WorkspaceID, DeviceID: "B", Kind: BatchKindSnapshot, SnapshotJSON: old})
+	b.state.legacy[testScope] = &StoredConflict{}
+	b.state.legacy[testScope].Checkpoint.ID = "old-conflict"
+	if err := addCategory(b.local.db, "cat-from-b", "Made on B"); err != nil {
+		t.Fatal(err)
+	}
+	archived := false
+	b.engine.cfg.ArchiveLegacyConflict = func(context.Context, StoredConflict) error { archived = true; return nil }
+	b.sync()
+	if dels := deletesFrom(t, server, "B"); len(dels) != 0 {
+		t.Fatalf("B uploaded deletions or a whole copy: %v", dels)
+	}
+	if !archived || b.state.legacy[testScope] != nil {
+		t.Fatal("the old conflict copies were not archived and cleared")
+	}
+	a.sync()
+	assertIncidentDataPresent(t, a, b)
+	if !a.has("categories", "cat-from-b") {
+		t.Fatal("B's own new record did not reach A")
+	}
+	assertConverged(t, a, b)
+}
+
+func addIncidentData(t *testing.T, a *testDevice) {
+	t.Helper()
+	for i := 0; i < 9; i++ {
+		i := i
+		a.edit(func(db *store.SQLiteStore) error {
+			return addAccount(db, fmt.Sprintf("inc-acc-%d", i), fmt.Sprintf("Account %d", i))
+		})
+		a.sync()
+	}
+	for i := 0; i < 22; i++ {
+		i := i
+		a.edit(func(db *store.SQLiteStore) error {
+			return addCategory(db, fmt.Sprintf("inc-cat-%d", i), fmt.Sprintf("Category %d", i))
+		})
+	}
+	a.sync()
+}
+
+func assertIncidentDataPresent(t *testing.T, devices ...*testDevice) {
+	t.Helper()
+	for _, d := range devices {
+		for i := 0; i < 9; i++ {
+			if !d.has("accounts", fmt.Sprintf("inc-acc-%d", i)) {
+				t.Fatalf("%s lost account %d", d.name, i)
+			}
+		}
+		for i := 0; i < 22; i++ {
+			if !d.has("categories", fmt.Sprintf("inc-cat-%d", i)) {
+				t.Fatalf("%s lost category %d", d.name, i)
+			}
+		}
+	}
+}
+
+func TestImportBecomesRecordCommits(t *testing.T) {
+	server, a, b := twoDevices(t)
+	// An import writes straight to the store; the app then marks it untracked.
+	if err := addAccount(a.local.db, "imp-acc", "Imported"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.local.db.DeleteAccount("acc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.engine.MarkUntracked(); err != nil {
+		t.Fatal(err)
+	}
+	a.sync()
+	b.sync()
+	assertConverged(t, a, b)
+	if !b.has("accounts", "imp-acc") || b.has("accounts", "acc-1") {
+		t.Fatal("the import did not reach the other device")
+	}
+	for _, batch := range server.decodedLog(t, testScope.WorkspaceID) {
+		if batch.Kind != BatchKindRecords {
+			t.Fatal("the import was uploaded as a whole copy")
+		}
+	}
+}
+
+func TestPushRacingAnotherPushPullsAndRetries(t *testing.T) {
+	server, a, b := twoDevices(t)
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-b", "From B") })
+	a.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-a", "From A") })
+	// While A is about to append, B appends first.
+	server.beforeAppend = func() { b.sync() }
+	a.sync()
+	if server.headMoved == 0 {
+		t.Fatal("the race was not exercised")
+	}
+	b.sync()
+	assertConverged(t, a, b)
+	if !a.has("categories", "cat-b") || !b.has("accounts", "acc-a") {
+		t.Fatal("an edit was lost in the race")
+	}
+}
+
+func TestDroppedReplyIsRecognizedAsOwnCommit(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-a", "From A") })
+	server.dropReply = true
+	if err := a.engine.SyncOnce(context.Background()); err == nil {
+		t.Fatal("expected an error when the reply was dropped")
+	}
+	head := server.head[testScope.WorkspaceID]
+	a.sync()
+	if server.head[testScope.WorkspaceID] != head {
+		t.Fatalf("the retried commit was appended again: head %d -> %d", head, server.head[testScope.WorkspaceID])
+	}
+	if len(a.outbox()) != 0 {
+		t.Fatalf("outbox = %+v", a.outbox())
+	}
+	b.sync()
+	assertConverged(t, a, b)
+}
+
+func TestServerWithoutHeadCheckStillConverges(t *testing.T) {
+	server, a, b := twoDevices(t)
+	server.ignoreExpectedHead = true
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-b", "From B") })
+	a.sync()
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+}
+
+func TestEditDuringSyncIsNeverOverwritten(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.sync()
+	// B edits the same record while sync is applying A's change, before the
+	// edit reaches the outbox.
+	b.local.beforeApply = func() {
+		if err := renameAccount(b.local.db, "acc-1", "Typed on B"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.sync()
+	acc, _, _ := b.local.db.GetAccount("acc-1")
+	if acc.Name != "Typed on B" {
+		t.Fatalf("the edit made during sync was overwritten: %q", acc.Name)
+	}
+	if len(b.held()) != 1 {
+		t.Fatalf("the concurrent edit was not held for a decision: %+v", b.held())
+	}
+}
+
+func TestThreeDevicesConverge(t *testing.T) {
+	server, a, b := twoDevices(t)
+	c := newDevice(t, server, "C", fresh)
+	c.sync()
+	a.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-a", "A") })
+	b.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-b", "B") })
+	c.edit(func(db *store.SQLiteStore) error { return renameCategory(db, "cat-1", "C's name") })
+	c.sync()
+	b.sync()
+	a.sync()
+	b.sync()
+	c.sync()
+	assertConverged(t, a, b, c)
+}
+
+func TestLogTruncationBootstrapsFromSnapshot(t *testing.T) {
+	server := newMemBlobSyncServer()
+	a := newDevice(t, server, "A", func(c *Config) { c.SnapshotInterval = 2 })
+	seedHousehold(t, a.local.db)
+	a.sync()
+	b := newDevice(t, server, "B", fresh)
+	b.sync()
+	for i := 1; i <= 3; i++ {
+		i := i
+		a.edit(func(db *store.SQLiteStore) error { return addAccount(db, fmt.Sprintf("acc-p-%d", i), "Shop") })
+		a.sync()
+	}
+	snap, _ := server.GetSnapshot(context.Background(), getSnapshotReq())
+	server.pruneBefore(testScope.WorkspaceID, snap.CoversSeq)
+	b.sync()
+	assertConverged(t, a, b)
+}
+
+func TestOlderClientWholeCopyIsTakenAsServerStateButNeverWipesData(t *testing.T) {
+	server, a, b := twoDevices(t)
+	for i := 0; i < 30; i++ {
+		i := i
+		a.edit(func(db *store.SQLiteStore) error { return addCategory(db, fmt.Sprintf("bulk-%d", i), "Bulk") })
+	}
+	a.sync()
+	b.sync()
+	// An older client publishes its whole copy: one renamed account.
+	ds, _ := a.local.ExportRedactedJSON()
+	renamed := strings.Replace(string(ds), `"name": "Checking"`, `"name": "Old client name"`, 1)
+	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "old-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: json.RawMessage(renamed)})
+	b.sync()
+	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Old client name" {
+		t.Fatalf("a whole copy was not taken as the server state: %q", acc.Name)
+	}
+	// A stale older client publishes a copy missing most categories.
+	stale := newSQLiteLocalAdapter(t)
+	seedHousehold(t, stale.db)
+	staleJSON, _ := stale.ExportRedactedJSON()
+	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "stale-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: staleJSON})
+	if err := b.engine.SyncOnce(context.Background()); err == nil {
+		t.Fatal("a whole copy removing most of the workspace was applied")
+	}
+	if !b.has("categories", "bulk-29") {
+		t.Fatal("data was removed")
+	}
+}
+
+func TestResolutionChoicesPushAndConverge(t *testing.T) {
+	tests := []struct {
+		name   string
+		choice syncconflict.Resolution
+		want   string
+	}{
+		{name: "keep this device's", choice: syncconflict.Resolution{Choice: syncconflict.ChoiceOurs}, want: "From B"},
+		{name: "keep incoming", choice: syncconflict.Resolution{Choice: syncconflict.ChoiceTheirs}, want: "From A"},
+		{name: "choose per field", choice: syncconflict.Resolution{Choice: syncconflict.ChoiceFields, Fields: map[string]syncconflict.Side{"name": syncconflict.SideTheirs}}, want: "From A"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, a, b := twoDevices(t)
+			a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+			a.sync()
+			b.edit(func(db *store.SQLiteStore) error {
+				acc, _, _ := db.GetAccount("acc-1")
+				acc.Name, acc.Institution = "From B", "Kept from B"
+				return db.PutAccount(acc)
+			})
+			b.sync()
+			res := tc.choice
+			res.Table, res.ID = "accounts", "acc-1"
+			if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{res}); err != nil {
+				t.Fatal(err)
+			}
+			b.assertInvariant()
+			if len(b.held()) != 0 {
+				t.Fatal("the decision did not clear the conflict")
+			}
+			b.sync()
+			a.sync()
+			assertConverged(t, a, b)
+			acc, _, _ := a.local.db.GetAccount("acc-1")
+			if acc.Name != tc.want || acc.Institution != "Kept from B" {
+				t.Fatalf("A shows %q / %q, want %q with B's other field", acc.Name, acc.Institution, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveKeepBothForDuplicateCreates(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return addCategory(db, "same-id", "A's") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "same-id", "B's") })
+	b.sync()
+	held := b.held()
+	if len(held) != 1 || held[0].Kind != syncconflict.KindCreateCreate {
+		t.Fatalf("held = %+v", held)
+	}
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{{Table: "categories", ID: "same-id", Choice: syncconflict.ChoiceBoth}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+	names := map[string]bool{}
+	for k, v := range a.rows() {
+		if strings.HasPrefix(k, "categories/") {
+			var c struct{ Name string }
+			_ = json.Unmarshal([]byte(v), &c)
+			names[c.Name] = true
+		}
+	}
+	if !names["A's"] || !names["B's"] {
+		t.Fatalf("both versions were not kept: %v", names)
+	}
+}
+
+func TestResolveValidatesEveryDecisionBeforeApplyingAny(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	tests := []struct {
+		name string
+		res  []syncconflict.Resolution
+		want error
+	}{
+		{name: "unknown record", res: []syncconflict.Resolution{{Table: "accounts", ID: "acc-1", Choice: syncconflict.ChoiceTheirs}, {Table: "accounts", ID: "nope", Choice: syncconflict.ChoiceOurs}}, want: ErrNoSuchConflict},
+		{name: "missing field choice", res: []syncconflict.Resolution{{Table: "accounts", ID: "acc-1", Choice: syncconflict.ChoiceFields}}},
+		{name: "keep both for an edit", res: []syncconflict.Resolution{{Table: "accounts", ID: "acc-1", Choice: syncconflict.ChoiceBoth}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := b.engine.Resolve(context.Background(), tc.res)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
+				t.Fatalf("err = %v", err)
+			}
+			if len(b.held()) != 1 {
+				t.Fatal("an invalid batch of decisions was partly applied")
+			}
+		})
+	}
+}
+
+func TestHeldRecordEditedAgainMergesWhenItNoLongerConflicts(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	if len(b.held()) != 1 {
+		t.Fatal("setup: no conflict")
+	}
+	// The person types the incoming name themselves.
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A") })
+	b.sync()
+	if len(b.held()) != 0 {
+		t.Fatalf("still held: %+v", b.held())
+	}
+	a.sync()
+	assertConverged(t, a, b)
+}
+
+func TestActivityRowsWithTheSameIDKeepBoth(t *testing.T) {
+	_, a, b := twoDevices(t)
+	put := func(summary string) func(db *store.SQLiteStore) error {
+		return func(db *store.SQLiteStore) error {
+			return db.ReplayChanges([]store.RecordChange{{Table: "audit_log", ID: "ae-1", After: json.RawMessage(fmt.Sprintf(`{"ID":"ae-1","Summary":%q}`, summary))}})
+		}
+	}
+	a.edit(put("Added on A"))
+	a.sync()
+	b.edit(put("Added on B"))
+	b.sync()
+	if len(b.held()) != 0 {
+		t.Fatalf("Activity rows were held for a decision: %+v", b.held())
+	}
+	b.sync()
+	a.sync()
+	assertConverged(t, a, b)
+	n := 0
+	for k := range a.rows() {
+		if strings.HasPrefix(k, "audit_log/") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("Activity rows = %d, want both kept", n)
+	}
+}
+
+func renameCategory(db *store.SQLiteStore, id, name string) error {
+	c, ok, err := db.GetCategory(id)
+	if err != nil || !ok {
+		return fmt.Errorf("category %s: %v", id, err)
+	}
+	c.Name = name
+	return db.PutCategory(c)
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

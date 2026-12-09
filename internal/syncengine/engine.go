@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/backoff"
 	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
 )
 
@@ -27,8 +29,15 @@ var (
 	ErrIdentityUnknown        = errors.New("syncengine: signed-in account is unknown")
 	ErrWorkspaceDeleted       = errors.New("syncengine: remote workspace has been deleted")
 	ErrOffline                = errors.New("syncengine: device is offline")
-	ErrNoActiveConflict       = errors.New("syncengine: no active conflict to resolve")
-	ErrConflictCopyOutdated   = errors.New("client data changed since the conflict was saved; merge is paused to protect your changes")
+	// ErrHeadMoved means the server refused an append because another device
+	// appended first; the device pulls, rebases and tries again.
+	ErrHeadMoved = errors.New("syncengine: head-moved")
+	// ErrNoSuchConflict means a resolution named a record that is not waiting
+	// for a decision.
+	ErrNoSuchConflict = errors.New("syncengine: that record is not waiting for a decision")
+	// ErrLocalChangedDuringSync means this device's data changed while sync
+	// was applying; nothing was overwritten and sync tries again.
+	ErrLocalChangedDuringSync = errors.New("syncengine: this device's data changed during sync; trying again")
 )
 
 // StatusSnapshot is the observable sync status published to the UI after every
@@ -36,10 +45,10 @@ var (
 type StatusSnapshot struct {
 	Phase        syncstate.SyncPhase `json:"state"`
 	Pending      int                 `json:"pending"`
+	Conflicts    int                 `json:"conflicts,omitempty"`
 	AppliedSeq   int64               `json:"appliedSeq"`
 	LastSyncedAt time.Time           `json:"lastSyncedAt,omitempty"`
 	Message      string              `json:"message,omitempty"`
-	ConflictID   string              `json:"conflictId,omitempty"`
 	NextRetryAt  time.Time           `json:"nextRetryAt,omitempty"`
 }
 
@@ -58,24 +67,38 @@ type Cipher interface {
 	Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
 }
 
-// LocalDataset abstracts the live in-memory SQLite + durable local checkpoint
-// store. All Apply* methods run live in place without reloading the page.
+// LocalDataset abstracts the live local store. Applying never reloads the page
+// and never records the applied data as this device's own edits.
 type LocalDataset interface {
+	// ExportRedactedJSON exports the dataset without device secrets.
 	ExportRedactedJSON() ([]byte, error)
+	// Records reads every synced record (see store.SQLiteStore.Records).
+	Records() ([]store.RecordRow, error)
+	// ApplyRemoteChanges writes changes atomically only if every record
+	// still holds its Before; otherwise it returns store.ErrRecordChanged.
 	ApplyRemoteChanges(changes []store.RecordChange) error
+	// ApplyRemoteSnapshot replaces the whole dataset. The engine uses it only
+	// for a device holding nothing of its own (a fresh install).
 	ApplyRemoteSnapshot(snapshotJSON []byte) error
 }
 
-// StateStore persists per-workspace v2 cursors, the durable outbox, and
-// scope-isolated conflict checkpoints.
+// StateStore persists, encrypted at rest, the per-workspace sync state: the
+// cursor, the base copy, the outbox and the held conflicts.
 type StateStore interface {
 	LoadCursor(scope conflictcheckpoint.Scope) (WorkspaceCursor, error)
 	SaveCursor(cursor WorkspaceCursor) error
 	LoadOutbox() ([]OutboxEntry, error)
 	SaveOutbox(entries []OutboxEntry) error
-	LoadConflict(scope conflictcheckpoint.Scope) (*StoredConflict, error)
-	SaveConflict(conflict StoredConflict) error
-	ClearConflict(scope conflictcheckpoint.Scope) error
+	// LoadBase returns nil when no base copy is stored.
+	LoadBase(scope conflictcheckpoint.Scope) (*BaseCopy, error)
+	LoadConflicts(scope conflictcheckpoint.Scope) ([]HeldConflict, error)
+	// SaveSyncState writes the cursor, base (unless nil), the whole outbox and
+	// the scope's held conflicts in one atomic write.
+	SaveSyncState(scope conflictcheckpoint.Scope, state SyncState) error
+	// LoadLegacyConflict returns a whole-copy conflict left by an older
+	// version, or nil.
+	LoadLegacyConflict(scope conflictcheckpoint.Scope) (*StoredConflict, error)
+	ClearLegacyConflict(scope conflictcheckpoint.Scope) error
 }
 
 // Config configures an Engine instance.
@@ -87,27 +110,41 @@ type Config struct {
 	PageLimit        int
 	BaseBackoff      time.Duration
 	MaxBackoff       time.Duration
-	Now              func() time.Time
-	NewID            func() string
-	Logger           *slog.Logger
-	OnStatus         func(StatusSnapshot)
-	// PreserveConflict enables client-authoritative resolution only when the
-	// caller has durably preserved both copies and validated the current client
-	// snapshot. An error leaves the conflict and outbox untouched.
-	PreserveConflict func(context.Context, StoredConflict, []byte) error
-	// LocalRevision detects edits made while conflict copies are being saved.
-	LocalRevision func() uint64
-	// SnapshotsEquivalent compares portable copies whose attachment storage
-	// representation differs, without treating distinct file contents as equal.
-	SnapshotsEquivalent func(context.Context, []byte, []byte) (bool, error)
-	// HasLocalDataset distinguishes an established local household from an
-	// empty first-run client when bootstrapping a server snapshot.
+	// PushRetries bounds how often one cycle pulls again after another device
+	// appended first (default 5); PushRetryDelay is the first wait between
+	// those attempts, doubling each time (default 250ms).
+	PushRetries    int
+	PushRetryDelay time.Duration
+	Now            func() time.Time
+	NewID          func() string
+	Logger         *slog.Logger
+	OnStatus       func(StatusSnapshot)
+	// OnConflictsChanged is called with the number of held records whenever
+	// the conflict set changes.
+	OnConflictsChanged func(count int)
+	// SchedulePush asks the host to run a sync cycle soon (after a resolution).
+	SchedulePush func()
+	// HasLocalDataset reports whether this device holds data of its own. A
+	// device without (a fresh install, sample data, a just-joined shared
+	// workspace) takes the server copy as it is when it first syncs.
 	HasLocalDataset func() bool
+	// LocalizeRecord returns an incoming record with every device-local part
+	// (fields that describe this device, not the workspace) taken from this
+	// device's current value. Nil keeps incoming records unchanged.
+	LocalizeRecord func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error)
+	// DisplayName names a record for the conflicts screen.
+	DisplayName func(table string, record json.RawMessage) string
+	// AuthorName turns a change author's account ID into a person's name.
+	AuthorName func(userID string) string
+	// DeviceName turns a device ID into its label.
+	DeviceName func(deviceID string) string
+	// ArchiveLegacyConflict keeps a whole-copy conflict from an older version
+	// downloadable before the engine discards it on upgrade.
+	ArchiveLegacyConflict func(context.Context, StoredConflict) error
 }
 
-// Engine is the single serialized v2 BlobSync coordinator for one workspace
-// scope. Push, pull, watch wakeups, and conflict resolutions all pass through
-// opMu so push and pull can never race or overwrite newer local edits.
+// Engine is the single serialized git-like sync coordinator for one workspace
+// scope. Pull, push, resolutions and local enqueues all pass through opMu.
 type Engine struct {
 	cfg       Config
 	transport Transport
@@ -124,8 +161,7 @@ type Engine struct {
 	runningCancel       context.CancelFunc
 	consecutiveFailures int
 	status              StatusSnapshot
-	deviceCounter       uint64
-	resolvingClient     bool // protected by opMu
+	idCounter           uint64
 }
 
 // New constructs a validated v2 sync Engine.
@@ -151,21 +187,28 @@ func New(cfg Config, transport Transport, cipher Cipher, local LocalDataset, sta
 	if cfg.MaxBackoff <= 0 {
 		cfg.MaxBackoff = 2 * time.Minute
 	}
+	if cfg.PushRetries <= 0 {
+		cfg.PushRetries = 5
+	}
+	if cfg.PushRetryDelay < 0 {
+		cfg.PushRetryDelay = 0
+	} else if cfg.PushRetryDelay == 0 {
+		cfg.PushRetryDelay = 250 * time.Millisecond
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	e := &Engine{
+	return &Engine{
 		cfg:       cfg,
 		transport: transport,
 		cipher:    cipher,
 		local:     local,
 		state:     state,
 		status:    StatusSnapshot{Phase: syncstate.PhaseLocal},
-	}
-	return e, nil
+	}, nil
 }
 
 // Status returns the latest published StatusSnapshot.
@@ -189,27 +232,27 @@ func (e *Engine) setStatus(next StatusSnapshot, force bool) {
 	}
 }
 
-// ForgetSyncBaseline records that the local copy changed without that change
-// reaching the outbox, for example while pushes were blocked. Until the next
-// sync re-establishes a baseline, remote edits go through the client-first
-// path, which publishes the whole local copy and so carries the untracked
-// change to the server instead of stranding it.
-func (e *Engine) ForgetSyncBaseline() error {
+// MarkUntracked records that the local dataset changed without the change
+// reaching the outbox (an import, a restore, or an edit made while sync could
+// not queue it). The next cycle diffs the dataset against the base copy and
+// turns each difference into a record commit; nothing is uploaded whole.
+func (e *Engine) MarkUntracked() error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	cursor, err := e.loadCursor()
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
-	if cursor.LastSyncedHash == "" {
+	if cursor.Untracked {
 		return nil
 	}
-	cursor.LastSyncedHash = ""
+	cursor.Untracked = true
 	return e.state.SaveCursor(cursor)
 }
 
-// EnqueueRecords durably appends coalesced local record changes to the v2
-// outbox. It never overwrites or drops any previously queued entry.
+// EnqueueRecords durably appends local record changes as one commit. A change
+// to a record waiting for a decision updates this device's version of it
+// instead: it is never pushed over the incoming version.
 func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) error {
 	changes = store.CoalesceChanges(changes)
 	if len(changes) == 0 {
@@ -218,7 +261,7 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
 
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	cursor, err := e.loadCursor()
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
@@ -226,69 +269,53 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
-	entry := OutboxEntry{
-		ChangeID:    changeID,
-		ServerID:    e.cfg.Scope.ServerID,
-		AccountID:   e.cfg.Scope.AccountID,
-		WorkspaceID: e.cfg.Scope.WorkspaceID,
-		DeviceID:    e.cfg.DeviceID,
-		BaseSeq:     cursor.AppliedSeq,
-		Kind:        BatchKindRecords,
-		Changes:     changes,
-		QueuedAt:    e.cfg.Now(),
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
 	}
-	outbox = EnqueueOutbox(outbox, entry)
-	if err := e.state.SaveOutbox(outbox); err != nil {
+	heldIndex := make(map[RecordKey]int, len(held))
+	for i, h := range held {
+		heldIndex[h.Key()] = i
+	}
+	var queued []store.RecordChange
+	heldChanged := false
+	for _, c := range changes {
+		if i, ok := heldIndex[RecordKey{Table: c.Table, ID: c.ID}]; ok {
+			held[i].Ours = c.After
+			held[i].OursChangedAt = e.cfg.Now()
+			held[i].OursChanged = true
+			heldChanged = true
+			continue
+		}
+		queued = append(queued, c)
+	}
+	if len(queued) > 0 {
+		outbox = EnqueueOutbox(outbox, OutboxEntry{
+			ChangeID:    changeID,
+			ServerID:    e.cfg.Scope.ServerID,
+			AccountID:   e.cfg.Scope.AccountID,
+			WorkspaceID: e.cfg.Scope.WorkspaceID,
+			DeviceID:    e.cfg.DeviceID,
+			BaseSeq:     cursor.AppliedSeq,
+			Kind:        BatchKindRecords,
+			Changes:     queued,
+			QueuedAt:    e.cfg.Now(),
+		})
+	}
+	if heldChanged {
+		if err := e.state.SaveSyncState(e.cfg.Scope, SyncState{Cursor: cursor, Outbox: outbox, Conflicts: held}); err != nil {
+			return err
+		}
+	} else if err := e.state.SaveOutbox(outbox); err != nil {
 		return err
 	}
-	pending := len(OutboxForScope(outbox, e.cfg.Scope))
 	cur := e.Status()
-	cur.Pending = pending
+	cur.Pending = pendingCount(OutboxForScope(outbox, e.cfg.Scope))
 	e.setStatus(cur, true)
 	return nil
 }
 
-// EnqueueSnapshot durably queues a full encrypted snapshot batch (used for
-// initial bootstrap or explicit replace/import operations).
-func (e *Engine) EnqueueSnapshot(changeID string, snapshotJSON []byte) error {
-	if len(snapshotJSON) == 0 || !json.Valid(snapshotJSON) {
-		return errors.New("syncengine: snapshot JSON is invalid")
-	}
-	e.opMu.Lock()
-	defer e.opMu.Unlock()
-
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
-	outbox, err := e.state.LoadOutbox()
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
-	entry := OutboxEntry{
-		ChangeID:     changeID,
-		ServerID:     e.cfg.Scope.ServerID,
-		AccountID:    e.cfg.Scope.AccountID,
-		WorkspaceID:  e.cfg.Scope.WorkspaceID,
-		DeviceID:     e.cfg.DeviceID,
-		BaseSeq:      cursor.AppliedSeq,
-		Kind:         BatchKindSnapshot,
-		SnapshotJSON: append(json.RawMessage(nil), snapshotJSON...),
-		QueuedAt:     e.cfg.Now(),
-	}
-	outbox = EnqueueOutbox(outbox, entry)
-	if err := e.state.SaveOutbox(outbox); err != nil {
-		return err
-	}
-	pending := len(OutboxForScope(outbox, e.cfg.Scope))
-	cur := e.Status()
-	cur.Pending = pending
-	e.setStatus(cur, true)
-	return nil
-}
-
-// NotifyOffline marks the device offline without clobbering attention states
-// (conflict, locked, rebind, needs-data-protection, identity-unknown).
+// NotifyOffline marks the device offline without clobbering attention states.
 func (e *Engine) NotifyOffline() {
 	e.runMu.Lock()
 	e.offline = true
@@ -365,8 +392,8 @@ func (e *Engine) RequestSync(ctx context.Context) error {
 	}
 }
 
-// SyncOnce executes one serialized v2 pull → reconcile → live-apply → push →
-// compaction cycle.
+// SyncOnce executes one serialized cycle: pull and rebase, push (pulling
+// again when another device appended first), then compaction.
 func (e *Engine) SyncOnce(ctx context.Context) error {
 	e.opMu.Lock()
 	defer e.opMu.Unlock()
@@ -382,166 +409,118 @@ func (e *Engine) syncOnceLocked(ctx context.Context) error {
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
-	pending := len(OutboxForScope(outbox, e.cfg.Scope))
-
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	pending := pendingCount(OutboxForScope(outbox, e.cfg.Scope))
+	cursor, err := e.loadCursor()
 	if err != nil {
 		return e.recordStateReadFailure(err)
+	}
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
+	if err := e.cipher.Ready(); err != nil {
+		e.setStatus(StatusSnapshot{Phase: classifyCipherError(err), Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: err.Error()}, true)
+		return err
+	}
+	if isOffline {
+		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, false)
+		return ErrOffline
+	}
+	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq}, true)
+
+	head, err := e.ensureBaseLocked(ctx, &cursor)
+	if err != nil {
+		return e.recordFailureLocked(cursor, err)
+	}
+	delay := e.cfg.PushRetryDelay
+	for attempt := 0; ; attempt++ {
+		if head, err = e.pullLocked(ctx, &cursor); err != nil {
+			return e.recordFailureLocked(cursor, err)
+		}
+		again, err := e.pushLocked(ctx, &cursor)
+		if err == nil && !again {
+			break
+		}
+		if err != nil && !errors.Is(err, ErrHeadMoved) {
+			return e.recordFailureLocked(cursor, err)
+		}
+		if attempt >= e.cfg.PushRetries {
+			if err == nil {
+				err = ErrHeadMoved
+			}
+			return e.recordFailureLocked(cursor, fmt.Errorf("other devices kept changing this workspace; will try again: %w", err))
+		}
+		e.cfg.Logger.Info("v2 push raced another device; pulling again", "workspace", e.cfg.Scope.WorkspaceID, "attempt", attempt+1)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return e.recordFailureLocked(cursor, ctx.Err())
+			case <-timer.C:
+			}
+			delay *= 2
+		}
+	}
+	if cursor.AppliedSeq > head {
+		// This cycle's own commits moved the head, appended exactly on top of
+		// the head it pulled.
+		head = cursor.AppliedSeq
+	}
+	if err := e.maybeUploadSnapshotLocked(ctx, &cursor, head); err != nil {
+		// Compaction failure is non-fatal to already-appended changes.
+		e.cfg.Logger.Warn("v2 snapshot compaction skipped", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
+	}
+	outbox, _ = e.state.LoadOutbox()
+	held, _ = e.state.LoadConflicts(e.cfg.Scope)
+	e.runMu.Lock()
+	e.consecutiveFailures = 0
+	e.runMu.Unlock()
+	e.setStatus(StatusSnapshot{
+		Phase:        syncstate.PhaseSynced,
+		Pending:      pendingCount(OutboxForScope(outbox, e.cfg.Scope)),
+		Conflicts:    len(held),
+		AppliedSeq:   cursor.AppliedSeq,
+		LastSyncedAt: e.cfg.Now(),
+		Message:      ConflictsMessage(len(held)),
+	}, true)
+	return nil
+}
+
+// ConflictsMessage is the plain-English status for held records, or "" when
+// there are none.
+func ConflictsMessage(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 item needs your decision"
+	default:
+		return fmt.Sprintf("%d items need your decision", n)
+	}
+}
+
+func pendingCount(entries []OutboxEntry) int {
+	n := 0
+	for _, e := range entries {
+		if e.AckedSeq == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *Engine) loadCursor() (WorkspaceCursor, error) {
+	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	if err != nil {
+		return cursor, err
 	}
 	if cursor.ServerID == "" {
 		cursor.ServerID = e.cfg.Scope.ServerID
 		cursor.AccountID = e.cfg.Scope.AccountID
 		cursor.WorkspaceID = e.cfg.Scope.WorkspaceID
 	}
-
-	// Never clobber an unresolved conflict with background sync.
-	existingConflict, err := e.state.LoadConflict(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
-	if existingConflict != nil && existingConflict.Checkpoint.State == conflictcheckpoint.StateKept {
-		if e.cfg.PreserveConflict != nil && !e.resolvingClient && !existingConflict.RequiresReview && !isOffline && e.cipher.Ready() == nil {
-			return e.resolveClientConflictLocked(ctx, *existingConflict)
-		}
-		message := "Your changes conflict with another device. Review copies to choose what to keep."
-		if existingConflict.RequiresReview {
-			message = "Another device keeps changing the server copy. Review the preserved copies and choose which device should win."
-		}
-		e.setStatus(StatusSnapshot{
-			Phase:      syncstate.PhaseConflict,
-			Pending:    pending,
-			AppliedSeq: cursor.AppliedSeq,
-			ConflictID: existingConflict.Checkpoint.ID,
-			Message:    message,
-		}, true)
-		return nil
-	}
-
-	if err := e.cipher.Ready(); err != nil {
-		phase := classifyCipherError(err)
-		e.setStatus(StatusSnapshot{
-			Phase:      phase,
-			Pending:    pending,
-			AppliedSeq: cursor.AppliedSeq,
-			Message:    err.Error(),
-		}, true)
-		return err
-	}
-
-	if isOffline {
-		e.setStatus(StatusSnapshot{
-			Phase:      syncstate.PhaseOffline,
-			Pending:    pending,
-			AppliedSeq: cursor.AppliedSeq,
-		}, false)
-		return ErrOffline
-	}
-
-	e.setStatus(StatusSnapshot{
-		Phase:      syncstate.PhaseSyncing,
-		Pending:    pending,
-		AppliedSeq: cursor.AppliedSeq,
-	}, true)
-
-	// Step 1: Pull and reconcile remote changes from v2 BlobSync.
-	if err := e.pullAndReconcileLocked(ctx, &cursor); err != nil {
-		return e.recordFailureLocked(cursor, err)
-	}
-
-	// If pull created a conflict checkpoint, stop before pushing.
-	if conflict, loadErr := e.state.LoadConflict(e.cfg.Scope); loadErr != nil {
-		return e.recordStateReadFailure(loadErr)
-	} else if conflict != nil && conflict.Checkpoint.State == conflictcheckpoint.StateKept {
-		if e.cfg.PreserveConflict != nil && !e.resolvingClient && !conflict.RequiresReview {
-			return e.resolveClientConflictLocked(ctx, *conflict)
-		}
-		return nil
-	}
-
-	// Step 2: Push all outbox entries for this scope (and loop if new ones
-	// arrived cleanly during push).
-	if err := e.pushOutboxLocked(ctx, &cursor); err != nil {
-		return e.recordFailureLocked(cursor, err)
-	}
-
-	// Step 3: Upload a compacted snapshot when needed (first sync or every
-	// SnapshotInterval changes).
-	if err := e.maybeUploadSnapshotLocked(ctx, &cursor); err != nil {
-		// Compaction failure is non-fatal to already-appended changes, but
-		// log and let the next cycle retry compaction.
-		e.cfg.Logger.Warn("v2 snapshot compaction skipped", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
-	}
-
-	if err := e.state.SaveCursor(cursor); err != nil {
-		return err
-	}
-
-	outbox, _ = e.state.LoadOutbox()
-	remaining := len(OutboxForScope(outbox, e.cfg.Scope))
-	e.runMu.Lock()
-	e.consecutiveFailures = 0
-	e.runMu.Unlock()
-	e.setStatus(StatusSnapshot{
-		Phase:        syncstate.PhaseSynced,
-		Pending:      remaining,
-		AppliedSeq:   cursor.AppliedSeq,
-		LastSyncedAt: e.cfg.Now(),
-	}, true)
-	return nil
-}
-
-// resolveClientConflictLocked only publishes the live client after an explicit
-// preservation callback succeeds. A recursive sync may discover a newer remote
-// conflict; resolvingClient leaves that conflict intact for the next cycle.
-func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict StoredConflict) error {
-	var localRevision uint64
-	if e.cfg.LocalRevision != nil {
-		localRevision = e.cfg.LocalRevision()
-	}
-	localJSON, err := e.local.ExportRedactedJSON()
-	if err == nil {
-		_, err = store.Import(localJSON)
-	}
-	if err == nil {
-		_, err = store.Import(conflict.ServerJSON)
-	}
-	if err == nil {
-		err = CheckDestructiveGuard(conflict.ServerJSON, localJSON, false)
-	}
-	if err == nil {
-		err = e.cfg.PreserveConflict(ctx, conflict, localJSON)
-	}
-	if err == nil && e.cfg.LocalRevision != nil && e.cfg.LocalRevision() != localRevision {
-		err = errors.New("client data changed while protecting copies; retry with the latest data")
-	}
-	if err != nil {
-		status := e.Status()
-		status.Phase = syncstate.PhaseConflict
-		status.ConflictID = conflict.Checkpoint.ID
-		status.Message = "Client sync is paused while its conflict copies are protected: " + err.Error()
-		e.setStatus(status, true)
-		return err
-	}
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
-	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
-	if cursor.LastAuthorityHash == HashBytes(localJSON) && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow {
-		conflict.LocalJSON = append(json.RawMessage(nil), localJSON...)
-		conflict.RequiresReview = true
-		if err := e.state.SaveConflict(conflict); err != nil {
-			return e.recordStateReadFailure(err)
-		}
-		status := e.Status()
-		status.Phase, status.ConflictID = syncstate.PhaseConflict, conflict.Checkpoint.ID
-		status.Message = "Another device keeps changing the server copy. Review the preserved copies and choose which device should win."
-		e.setStatus(status, true)
-		return nil
-	}
-	e.resolvingClient = true
-	defer func() { e.resolvingClient = false }()
-	return e.commitResolvedDatasetLocked(ctx, localJSON, conflict.ServerHeadSeq, true)
+	return cursor, nil
 }
 
 // Preserve the last known pending count when protected sync state cannot be
@@ -556,7 +535,7 @@ func (e *Engine) recordStateReadFailure(err error) error {
 
 func (e *Engine) recordFailureLocked(cursor WorkspaceCursor, err error) error {
 	outbox, _ := e.state.LoadOutbox()
-	pending := len(OutboxForScope(outbox, e.cfg.Scope))
+	held, _ := e.state.LoadConflicts(e.cfg.Scope)
 	phase := classifySyncError(err)
 	e.runMu.Lock()
 	isOffline := e.offline
@@ -564,7 +543,6 @@ func (e *Engine) recordFailureLocked(cursor WorkspaceCursor, err error) error {
 	if isOffline && errors.Is(err, context.Canceled) {
 		phase = syncstate.PhaseOffline
 	}
-
 	var nextRetry time.Time
 	if phase == syncstate.PhaseError || phase == syncstate.PhaseOffline {
 		e.runMu.Lock()
@@ -575,7 +553,8 @@ func (e *Engine) recordFailureLocked(cursor WorkspaceCursor, err error) error {
 	}
 	e.setStatus(StatusSnapshot{
 		Phase:       phase,
-		Pending:     pending,
+		Pending:     pendingCount(OutboxForScope(outbox, e.cfg.Scope)),
+		Conflicts:   len(held),
 		AppliedSeq:  cursor.AppliedSeq,
 		Message:     err.Error(),
 		NextRetryAt: nextRetry,
@@ -613,870 +592,451 @@ func classifySyncError(err error) syncstate.SyncPhase {
 	}
 }
 
-func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCursor) error {
+// isHeadMoved recognizes the server's refusal of a conditional append.
+func isHeadMoved(err error) bool {
+	return err != nil && (errors.Is(err, ErrHeadMoved) || strings.Contains(err.Error(), "head-moved"))
+}
+
+// newWorksetLocked builds the step model from the stored state.
+func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict) *workset {
+	w := newWorkset(base, OutboxForScope(outbox, e.cfg.Scope), held, OutboxEntry{
+		ServerID:    e.cfg.Scope.ServerID,
+		AccountID:   e.cfg.Scope.AccountID,
+		WorkspaceID: e.cfg.Scope.WorkspaceID,
+		DeviceID:    e.cfg.DeviceID,
+	}, e.cfg.Now, e.nextID)
+	if base == nil {
+		w.baseSeq = 0
+	}
+	if e.cfg.LocalizeRecord != nil {
+		w.localize = func(k RecordKey, incoming, local json.RawMessage) (json.RawMessage, error) {
+			if incoming == nil || local == nil {
+				return incoming, nil
+			}
+			return e.cfg.LocalizeRecord(k.Table, k.ID, incoming, local)
+		}
+	}
+	w.autoResolve = autoResolvePolicy
+	return w
+}
+
+// autoResolvePolicy settles Activity rows without asking: they are this
+// device's own history, so a same-ID clash keeps both and anything else takes
+// the incoming row.
+func autoResolvePolicy(h HeldConflict) (syncconflict.Choice, bool) {
+	if h.Table != "audit_log" {
+		return "", false
+	}
+	if h.Kind == syncconflict.KindCreateCreate {
+		return syncconflict.ChoiceBoth, true
+	}
+	return syncconflict.ChoiceTheirs, true
+}
+
+// commitWorksetLocked applies the step to the local store (guarded against
+// edits made meanwhile), then saves the base copy, cursor, outbox and held
+// conflicts together. The store goes first: a crash in between leaves the
+// store ahead of the base, which the next cycle reconciles as identical
+// changes on both sides.
+func (e *Engine) commitWorksetLocked(w *workset, cursor *WorkspaceCursor, base *BaseCopy) error {
+	w.dropEmptyRebased()
+	if changes := w.localChanges(); len(changes) > 0 {
+		if err := e.local.ApplyRemoteChanges(changes); err != nil {
+			if errors.Is(err, store.ErrRecordChanged) {
+				return ErrLocalChangedDuringSync
+			}
+			return fmt.Errorf("apply synced changes: %w", err)
+		}
+	}
+	tmpl := BaseCopy{ServerID: e.cfg.Scope.ServerID, AccountID: e.cfg.Scope.AccountID, WorkspaceID: e.cfg.Scope.WorkspaceID}
+	if base != nil {
+		tmpl = *base
+	}
+	all, err := e.state.LoadOutbox()
+	if err != nil {
+		return err
+	}
+	cursor.AppliedSeq = w.baseSeq
+	if err := e.state.SaveSyncState(e.cfg.Scope, SyncState{
+		Cursor:    *cursor,
+		Base:      w.baseCopy(tmpl),
+		Outbox:    replaceScopeOutbox(all, e.cfg.Scope, w.outbox),
+		Conflicts: w.heldList(),
+	}); err != nil {
+		return fmt.Errorf("save sync state: %w", err)
+	}
+	if w.changedHeld && e.cfg.OnConflictsChanged != nil {
+		e.cfg.OnConflictsChanged(len(w.held))
+	}
+	return nil
+}
+
+// pullLocked fetches the server changes after the base copy and rebases them
+// under this device's local commits. It returns the server head.
+func (e *Engine) pullLocked(ctx context.Context, cursor *WorkspaceCursor) (int64, error) {
+	var head int64
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		head, err = e.pullOnceLocked(ctx, cursor)
+		if !errors.Is(err, ErrLocalChangedDuringSync) {
+			return head, err
+		}
+		// An edit landed while the changes were prepared. Capture it as a
+		// local commit and rebase again; nothing was overwritten.
+		e.cfg.Logger.Info("v2 local data changed during sync; capturing it and retrying", "workspace", e.cfg.Scope.WorkspaceID)
+		cursor.Untracked = true
+		if saveErr := e.state.SaveCursor(*cursor); saveErr != nil {
+			return head, saveErr
+		}
+	}
+	return head, err
+}
+
+func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (int64, error) {
+	base, err := e.state.LoadBase(e.cfg.Scope)
+	if err != nil {
+		return 0, err
+	}
+	outbox, err := e.state.LoadOutbox()
+	if err != nil {
+		return 0, err
+	}
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
+	if err != nil {
+		return 0, err
+	}
 	firstPage, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{
 		Workspace: e.cfg.Scope.WorkspaceID,
 		Since:     cursor.AppliedSeq,
 		Limit:     e.cfg.PageLimit,
 	})
 	if err != nil {
-		return fmt.Errorf("list v2 changes: %w", err)
+		return 0, fmt.Errorf("list v2 changes: %w", err)
 	}
-	if firstPage.Head <= cursor.AppliedSeq {
-		return nil
-	}
-
-	outbox, err := e.state.LoadOutbox()
-	if err != nil {
-		return err
-	}
-	localPending, localHasSnapshot := FlattenedPendingChanges(outbox, e.cfg.Scope)
-	localDirty := len(localPending) > 0 || localHasSnapshot
-
-	truncated := DetectLogTruncation(cursor.AppliedSeq, firstPage.Head, firstPage.Changes)
-	needsSnapshotBootstrap := truncated || cursor.AppliedSeq == 0
-
-	if needsSnapshotBootstrap {
-		snap, err := e.transport.GetSnapshot(ctx, backendrpc.GetSnapshotRequest{Workspace: e.cfg.Scope.WorkspaceID})
-		if err != nil {
-			return fmt.Errorf("get v2 snapshot: %w", err)
-		}
-		if snap.Found {
-			plainSnap, err := e.cipher.Decrypt(ctx, snap.Blob)
-			if err != nil {
-				return fmt.Errorf("decrypt v2 snapshot: %w", err)
-			}
-			tailBatches, head, err := e.fetchAndDecryptChangesLocked(ctx, snap.CoversSeq, firstPage.Head, cursor)
-			if err != nil {
-				return err
-			}
-			serverJSON, err := materializeSnapshotWithBatches(plainSnap, tailBatches)
-			if err != nil {
-				return err
-			}
-			if !localDirty && e.cfg.PreserveConflict != nil && e.cfg.HasLocalDataset != nil && e.cfg.HasLocalDataset() {
-				localJSON, matches, compareErr := e.compareCurrentClient(ctx, serverJSON)
-				if compareErr != nil {
-					return compareErr
-				}
-				localDirty = !matches
-				if localDirty {
-					unchanged, err := e.clientUnchangedSinceSync(*cursor)
-					if err != nil {
-						return err
-					}
-					// A client holding exactly what it last synced has nothing to
-					// protect: the server copy is newer work from another device.
-					localDirty = !unchanged
-				} else {
-					// Identical server data needs only an acknowledgment; the
-					// established client remains the authoritative copy.
-					cursor.AppliedSeq = head
-					if snap.CoversSeq > cursor.SnapshotSeq {
-						cursor.SnapshotSeq = snap.CoversSeq
-						cursor.ChangesSinceSnapshot = 0
-					}
-					cursor.LastSyncedHash = HashBytes(localJSON)
-					return e.state.SaveCursor(*cursor)
-				}
-			}
-			if localDirty {
-				return e.enterConflictLocked(*cursor, serverJSON, head, nil, localPending)
-			}
-			if err := e.applyRemoteSnapshotLocked(cursor, serverJSON, head, snap.CoversSeq); err != nil {
-				return err
-			}
-			return nil
-		}
-		if truncated {
-			return errors.New("syncengine: remote change log was pruned and no snapshot is available")
-		}
-	}
-
-	// Normal incremental catch-up: decrypt firstPage + any subsequent pages.
-	// Any change already in our own outbox (e.g. a prior AppendChanges that
-	// committed on the server before its reply dropped) is acknowledged
-	// idempotently instead of being treated as a remote conflict.
-	pendingIDs := make(map[string]bool)
-	for _, entry := range OutboxForScope(outbox, e.cfg.Scope) {
-		pendingIDs[entry.ChangeID] = true
-	}
-	remoteBatches, ackedFromPull, head, err := e.decryptAndPageChangesLocked(ctx, firstPage, cursor, pendingIDs)
-	if err != nil {
-		return err
-	}
-	if len(ackedFromPull) > 0 {
-		outbox = RemoveOutboxByIDs(outbox, ackedFromPull)
-		if err := e.state.SaveOutbox(outbox); err != nil {
-			return err
-		}
-		localPending, localHasSnapshot = FlattenedPendingChanges(outbox, e.cfg.Scope)
-		localDirty = len(localPending) > 0 || localHasSnapshot
-	}
-	if localDirty && !localHasSnapshot && cursor.LastSyncedHash != "" {
-		remoteBatches, err = e.dropRepublishedBaselineLocked(ctx, remoteBatches, localPending)
-		if err != nil {
-			return err
-		}
-	}
-	if len(remoteBatches) == 0 {
-		// All new log entries were our own already-applied changes, or a copy
-		// of what this device last synced.
-		cursor.AppliedSeq = head
-		return e.state.SaveCursor(*cursor)
-	}
-	// An established client is authoritative even when it has no pending
-	// edits. A server-only batch must be preserved before publishing that
-	// client, rather than silently changing the client's records.
-	rec := ReconcileBatches(localPending, localHasSnapshot, remoteBatches)
-	protectClient := e.cfg.PreserveConflict != nil && e.cfg.HasLocalDataset != nil && e.cfg.HasLocalDataset()
-	if protectClient {
-		// A client with a sync baseline takes remote edits like any other
-		// device: clean and unchanged, it fast-forwards; with pending edits,
-		// its outbox holds everything it changed since that baseline, so the
-		// record-level reconcile below merges non-overlapping edits. Only a
-		// same-record collision keeps the client-first path, which preserves
-		// both copies before publishing this one. Treating every remote edit as a
-		// conflict made each signed-in device republish its stale copy over
-		// the others. Without a baseline the client stays authoritative.
-		if localDirty {
-			protectClient = cursor.LastSyncedHash == "" || (rec.HasConflict && len(rec.CollidingKeys) > 0)
-		} else {
-			unchanged, err := e.clientUnchangedSinceSync(*cursor)
-			if err != nil {
-				return err
-			}
-			protectClient = !unchanged
-			if unchanged && len(rec.ApplySnapshotJSON) > 0 {
-				// A device that takes a whole copy saves it again and uploads that
-				// save. Applying an equivalent copy here would start the same
-				// round trip on this device, so the two would keep sending each
-				// other the same data. Acknowledge it instead.
-				serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
-				if err != nil {
-					return err
-				}
-				localJSON, matches, err := e.compareCurrentClient(ctx, serverJSON)
-				if err != nil {
-					return err
-				}
-				if matches {
-					cursor.AppliedSeq = head
-					cursor.ChangesSinceSnapshot += len(remoteBatches)
-					cursor.LastSyncedHash = HashBytes(localJSON)
-					return e.state.SaveCursor(*cursor)
-				}
-			}
-		}
-	}
-	if protectClient {
-		serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
-		if err != nil {
-			return err
-		}
-		if !localDirty {
-			localJSON, matches, err := e.compareCurrentClient(ctx, serverJSON)
-			if err != nil {
-				return err
-			}
-			if matches {
-				cursor.AppliedSeq = head
-				cursor.ChangesSinceSnapshot += len(remoteBatches)
-				cursor.LastSyncedHash = HashBytes(localJSON)
-				return e.state.SaveCursor(*cursor)
-			}
-		}
-		return e.enterConflictLocked(*cursor, serverJSON, head, nil, localPending)
-	}
-
-	if rec.HasConflict {
-		serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
-		if err != nil {
-			return err
-		}
-		return e.enterConflictLocked(*cursor, serverJSON, head, rec.CollidingKeys, localPending)
-	}
-
-	// Clean live-apply (either fast-forward or non-overlapping auto-merge!).
-	if len(rec.ApplySnapshotJSON) > 0 {
-		serverJSON, err := materializeSnapshotWithBatches(rec.ApplySnapshotJSON, []ChangeBatch{{
-			Version:     BatchFormatVersion,
-			ChangeID:    "tail",
-			WorkspaceID: e.cfg.Scope.WorkspaceID,
-			DeviceID:    "remote",
-			Kind:        BatchKindRecords,
-			Changes:     rec.ApplyRecords,
-		}})
-		if err != nil && len(rec.ApplyRecords) > 0 {
-			return err
-		}
-		if len(rec.ApplyRecords) == 0 {
-			serverJSON = rec.ApplySnapshotJSON
-		}
-		return e.applyRemoteSnapshotLocked(cursor, serverJSON, head, cursor.SnapshotSeq)
-	}
-
-	if len(rec.ApplyRecords) > 0 {
-		if err := e.local.ApplyRemoteChanges(rec.ApplyRecords); err != nil {
-			return fmt.Errorf("apply remote v2 changes: %w", err)
-		}
-	}
-	cursor.AppliedSeq = head
-	cursor.ChangesSinceSnapshot += len(remoteBatches)
-	if len(localPending) == 0 {
-		if exported, err := e.local.ExportRedactedJSON(); err == nil {
-			cursor.LastSyncedHash = HashBytes(exported)
-		}
-	}
-	return e.state.SaveCursor(*cursor)
-}
-
-// dropRepublishedBaselineLocked removes a remote whole copy that holds only
-// what this device last synced, together with every batch before it. Another
-// device uploads such a copy when it saves again after taking this device's
-// edits. Treating it as a competing copy would put a device with queued edits
-// through the conflict path and republish its whole copy over the other
-// device; its queued edits apply on top of that copy unchanged instead.
-// Record batches after the copy are kept for the usual record-level merge.
-func (e *Engine) dropRepublishedBaselineLocked(ctx context.Context, remote []ChangeBatch, localPending []store.RecordChange) ([]ChangeBatch, error) {
-	last := -1
-	for i, batch := range remote {
-		if batch.Kind == BatchKindSnapshot {
-			last = i
-		}
-	}
-	if last < 0 {
-		return remote, nil
-	}
-	localJSON, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return nil, fmt.Errorf("inspect local dataset: %w", err)
-	}
-	baseline, err := materializeSnapshotWithBatches(localJSON, []ChangeBatch{{
-		Version:     BatchFormatVersion,
-		ChangeID:    "unsynced-revert",
-		WorkspaceID: e.cfg.Scope.WorkspaceID,
-		DeviceID:    e.cfg.DeviceID,
-		Kind:        BatchKindRecords,
-		Changes:     revertChanges(localPending),
-	}})
-	if err != nil {
-		// Without the last synced copy there is nothing to compare: keep the
-		// conflict path, which preserves both copies, rather than stall sync.
-		e.cfg.Logger.Warn("v2 last synced copy not rebuilt for comparison", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
-		return remote, nil
-	}
-	// Both sides go through the same preview store, so they compare in the
-	// same form whatever wrote them.
-	copyJSON, err := materializeSnapshotWithBatches(nil, remote[last:last+1])
-	if err != nil {
-		e.cfg.Logger.Warn("v2 remote copy not rebuilt for comparison", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
-		return remote, nil
-	}
-	same, err := e.snapshotsEquivalent(ctx, baseline, copyJSON)
-	if err != nil {
-		// A copy that cannot be compared, for example one missing a file, keeps
-		// the conflict path, which preserves both copies.
-		e.cfg.Logger.Warn("v2 remote copy not compared with the last synced copy", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
-		return remote, nil
-	}
-	if !same {
-		return remote, nil
-	}
-	return remote[last+1:], nil
-}
-
-// revertChanges returns the changes that undo changes, newest first.
-func revertChanges(changes []store.RecordChange) []store.RecordChange {
-	out := make([]store.RecordChange, 0, len(changes))
-	for i := len(changes) - 1; i >= 0; i-- {
-		c := changes[i]
-		out = append(out, store.RecordChange{Table: c.Table, ID: c.ID, Before: c.After, After: c.Before})
-	}
-	return out
-}
-
-// appliedBaselineHash returns the sync baseline after a remote copy has been
-// applied. It hashes the local export, the form later comparisons read, since
-// applying can normalize the server JSON; the server JSON is the fallback.
-func (e *Engine) appliedBaselineHash(serverJSON []byte) string {
-	if exported, err := e.local.ExportRedactedJSON(); err == nil {
-		return HashBytes(exported)
-	}
-	return HashBytes(serverJSON)
-}
-
-// clientAuthorityWindow is how long a device that published its copy to settle
-// a conflict keeps defending it. Another device replacing it within this window
-// pauses for review instead of the two devices overwriting each other.
-const clientAuthorityWindow = 2 * time.Minute
-
-// clientUnchangedSinceSync reports whether the local copy is byte-for-byte the
-// copy this device last synced, and whether this device did not just publish
-// that copy as the winner of a conflict. Only then can remote changes be
-// applied without risking edits that never reached the outbox, or silently
-// reversing a conflict this device settled moments ago; any other case keeps
-// the client-authoritative protection, which preserves both copies first.
-func (e *Engine) clientUnchangedSinceSync(cursor WorkspaceCursor) (bool, error) {
-	if cursor.LastSyncedHash == "" {
-		return false, nil
-	}
-	local, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return false, fmt.Errorf("inspect local dataset: %w", err)
-	}
-	hash := HashBytes(local)
-	if hash != cursor.LastSyncedHash {
-		return false, nil
-	}
-	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
-	recentlyAsserted := cursor.LastAuthorityHash == hash && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow
-	return !recentlyAsserted, nil
-}
-
-func (e *Engine) snapshotsEquivalent(ctx context.Context, local, remote []byte) (bool, error) {
-	if e.cfg.SnapshotsEquivalent != nil {
-		return e.cfg.SnapshotsEquivalent(ctx, local, remote)
-	}
-	return HashBytes(local) == HashBytes(remote), nil
-}
-
-func (e *Engine) compareCurrentClient(ctx context.Context, server []byte) ([]byte, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	var revision uint64
-	if e.cfg.LocalRevision != nil {
-		revision = e.cfg.LocalRevision()
-	}
-	local, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return nil, false, fmt.Errorf("inspect existing local dataset: %w", err)
-	}
-	matches, err := e.snapshotsEquivalent(ctx, local, server)
-	if err != nil {
-		return nil, false, fmt.Errorf("compare client and server copies: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, false, err
-	}
-	if e.cfg.LocalRevision != nil && e.cfg.LocalRevision() != revision {
-		return nil, false, errors.New("client data changed while comparing copies; retry with the latest data")
-	}
-	return local, matches, nil
-}
-
-func (e *Engine) applyRemoteSnapshotLocked(cursor *WorkspaceCursor, serverJSON []byte, head, snapshotSeq int64) error {
-	prevJSON, _ := e.local.ExportRedactedJSON()
-	if cursor.AppliedSeq > 0 {
-		if err := CheckDestructiveGuard(prevJSON, serverJSON, false); err != nil {
-			return fmt.Errorf("destructive remote snapshot blocked: %w", err)
-		}
-	}
-	if err := e.local.ApplyRemoteSnapshot(serverJSON); err != nil {
-		return fmt.Errorf("apply remote v2 snapshot: %w", err)
-	}
-	cursor.AppliedSeq = head
-	if snapshotSeq > cursor.SnapshotSeq {
-		cursor.SnapshotSeq = snapshotSeq
-		cursor.ChangesSinceSnapshot = 0
-	}
-	cursor.LastSyncedHash = e.appliedBaselineHash(serverJSON)
-	return e.state.SaveCursor(*cursor)
-}
-
-func (e *Engine) fetchAndDecryptChangesLocked(ctx context.Context, since, knownHead int64, cursor *WorkspaceCursor) ([]ChangeBatch, int64, error) {
-	head := knownHead
-	var all []ChangeBatch
-	pos := since
-	for {
-		page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{
-			Workspace: e.cfg.Scope.WorkspaceID,
-			Since:     pos,
-			Limit:     e.cfg.PageLimit,
-		})
-		if err != nil {
-			return nil, head, fmt.Errorf("list v2 tail changes: %w", err)
-		}
-		if page.Head > head {
-			head = page.Head
-		}
-		if len(page.Changes) == 0 {
-			break
-		}
-		for _, ch := range page.Changes {
-			pos = ch.Seq
-			if cursor.HasAcked(ch.ChangeID) {
-				continue
-			}
-			plain, err := e.cipher.Decrypt(ctx, ch.Blob)
-			if err != nil {
-				return nil, head, fmt.Errorf("decrypt v2 change seq %d: %w", ch.Seq, err)
-			}
-			batch, err := DecodeChangeBatch(plain)
-			if err != nil {
-				return nil, head, fmt.Errorf("decode v2 change seq %d: %w", ch.Seq, err)
-			}
-			all = append(all, batch)
-		}
-		if pos >= head {
-			break
-		}
-	}
-	return all, head, nil
-}
-
-func (e *Engine) decryptAndPageChangesLocked(ctx context.Context, firstPage backendrpc.ListChangesResponse, cursor *WorkspaceCursor, pendingIDs map[string]bool) ([]ChangeBatch, map[string]bool, int64, error) {
 	head := firstPage.Head
-	var all []ChangeBatch
-	var ackedFromPull map[string]bool
-	pos := cursor.AppliedSeq
-	page := firstPage
+	if head <= cursor.AppliedSeq && !cursor.Untracked && !heldNeedsRemerge(held) {
+		return head, nil
+	}
+	w := e.newWorksetLocked(base, outbox, held)
+	if cursor.Untracked {
+		rows, err := e.local.Records()
+		if err != nil {
+			return head, fmt.Errorf("read this device's data: %w", err)
+		}
+		if n := w.captureUntracked(rows); n > 0 {
+			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n)
+		}
+	}
+	for _, h := range w.heldList() {
+		if !h.OursChanged {
+			continue
+		}
+		cur := w.held[h.Key()]
+		cur.OursChanged = false
+		w.changedHeld = true
+		w.markStart(h.Key())
+		if err := w.remerge(cur); err != nil {
+			return head, err
+		}
+	}
+	batches := 0
+	if head > cursor.AppliedSeq {
+		if DetectLogTruncation(cursor.AppliedSeq, head, firstPage.Changes) {
+			if firstPage, err = e.bootstrapFromSnapshotLocked(ctx, w, cursor.AppliedSeq); err != nil {
+				return head, err
+			}
+		}
+		n, newHead, err := e.rebasePagesLocked(ctx, w, firstPage, true)
+		if err != nil {
+			return head, err
+		}
+		batches, head = n, newHead
+	}
+	cursor.ChangesSinceSnapshot += batches
+	cursor.Untracked = false
+	if err := e.commitWorksetLocked(w, cursor, base); err != nil {
+		return head, err
+	}
+	return head, nil
+}
+
+// heldNeedsRemerge reports whether a held record's version on this device
+// changed since it was last merged, so it may no longer conflict.
+func heldNeedsRemerge(held []HeldConflict) bool {
+	for _, h := range held {
+		if h.OursChanged {
+			return true
+		}
+	}
+	return false
+}
+
+// bootstrapFromSnapshotLocked rebases onto the server's compacted snapshot
+// when the log no longer reaches back to the base copy, and returns the first
+// page of changes after it.
+func (e *Engine) bootstrapFromSnapshotLocked(ctx context.Context, w *workset, since int64) (backendrpc.ListChangesResponse, error) {
+	snap, err := e.transport.GetSnapshot(ctx, backendrpc.GetSnapshotRequest{Workspace: e.cfg.Scope.WorkspaceID})
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, fmt.Errorf("get v2 snapshot: %w", err)
+	}
+	if !snap.Found || snap.CoversSeq <= since {
+		return backendrpc.ListChangesResponse{}, errors.New("syncengine: remote change log was pruned and no snapshot is available")
+	}
+	rows, err := e.decryptSnapshotRows(ctx, snap.Blob)
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, err
+	}
+	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, since > 0); err != nil {
+		return backendrpc.ListChangesResponse{}, err
+	}
+	w.baseSeq = snap.CoversSeq
+	page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: snap.CoversSeq, Limit: e.cfg.PageLimit})
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, fmt.Errorf("list v2 changes after snapshot: %w", err)
+	}
+	return page, nil
+}
+
+func (e *Engine) decryptSnapshotRows(ctx context.Context, blob []byte) ([]store.RecordRow, error) {
+	plain, err := e.cipher.Decrypt(ctx, blob)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt v2 snapshot: %w", err)
+	}
+	rows, err := store.DatasetRecords(plain)
+	if err != nil {
+		return nil, fmt.Errorf("read v2 snapshot: %w", err)
+	}
+	return rows, nil
+}
+
+// rebasePagesLocked walks the log from page onward, in order, folding this
+// device's own accepted commits and rebasing everyone else's. With
+// guardWholeCopies a whole copy that would remove most of the workspace is
+// refused (the shape of a stale device publishing an old copy).
+func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, guardWholeCopies bool) (int, int64, error) {
+	head := page.Head
+	pos := w.baseSeq
+	batches := 0
+	own := map[string]bool{}
+	for _, entry := range w.outbox {
+		own[entry.ChangeID] = true
+	}
 	for {
 		for _, ch := range page.Changes {
+			if ch.Seq <= pos {
+				continue
+			}
 			pos = ch.Seq
-			if cursor.HasAcked(ch.ChangeID) {
-				continue
-			}
-			if pendingIDs[ch.ChangeID] {
-				cursor.RecordAck(ch.ChangeID, ch.Seq)
-				if ackedFromPull == nil {
-					ackedFromPull = make(map[string]bool)
-				}
-				ackedFromPull[ch.ChangeID] = true
-				continue
-			}
 			plain, err := e.cipher.Decrypt(ctx, ch.Blob)
 			if err != nil {
-				return nil, ackedFromPull, head, fmt.Errorf("decrypt v2 change seq %d: %w", ch.Seq, err)
+				return batches, head, fmt.Errorf("decrypt v2 change seq %d: %w", ch.Seq, err)
 			}
 			batch, err := DecodeChangeBatch(plain)
 			if err != nil {
-				return nil, ackedFromPull, head, fmt.Errorf("decode v2 change seq %d: %w", ch.Seq, err)
+				return batches, head, fmt.Errorf("decode v2 change seq %d: %w", ch.Seq, err)
 			}
-			all = append(all, batch)
+			meta := remoteMeta{Seq: ch.Seq, DeviceID: firstNonEmpty(ch.DeviceID, batch.DeviceID), AuthorID: ch.AuthorUserID, At: batch.CreatedAt}
+			switch {
+			case own[batch.ChangeID] && batch.Kind == BatchKindRecords:
+				err = w.foldOwn(batch.ChangeID, batch.Changes, meta)
+			case batch.Kind == BatchKindSnapshot:
+				var rows []store.RecordRow
+				if rows, err = store.DatasetRecords(batch.SnapshotJSON); err == nil {
+					err = w.applyServerState(rows, meta, guardWholeCopies)
+				}
+			default:
+				for _, c := range store.CoalesceChanges(batch.Changes) {
+					if err = w.applyRemote(RecordKey{Table: c.Table, ID: c.ID}, c.After, meta); err != nil {
+						break
+					}
+				}
+			}
+			if err != nil {
+				return batches, head, fmt.Errorf("rebase v2 change seq %d: %w", ch.Seq, err)
+			}
+			w.baseSeq = ch.Seq
+			batches++
 		}
 		if pos >= head || len(page.Changes) == 0 {
 			break
 		}
 		var err error
-		page, err = e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{
-			Workspace: e.cfg.Scope.WorkspaceID,
-			Since:     pos,
-			Limit:     e.cfg.PageLimit,
-		})
+		page, err = e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: pos, Limit: e.cfg.PageLimit})
 		if err != nil {
-			return nil, ackedFromPull, head, fmt.Errorf("list next v2 change page: %w", err)
+			return batches, head, fmt.Errorf("list next v2 change page: %w", err)
 		}
 		if page.Head > head {
 			head = page.Head
 		}
 	}
-	return all, ackedFromPull, head, nil
+	return batches, head, nil
 }
 
-func (e *Engine) buildServerPreviewLocked(ctx context.Context, cursor *WorkspaceCursor, remoteBatches []ChangeBatch) ([]byte, error) {
-	// Prefer authoritative server snapshot + tail so local unpushed edits
-	// cannot pollute the server copy shown in the conflict diff.
-	snap, err := e.transport.GetSnapshot(ctx, backendrpc.GetSnapshotRequest{Workspace: e.cfg.Scope.WorkspaceID})
-	if err == nil && snap.Found {
-		plainSnap, decErr := e.cipher.Decrypt(ctx, snap.Blob)
-		if decErr == nil {
-			tail, _, tailErr := e.fetchAndDecryptChangesLocked(ctx, snap.CoversSeq, cursor.AppliedSeq, &WorkspaceCursor{})
-			if tailErr == nil {
-				if preview, matErr := materializeSnapshotWithBatches(plainSnap, tail); matErr == nil {
-					return preview, nil
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// pushLocked appends the outbox on top of the base copy's sequence. It
+// reports again when the cycle must pull before it is done: the server
+// accepted the commits after changes this device has not pulled yet.
+func (e *Engine) pushLocked(ctx context.Context, cursor *WorkspaceCursor) (bool, error) {
+	all, err := e.state.LoadOutbox()
+	if err != nil {
+		return false, err
+	}
+	var mine []OutboxEntry
+	for _, entry := range OutboxForScope(all, e.cfg.Scope) {
+		if entry.AckedSeq == 0 && entry.Kind == BatchKindRecords {
+			mine = append(mine, entry)
+		}
+	}
+	if len(mine) == 0 {
+		return false, nil
+	}
+	wire := make([]backendrpc.BlobChange, 0, len(mine))
+	attempted := make(map[string]bool, len(mine))
+	for _, entry := range mine {
+		entry.BaseSeq = cursor.AppliedSeq
+		plain, err := entry.ToBatch().Encode()
+		if err != nil {
+			return false, err
+		}
+		enc, err := e.cipher.Encrypt(ctx, plain)
+		if err != nil {
+			return false, fmt.Errorf("encrypt v2 change batch %s: %w", entry.ChangeID, err)
+		}
+		wire = append(wire, backendrpc.BlobChange{ChangeID: entry.ChangeID, DeviceID: entry.DeviceID, Blob: enc})
+		attempted[entry.ChangeID] = true
+	}
+	resp, err := e.transport.AppendChanges(ctx, backendrpc.AppendChangesRequest{
+		Workspace:    e.cfg.Scope.WorkspaceID,
+		Changes:      wire,
+		ExpectedHead: cursor.AppliedSeq,
+		RequireHead:  true,
+	})
+	if err != nil {
+		if isHeadMoved(err) {
+			return true, ErrHeadMoved
+		}
+		if latest, loadErr := e.state.LoadOutbox(); loadErr == nil {
+			_ = e.state.SaveOutbox(MarkOutboxAttempt(latest, attempted, err.Error()))
+		}
+		return false, fmt.Errorf("append v2 changes: %w", err)
+	}
+	if len(resp.Seqs) != len(mine) {
+		return false, fmt.Errorf("append v2 changes: server returned %d seqs for %d changes", len(resp.Seqs), len(mine))
+	}
+	contiguous := true
+	for i, seq := range resp.Seqs {
+		cursor.rememberAck(mine[i].ChangeID)
+		if seq != cursor.AppliedSeq+int64(i)+1 {
+			contiguous = false
+		}
+	}
+	if !contiguous {
+		// The server placed the commits after changes this device has not
+		// seen (it did not check the expected head). Keep them, marked as
+		// accepted, until the pull that folds them in.
+		e.cfg.Logger.Warn("v2 server appended without checking the expected head", "workspace", e.cfg.Scope.WorkspaceID)
+		for i := range all {
+			for j, entry := range mine {
+				if all[i].ChangeID == entry.ChangeID {
+					all[i].AckedSeq = resp.Seqs[j]
 				}
 			}
 		}
+		if err := e.state.SaveOutbox(all); err != nil {
+			return false, err
+		}
+		return true, e.state.SaveCursor(*cursor)
 	}
-	// Fallback when no server snapshot exists yet: start from local dataset
-	// with remote batches applied on top in a disposable SQLite store.
-	localJSON, err := e.local.ExportRedactedJSON()
+	base, err := e.state.LoadBase(e.cfg.Scope)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return materializeSnapshotWithBatches(localJSON, remoteBatches)
-}
-
-func (e *Engine) enterConflictLocked(cursor WorkspaceCursor, serverJSON []byte, serverHead int64, colliding []RecordKey, localPending []store.RecordChange) error {
-	localJSON, err := e.local.ExportRedactedJSON()
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
 	if err != nil {
-		return fmt.Errorf("export local dataset for conflict checkpoint: %w", err)
+		return false, err
 	}
-	_, counts, _ := DatasetToCheckpointSnapshot(localJSON)
-	if counts == nil {
-		counts = map[string]int{}
+	w := e.newWorksetLocked(base, all, held)
+	for i, entry := range mine {
+		if err := w.foldOwn(entry.ChangeID, entry.Changes, remoteMeta{Seq: resp.Seqs[i], DeviceID: e.cfg.DeviceID}); err != nil {
+			return false, err
+		}
+		w.baseSeq = resp.Seqs[i]
 	}
-	e.deviceCounter++
-	checkpointID := e.nextID()
-	cp := conflictcheckpoint.Checkpoint{
-		ID:    checkpointID,
-		Scope: e.cfg.Scope,
-		CreatedAt: conflictcheckpoint.RevisionOrder{
-			DatasetRevision: uint64(max(serverHead, 0)),
-			DeviceCounter:   e.deviceCounter,
-		},
-		CreatedWallTime: e.cfg.Now(),
-		Origin:          conflictcheckpoint.OriginRejectedPush,
-		BaseVersion:     uint64(max(cursor.AppliedSeq, 0)),
-		DeviceLabel:     e.cfg.DeviceLabel,
-		RecordCounts:    counts,
-		State:           conflictcheckpoint.StateKept,
-	}
-	stored := StoredConflict{
-		Checkpoint:     cp,
-		LocalJSON:      append(json.RawMessage(nil), localJSON...),
-		ServerJSON:     append(json.RawMessage(nil), serverJSON...),
-		ServerHeadSeq:  serverHead,
-		CollidingKeys:  colliding,
-		PendingChanges: localPending,
-	}
-	if err := e.state.SaveConflict(stored); err != nil {
-		return fmt.Errorf("save conflict checkpoint: %w", err)
-	}
-	outbox, _ := e.state.LoadOutbox()
-	pending := len(OutboxForScope(outbox, e.cfg.Scope))
-	e.setStatus(StatusSnapshot{
-		Phase:      syncstate.PhaseConflict,
-		Pending:    pending,
-		AppliedSeq: cursor.AppliedSeq,
-		ConflictID: checkpointID,
-		Message:    "Your changes conflict with another device. Review copies to choose what to keep.",
-	}, true)
-	return nil
+	cursor.ChangesSinceSnapshot += len(mine)
+	return false, e.commitWorksetLocked(w, cursor, base)
 }
 
-func (e *Engine) pushOutboxLocked(ctx context.Context, cursor *WorkspaceCursor) error {
-	for {
-		outbox, err := e.state.LoadOutbox()
-		if err != nil {
-			return err
-		}
-		mine := OutboxForScope(outbox, e.cfg.Scope)
-		if len(mine) == 0 {
-			// Durable dirty safety net: if this workspace has never synced yet
-			// (AppliedSeq == 0) and has local content differing from last synced
-			// hash, seed it automatically so edits can never be stranded.
-			if cursor.AppliedSeq == 0 {
-				localJSON, expErr := e.local.ExportRedactedJSON()
-				if expErr == nil && len(localJSON) > 0 {
-					h := HashBytes(localJSON)
-					if h != cursor.LastSyncedHash {
-						seedEntry := OutboxEntry{
-							ChangeID:     e.nextID(),
-							ServerID:     e.cfg.Scope.ServerID,
-							AccountID:    e.cfg.Scope.AccountID,
-							WorkspaceID:  e.cfg.Scope.WorkspaceID,
-							DeviceID:     e.cfg.DeviceID,
-							BaseSeq:      0,
-							Kind:         BatchKindSnapshot,
-							SnapshotJSON: localJSON,
-							QueuedAt:     e.cfg.Now(),
-						}
-						outbox = EnqueueOutbox(outbox, seedEntry)
-						if err := e.state.SaveOutbox(outbox); err != nil {
-							return err
-						}
-						mine = OutboxForScope(outbox, e.cfg.Scope)
-					}
-				}
-			}
-			if len(mine) == 0 {
-				return nil
-			}
-		}
-
-		wireBatch := make([]backendrpc.BlobChange, 0, len(mine))
-		attemptedIDs := make(map[string]bool, len(mine))
-		for _, entry := range mine {
-			batch := entry.ToBatch()
-			plain, err := batch.Encode()
-			if err != nil {
-				return err
-			}
-			enc, err := e.cipher.Encrypt(ctx, plain)
-			if err != nil {
-				return fmt.Errorf("encrypt v2 change batch %s: %w", entry.ChangeID, err)
-			}
-			wireBatch = append(wireBatch, backendrpc.BlobChange{
-				ChangeID: entry.ChangeID,
-				DeviceID: entry.DeviceID,
-				Blob:     enc,
-			})
-			attemptedIDs[entry.ChangeID] = true
-		}
-
-		resp, err := e.transport.AppendChanges(ctx, backendrpc.AppendChangesRequest{
-			Workspace: e.cfg.Scope.WorkspaceID,
-			Changes:   wireBatch,
-		})
-		if err != nil {
-			// Reload outbox before marking attempts so concurrent new edits are
-			// never overwritten or lost.
-			latest, loadErr := e.state.LoadOutbox()
-			if loadErr == nil {
-				_ = e.state.SaveOutbox(MarkOutboxAttempt(latest, attemptedIDs, err.Error()))
-			}
-			return fmt.Errorf("append v2 changes: %w", err)
-		}
-		if len(resp.Seqs) != len(mine) {
-			return fmt.Errorf("append v2 changes: server returned %d seqs for %d changes", len(resp.Seqs), len(mine))
-		}
-
-		for i, entry := range mine {
-			cursor.RecordAck(entry.ChangeID, resp.Seqs[i])
-		}
-		latest, err := e.state.LoadOutbox()
-		if err != nil {
-			return err
-		}
-		remaining := RemoveOutboxByIDs(latest, attemptedIDs)
-		if err := e.state.SaveOutbox(remaining); err != nil {
-			return err
-		}
-		if cursor.LastSyncedHash != "" && len(OutboxForScope(remaining, e.cfg.Scope)) == 0 {
-			// Everything this device queued is now on the server, so its current
-			// copy is the baseline later pulls compare against. A forgotten
-			// baseline stays empty: the copy may hold a change that never
-			// reached the outbox, and only a whole-copy publish carries it.
-			if exported, err := e.local.ExportRedactedJSON(); err == nil {
-				cursor.LastSyncedHash = HashBytes(exported)
-			}
-		}
-		if err := e.state.SaveCursor(*cursor); err != nil {
-			return err
-		}
-	}
-}
-
-func (e *Engine) maybeUploadSnapshotLocked(ctx context.Context, cursor *WorkspaceCursor) error {
-	if cursor.AppliedSeq <= cursor.SnapshotSeq {
+// maybeUploadSnapshotLocked uploads a compacted snapshot built from the base
+// copy, which is the server state at its sequence by construction, so held
+// records and unpushed commits never leak into it. It runs only when this
+// device is at the head with nothing left to push.
+func (e *Engine) maybeUploadSnapshotLocked(ctx context.Context, cursor *WorkspaceCursor, head int64) error {
+	if cursor.AppliedSeq <= cursor.SnapshotSeq || cursor.AppliedSeq != head {
 		return nil
 	}
 	if cursor.SnapshotSeq > 0 && cursor.ChangesSinceSnapshot < e.cfg.SnapshotInterval {
 		return nil
 	}
-	localJSON, err := e.local.ExportRedactedJSON()
+	outbox, err := e.state.LoadOutbox()
 	if err != nil {
 		return err
 	}
-	enc, err := e.cipher.Encrypt(ctx, localJSON)
+	if len(OutboxForScope(outbox, e.cfg.Scope)) > 0 {
+		return nil
+	}
+	err = e.putBaseSnapshotLocked(ctx, cursor)
+	if errors.Is(err, ErrSnapshotNotCurrent) {
+		// Another device already compacted at or past this head.
+		cursor.SnapshotSeq, cursor.ChangesSinceSnapshot = cursor.AppliedSeq, 0
+		return e.state.SaveCursor(*cursor)
+	}
+	return err
+}
+
+func (e *Engine) putBaseSnapshotLocked(ctx context.Context, cursor *WorkspaceCursor) error {
+	base, err := e.state.LoadBase(e.cfg.Scope)
+	if err != nil {
+		return err
+	}
+	if base == nil || base.Seq != cursor.AppliedSeq {
+		return ErrSnapshotNotCurrent
+	}
+	dataset, err := store.RecordsDataset(base.Records)
+	if err != nil {
+		return err
+	}
+	enc, err := e.cipher.Encrypt(ctx, dataset)
 	if err != nil {
 		return err
 	}
 	resp, err := e.transport.PutSnapshot(ctx, backendrpc.PutSnapshotRequest{
 		Workspace: e.cfg.Scope.WorkspaceID,
-		CoversSeq: cursor.AppliedSeq,
+		CoversSeq: base.Seq,
 		Blob:      enc,
 	})
 	if err != nil {
 		return err
 	}
-	if resp.Accepted {
-		cursor.SnapshotSeq = cursor.AppliedSeq
-		cursor.ChangesSinceSnapshot = 0
-		cursor.LastSyncedHash = HashBytes(localJSON)
+	if !resp.Accepted {
+		return ErrSnapshotNotCurrent
 	}
-	return nil
-}
-
-// ResolveKeepLocal resolves an active conflict using the current live copy, not
-// the potentially older copy captured when the conflict was first detected.
-func (e *Engine) ResolveKeepLocal(ctx context.Context) error {
-	e.opMu.Lock()
-	defer e.opMu.Unlock()
-
-	conflict, err := e.state.LoadConflict(e.cfg.Scope)
-	if err != nil {
-		return err
-	}
-	if conflict == nil {
-		return ErrNoActiveConflict
-	}
-	if err := e.cipher.Ready(); err != nil {
-		return err
-	}
-	localJSON, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return fmt.Errorf("export current local dataset: %w", err)
-	}
-	return e.commitResolvedDatasetLocked(ctx, localJSON, conflict.ServerHeadSeq, false)
-}
-
-// ResolveUseServer resolves an active conflict by live-applying the server copy
-// in place, clearing conflicting outbox entries, and advancing the cursor.
-func (e *Engine) ResolveUseServer(ctx context.Context) error {
-	e.opMu.Lock()
-	defer e.opMu.Unlock()
-
-	conflict, err := e.state.LoadConflict(e.cfg.Scope)
-	if err != nil {
-		return err
-	}
-	if conflict == nil {
-		return ErrNoActiveConflict
-	}
-	if err := e.local.ApplyRemoteSnapshot(conflict.ServerJSON); err != nil {
-		return fmt.Errorf("apply server conflict copy: %w", err)
-	}
-	outbox, err := e.state.LoadOutbox()
-	if err != nil {
-		return err
-	}
-	if err := e.state.SaveOutbox(ClearOutboxForScope(outbox, e.cfg.Scope)); err != nil {
-		return err
-	}
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return err
-	}
-	cursor.ServerID = e.cfg.Scope.ServerID
-	cursor.AccountID = e.cfg.Scope.AccountID
-	cursor.WorkspaceID = e.cfg.Scope.WorkspaceID
-	if conflict.ServerHeadSeq > cursor.AppliedSeq {
-		cursor.AppliedSeq = conflict.ServerHeadSeq
-	}
-	cursor.LastSyncedHash = e.appliedBaselineHash(conflict.ServerJSON)
-	if err := e.state.SaveCursor(cursor); err != nil {
-		return err
-	}
-	if err := e.state.ClearConflict(e.cfg.Scope); err != nil {
-		return err
-	}
-	e.setStatus(StatusSnapshot{
-		Phase:        syncstate.PhaseSynced,
-		Pending:      0,
-		AppliedSeq:   cursor.AppliedSeq,
-		LastSyncedAt: e.cfg.Now(),
-	}, true)
-	return nil
-}
-
-// ResolveMerge resolves an active conflict by performing a record-level merge
-// of local and server copies, live-applying the merged dataset in place, and
-// publishing it to v2 BlobSync.
-func (e *Engine) ResolveMerge(ctx context.Context, prefer MergePreference) (MergeSummary, error) {
-	e.opMu.Lock()
-	defer e.opMu.Unlock()
-
-	conflict, err := e.state.LoadConflict(e.cfg.Scope)
-	if err != nil {
-		return MergeSummary{}, err
-	}
-	if conflict == nil {
-		return MergeSummary{}, ErrNoActiveConflict
-	}
-	if err := e.cipher.Ready(); err != nil {
-		return MergeSummary{}, err
-	}
-	var revision uint64
-	if e.cfg.LocalRevision != nil {
-		revision = e.cfg.LocalRevision()
-	}
-	current, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return MergeSummary{}, fmt.Errorf("inspect current client before merge: %w", err)
-	}
-	if HashBytes(current) != HashBytes(conflict.LocalJSON) {
-		return MergeSummary{}, ErrConflictCopyOutdated
-	}
-	mergedJSON, summary, err := MergeDatasets(conflict.LocalJSON, conflict.ServerJSON, conflict.PendingChanges, conflict.CollidingKeys, prefer)
-	if err != nil {
-		return MergeSummary{}, err
-	}
-	if e.cfg.LocalRevision != nil && e.cfg.LocalRevision() != revision {
-		return MergeSummary{}, ErrConflictCopyOutdated
-	}
-	if err := e.local.ApplyRemoteSnapshot(mergedJSON); err != nil {
-		return summary, fmt.Errorf("apply merged dataset: %w", err)
-	}
-	if err := e.commitResolvedDatasetLocked(ctx, mergedJSON, conflict.ServerHeadSeq, false); err != nil {
-		return summary, err
-	}
-	return summary, nil
-}
-
-func (e *Engine) commitResolvedDatasetLocked(ctx context.Context, resolvedJSON []byte, serverHead int64, automatic bool) error {
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return err
-	}
-	cursor.ServerID = e.cfg.Scope.ServerID
-	cursor.AccountID = e.cfg.Scope.AccountID
-	cursor.WorkspaceID = e.cfg.Scope.WorkspaceID
-	if serverHead > cursor.AppliedSeq {
-		cursor.AppliedSeq = serverHead
-	}
-	if automatic {
-		cursor.LastAuthorityHash, cursor.LastAuthorityAt = HashBytes(resolvedJSON), e.cfg.Now()
-	} else {
-		cursor.LastAuthorityHash, cursor.LastAuthorityAt = "", time.Time{}
-	}
-	outbox, err := e.state.LoadOutbox()
-	if err != nil {
-		return err
-	}
-	outbox = ClearOutboxForScope(outbox, e.cfg.Scope)
-	outbox = EnqueueOutbox(outbox, OutboxEntry{
-		ChangeID:     e.nextID(),
-		ServerID:     e.cfg.Scope.ServerID,
-		AccountID:    e.cfg.Scope.AccountID,
-		WorkspaceID:  e.cfg.Scope.WorkspaceID,
-		DeviceID:     e.cfg.DeviceID,
-		BaseSeq:      cursor.AppliedSeq,
-		Kind:         BatchKindSnapshot,
-		SnapshotJSON: append(json.RawMessage(nil), resolvedJSON...),
-		QueuedAt:     e.cfg.Now(),
-	})
-	if err := e.state.SaveOutbox(outbox); err != nil {
-		return err
-	}
-	if err := e.state.SaveCursor(cursor); err != nil {
-		return err
-	}
-	if err := e.state.ClearConflict(e.cfg.Scope); err != nil {
-		return err
-	}
-	return e.syncOnceLocked(ctx)
+	cursor.SnapshotSeq = base.Seq
+	cursor.ChangesSinceSnapshot = 0
+	return e.state.SaveCursor(*cursor)
 }
 
 func (e *Engine) nextID() string {
 	if e.cfg.NewID != nil {
 		return e.cfg.NewID()
 	}
-	e.deviceCounter++
-	return fmt.Sprintf("%s-%d-%d", e.cfg.DeviceID, e.cfg.Now().UnixNano(), e.deviceCounter)
-}
-
-func materializeSnapshotWithBatches(baseSnapshotJSON []byte, batches []ChangeBatch) ([]byte, error) {
-	if len(batches) == 0 {
-		return baseSnapshotJSON, nil
-	}
-	db, err := store.NewMemory()
-	if err != nil {
-		return nil, fmt.Errorf("syncengine: open preview store: %w", err)
-	}
-	defer db.Close()
-	if len(baseSnapshotJSON) > 0 {
-		if err := loadJSONIntoStore(db, baseSnapshotJSON); err != nil {
-			return nil, fmt.Errorf("syncengine: import preview snapshot: %w", err)
-		}
-	}
-	for _, b := range batches {
-		if b.Kind == BatchKindSnapshot {
-			if err := loadJSONIntoStore(db, b.SnapshotJSON); err != nil {
-				return nil, fmt.Errorf("syncengine: import batch snapshot: %w", err)
-			}
-			continue
-		}
-		if err := db.ReplayChanges(b.Changes); err != nil {
-			return nil, fmt.Errorf("syncengine: replay preview batch %s: %w", b.ChangeID, err)
-		}
-	}
-	out, err := exportJSONFromStore(db)
-	if err != nil {
-		return nil, fmt.Errorf("syncengine: export preview dataset: %w", err)
-	}
-	return out, nil
+	e.idCounter++
+	return fmt.Sprintf("%s-%d-%d", e.cfg.DeviceID, e.cfg.Now().UnixNano(), e.idCounter)
 }

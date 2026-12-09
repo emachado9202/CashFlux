@@ -335,3 +335,24 @@ func clone(raw json.RawMessage) json.RawMessage {
 	}
 	return append(json.RawMessage(nil), raw...)
 }
+
+// Field returns the value of a top-level field of an object record.
+func Field(record json.RawMessage, field string) (json.RawMessage, bool) {
+	obj, ok := decodeRecord(record, false)
+	if !ok || obj == nil {
+		return nil, false
+	}
+	return obj.get(field)
+}
+
+// WithField returns an object record with one top-level field set to value,
+// keeping the order of the other fields. It fails for records that are not
+// objects.
+func WithField(record json.RawMessage, field string, value json.RawMessage) (json.RawMessage, error) {
+	obj, ok := decodeRecord(record, false)
+	if !ok || obj == nil {
+		return nil, errors.New("syncmerge: record is not an object")
+	}
+	obj.set(field, value)
+	return encodeRecord(obj, false)
+}

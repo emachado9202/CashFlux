@@ -189,3 +189,19 @@ func FuzzMerge(f *testing.F) {
 		}
 	})
 }
+
+func TestWithFieldAndField(t *testing.T) {
+	got, err := WithField(raw(`{"id":"a","n":1}`), "id", raw(`"b"`))
+	if err != nil || string(got) != `{"id":"b","n":1}` {
+		t.Fatalf("WithField = %s, %v", got, err)
+	}
+	if v, ok := Field(got, "n"); !ok || string(v) != "1" {
+		t.Fatalf("Field = %s, %v", v, ok)
+	}
+	if _, err := WithField(raw(`"x"`), "id", raw(`"b"`)); err == nil {
+		t.Fatal("non-object accepted")
+	}
+	if _, ok := Field(raw(`{"a":1}`), "b"); ok {
+		t.Fatal("missing field reported present")
+	}
+}

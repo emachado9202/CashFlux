@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: MIT
+
+package syncengine
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/monstercameron/CashFlux/internal/datasetguard"
+	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
+	"github.com/monstercameron/CashFlux/internal/syncmerge"
+)
+
+// remoteMeta describes where an incoming change came from.
+type remoteMeta struct {
+	Seq      int64
+	DeviceID string
+	AuthorID string
+	At       time.Time
+}
+
+// workset is the in-memory model of one sync step. It keeps the invariant
+//
+//	local == base ⊕ outbox ⊕ held(ours)
+//
+// for every record, where base is the server state at baseSeq, the outbox
+// holds local commits not yet on the server, and held conflicts hold this
+// device's version of records waiting for a decision. Remote changes are
+// rebased under the local commits here, without touching the local store; the
+// caller then applies localChanges to the store and saves the rest together.
+type workset struct {
+	baseSeq int64
+	base    map[RecordKey]json.RawMessage
+	outbox  []OutboxEntry
+	held    map[RecordKey]*HeldConflict
+
+	// start holds the local value of every record this step may change, as it
+	// was before the step, so the store update can be guarded against edits
+	// made meanwhile.
+	start map[RecordKey]json.RawMessage
+	seen  map[RecordKey]bool
+
+	rebasedIndex int // index in outbox of this step's rebased-commit entry, or -1
+	entryTmpl    OutboxEntry
+	now          func() time.Time
+	newID        func() string
+	localize     func(key RecordKey, incoming, local json.RawMessage) (json.RawMessage, error)
+	autoResolve  func(h HeldConflict) (syncconflict.Choice, bool)
+	changedHeld  bool
+}
+
+func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl OutboxEntry, now func() time.Time, newID func() string) *workset {
+	w := &workset{
+		base:         map[RecordKey]json.RawMessage{},
+		held:         map[RecordKey]*HeldConflict{},
+		start:        map[RecordKey]json.RawMessage{},
+		seen:         map[RecordKey]bool{},
+		rebasedIndex: -1,
+		entryTmpl:    tmpl,
+		now:          now,
+		newID:        newID,
+	}
+	if base != nil {
+		w.baseSeq = base.Seq
+		for _, r := range base.Records {
+			w.base[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+		}
+	}
+	w.outbox = append([]OutboxEntry(nil), outbox...)
+	for i := range held {
+		h := held[i]
+		w.held[h.Key()] = &h
+	}
+	return w
+}
+
+// baseCopy returns the base as a stored copy.
+func (w *workset) baseCopy(tmpl BaseCopy) *BaseCopy {
+	out := tmpl
+	out.Seq = w.baseSeq
+	out.Records = make([]store.RecordRow, 0, len(w.base))
+	for k, v := range w.base {
+		out.Records = append(out.Records, store.RecordRow{Table: k.Table, ID: k.ID, Value: v})
+	}
+	store.SortRecords(out.Records)
+	return &out
+}
+
+// heldList returns the held conflicts sorted by key.
+func (w *workset) heldList() []HeldConflict {
+	out := make([]HeldConflict, 0, len(w.held))
+	for _, h := range w.held {
+		out = append(out, *h)
+	}
+	sort.Slice(out, func(i, j int) bool { return keyLess(out[i].Key(), out[j].Key()) })
+	return out
+}
+
+func keyLess(a, b RecordKey) bool {
+	if a.Table != b.Table {
+		return a.Table < b.Table
+	}
+	return a.ID < b.ID
+}
+
+// pending returns the coalesced outbox change for k.
+func (w *workset) pending(k RecordKey) (before, after json.RawMessage, at time.Time, ok bool) {
+	for _, e := range w.outbox {
+		for _, c := range e.Changes {
+			if c.Table != k.Table || c.ID != k.ID {
+				continue
+			}
+			if !ok {
+				before, ok = c.Before, true
+			}
+			after, at = c.After, e.QueuedAt
+		}
+	}
+	return before, after, at, ok
+}
+
+// local returns the value this device shows for k.
+func (w *workset) local(k RecordKey) json.RawMessage {
+	if h, ok := w.held[k]; ok {
+		return h.Ours
+	}
+	if _, after, _, ok := w.pending(k); ok {
+		return after
+	}
+	return w.base[k]
+}
+
+// expectedLocal returns every record this device should hold.
+func (w *workset) expectedLocal() map[RecordKey]json.RawMessage {
+	out := make(map[RecordKey]json.RawMessage, len(w.base))
+	for k, v := range w.base {
+		out[k] = v
+	}
+	for _, e := range w.outbox {
+		for _, c := range e.Changes {
+			k := RecordKey{Table: c.Table, ID: c.ID}
+			if c.After == nil {
+				delete(out, k)
+			} else {
+				out[k] = c.After
+			}
+		}
+	}
+	for k, h := range w.held {
+		if h.Ours == nil {
+			delete(out, k)
+		} else {
+			out[k] = h.Ours
+		}
+	}
+	return out
+}
+
+func (w *workset) markStart(k RecordKey) {
+	if w.seen[k] {
+		return
+	}
+	w.seen[k] = true
+	w.start[k] = w.local(k)
+}
+
+// removeKey drops every outbox change for k, and entries left empty.
+func (w *workset) removeKey(k RecordKey) {
+	out := w.outbox[:0]
+	rebased := -1
+	for i, e := range w.outbox {
+		kept := e.Changes[:0:0]
+		for _, c := range e.Changes {
+			if c.Table != k.Table || c.ID != k.ID {
+				kept = append(kept, c)
+			}
+		}
+		if len(kept) == 0 && i != w.rebasedIndex {
+			continue
+		}
+		e.Changes = kept
+		if i == w.rebasedIndex {
+			rebased = len(out)
+		}
+		out = append(out, e)
+	}
+	w.outbox = out
+	w.rebasedIndex = rebased
+}
+
+// setPending makes before→after the only outbox change for k, in this step's
+// rebased commit. An unchanged record leaves no outbox change.
+func (w *workset) setPending(k RecordKey, before, after json.RawMessage) {
+	w.removeKey(k)
+	if syncmerge.Equal(before, after) {
+		return
+	}
+	if w.rebasedIndex < 0 {
+		entry := w.entryTmpl
+		entry.ChangeID = w.newID()
+		entry.Kind = BatchKindRecords
+		entry.QueuedAt = w.now()
+		entry.Changes = nil
+		w.outbox = append(w.outbox, entry)
+		w.rebasedIndex = len(w.outbox) - 1
+	}
+	e := &w.outbox[w.rebasedIndex]
+	e.Changes = append(e.Changes, store.RecordChange{Table: k.Table, ID: k.ID, Before: before, After: after})
+}
+
+// dropEmptyRebased removes this step's rebased entry if nothing stayed in it.
+func (w *workset) dropEmptyRebased() {
+	if w.rebasedIndex >= 0 && len(w.outbox[w.rebasedIndex].Changes) == 0 {
+		w.outbox = append(w.outbox[:w.rebasedIndex], w.outbox[w.rebasedIndex+1:]...)
+	}
+	w.rebasedIndex = -1
+}
+
+// applyRemote rebases one server change under this device's local work.
+func (w *workset) applyRemote(k RecordKey, theirs json.RawMessage, meta remoteMeta) error {
+	w.markStart(k)
+	if w.localize != nil {
+		localized, err := w.localize(k, theirs, w.local(k))
+		if err != nil {
+			return fmt.Errorf("match incoming %s to this device: %w", k, err)
+		}
+		theirs = localized
+	}
+	if theirs == nil {
+		delete(w.base, k)
+	} else {
+		w.base[k] = theirs
+	}
+	if h, ok := w.held[k]; ok {
+		h.Theirs, h.TheirsSeq, h.TheirsDevice, h.TheirsAuthorID, h.TheirsChangedAt = theirs, meta.Seq, meta.DeviceID, meta.AuthorID, meta.At
+		w.changedHeld = true
+		return w.remerge(h)
+	}
+	before, after, at, ok := w.pending(k)
+	if !ok {
+		return nil
+	}
+	r := syncmerge.Merge(before, after, theirs)
+	if r.OK {
+		w.setPending(k, theirs, r.Merged)
+		return nil
+	}
+	w.removeKey(k)
+	h := &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: r.Kind,
+		Base: before, Ours: after, Theirs: theirs,
+		AutoMerged: r.Merged, ConflictingFields: r.Conflicting,
+		OursChangedAt: at, TheirsChangedAt: meta.At, TheirsSeq: meta.Seq,
+		TheirsDevice: meta.DeviceID, TheirsAuthorID: meta.AuthorID,
+	}
+	w.held[k] = h
+	w.changedHeld = true
+	return w.autoResolveHeld(h)
+}
+
+// remerge re-runs the merge of a held record; it leaves the conflict set when
+// the two sides no longer disagree.
+func (w *workset) remerge(h *HeldConflict) error {
+	r := syncmerge.Merge(h.Base, h.Ours, h.Theirs)
+	if r.OK {
+		k := h.Key()
+		w.markStart(k)
+		delete(w.held, k)
+		w.changedHeld = true
+		w.setPending(k, h.Theirs, r.Merged)
+		return nil
+	}
+	h.Kind, h.AutoMerged, h.ConflictingFields = r.Kind, r.Merged, r.Conflicting
+	return w.autoResolveHeld(h)
+}
+
+// autoResolveHeld settles a held record that policy decides without asking
+// (Activity rows: keep both, or take the incoming one).
+func (w *workset) autoResolveHeld(h *HeldConflict) error {
+	if w.autoResolve == nil {
+		return nil
+	}
+	choice, ok := w.autoResolve(*h)
+	if !ok {
+		return nil
+	}
+	return w.resolve(*h, syncconflict.Resolution{Table: h.Table, ID: h.ID, Choice: choice})
+}
+
+// resolve turns a decision into the record's final value: a local commit
+// whose before-image is the incoming version.
+func (w *workset) resolve(h HeldConflict, res syncconflict.Resolution) error {
+	result, extra, err := resolutionResult(h, res, w.newID)
+	if err != nil {
+		return err
+	}
+	k := h.Key()
+	w.markStart(k)
+	delete(w.held, k)
+	w.changedHeld = true
+	w.setPending(k, h.Theirs, result)
+	if extra != nil {
+		w.markStart(extra.key)
+		w.setPending(extra.key, nil, extra.value)
+	}
+	return nil
+}
+
+// copyRecord is the extra record "keep both" creates.
+type copyRecord struct {
+	key   RecordKey
+	value json.RawMessage
+}
+
+// resolutionResult computes a held record's final value for a decision and,
+// for "keep both", this device's record under a new ID.
+func resolutionResult(h HeldConflict, res syncconflict.Resolution, newID func() string) (json.RawMessage, *copyRecord, error) {
+	wholeOurs := h.Kind == syncconflict.KindDeleteEdit || h.Kind == syncconflict.KindEditDelete || len(h.ConflictingFields) == 0
+	all := func(side syncconflict.Side) map[string]syncconflict.Side {
+		m := make(map[string]syncconflict.Side, len(h.ConflictingFields))
+		for _, f := range h.ConflictingFields {
+			m[f] = side
+		}
+		return m
+	}
+	switch res.Choice {
+	case syncconflict.ChoiceOurs:
+		if wholeOurs {
+			return h.Ours, nil, nil
+		}
+		v, err := syncmerge.ResolveFields(h.AutoMerged, h.Ours, h.Theirs, h.ConflictingFields, all(syncconflict.SideOurs))
+		return v, nil, err
+	case syncconflict.ChoiceTheirs:
+		if wholeOurs {
+			return h.Theirs, nil, nil
+		}
+		v, err := syncmerge.ResolveFields(h.AutoMerged, h.Ours, h.Theirs, h.ConflictingFields, all(syncconflict.SideTheirs))
+		return v, nil, err
+	case syncconflict.ChoiceFields:
+		if wholeOurs {
+			return nil, nil, fmt.Errorf("%s/%s cannot be decided field by field; keep one version", h.Table, h.ID)
+		}
+		v, err := syncmerge.ResolveFields(h.AutoMerged, h.Ours, h.Theirs, h.ConflictingFields, res.Fields)
+		return v, nil, err
+	case syncconflict.ChoiceBoth:
+		if h.Kind != syncconflict.KindCreateCreate {
+			return nil, nil, fmt.Errorf("%s/%s can only keep both versions when both devices created it", h.Table, h.ID)
+		}
+		copyID := newID()
+		renamed, err := renameRecord(h.Ours, copyID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("keep both %s/%s: %w", h.Table, h.ID, err)
+		}
+		return h.Theirs, &copyRecord{key: RecordKey{Table: h.Table, ID: copyID}, value: renamed}, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown choice %q for %s/%s", res.Choice, h.Table, h.ID)
+	}
+}
+
+// renameRecord sets a record's own ID field ("id", or "ID" for rows stored
+// without JSON tags).
+func renameRecord(record json.RawMessage, id string) (json.RawMessage, error) {
+	encoded, err := json.Marshal(id)
+	if err != nil {
+		return nil, err
+	}
+	field := "id"
+	if _, ok := syncmerge.Field(record, "id"); !ok {
+		if _, upper := syncmerge.Field(record, "ID"); upper {
+			field = "ID"
+		}
+	}
+	return syncmerge.WithField(record, field, encoded)
+}
+
+// foldOwn takes one of this device's own commits that the server has
+// accepted into the base copy, and removes it from the outbox.
+func (w *workset) foldOwn(changeID string, changes []store.RecordChange, meta remoteMeta) error {
+	for _, c := range changes {
+		w.markStart(RecordKey{Table: c.Table, ID: c.ID})
+	}
+	out := w.outbox[:0]
+	rebased := -1
+	for i, e := range w.outbox {
+		if e.ChangeID == changeID {
+			continue
+		}
+		if i == w.rebasedIndex {
+			rebased = len(out)
+		}
+		out = append(out, e)
+	}
+	w.outbox, w.rebasedIndex = out, rebased
+	for _, c := range store.CoalesceChanges(changes) {
+		if err := w.applyRemote(RecordKey{Table: c.Table, ID: c.ID}, c.After, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyServerState treats a whole server copy (a snapshot batch or a
+// downloaded snapshot) as the server state at that point: every record that
+// differs from the base copy becomes an incoming change.
+func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guardDeletes bool) error {
+	next := make(map[RecordKey]json.RawMessage, len(rows))
+	for _, r := range rows {
+		next[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	if guardDeletes {
+		if err := checkRowLoss(w.base, next); err != nil {
+			return err
+		}
+	}
+	keys := make([]RecordKey, 0, len(next)+len(w.base))
+	for k := range next {
+		keys = append(keys, k)
+	}
+	for k := range w.base {
+		if _, ok := next[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	for _, k := range keys {
+		theirs := next[k]
+		if w.localize != nil {
+			localized, err := w.localize(k, theirs, w.local(k))
+			if err != nil {
+				return err
+			}
+			theirs = localized
+		}
+		if syncmerge.Equal(theirs, w.base[k]) {
+			continue
+		}
+		if err := w.applyRemote(k, theirs, meta); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkRowLoss refuses a whole server copy that would delete a large share of
+// the main records, the shape of a stale device publishing an old copy.
+func checkRowLoss(prev, next map[RecordKey]json.RawMessage) error {
+	verdict := datasetguard.Check(rowCounts(prev), rowCounts(next), datasetguard.DefaultPolicy)
+	if verdict.Destructive {
+		return fmt.Errorf("syncengine: a whole copy from another device would remove most of this workspace (%s); it was not applied", verdict.Reason)
+	}
+	return nil
+}
+
+func rowCounts(rows map[RecordKey]json.RawMessage) datasetguard.Counts {
+	var c datasetguard.Counts
+	for k := range rows {
+		switch k.Table {
+		case "transactions":
+			c.Transactions++
+		case "accounts":
+			c.Accounts++
+		case "categories":
+			c.Categories++
+		case "budgets":
+			c.Budgets++
+		case "goals":
+			c.Goals++
+		}
+	}
+	return c
+}
+
+// localChanges lists, in key order, what the local store must change to
+// match the step: before is the value it held when the step began.
+func (w *workset) localChanges() []store.RecordChange {
+	keys := make([]RecordKey, 0, len(w.seen))
+	for k := range w.seen {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	var out []store.RecordChange
+	for _, k := range keys {
+		after := w.local(k)
+		if syncmerge.Equal(w.start[k], after) {
+			continue
+		}
+		out = append(out, store.RecordChange{Table: k.Table, ID: k.ID, Before: w.start[k], After: after})
+	}
+	return out
+}
+
+// captureUntracked compares the local store with what the device should hold
+// and turns each difference into a local commit (or this device's new
+// version of a held record). before is the expected value, the trusted
+// ancestor, so a record missing locally really was deleted here.
+func (w *workset) captureUntracked(actual []store.RecordRow) int {
+	expected := w.expectedLocal()
+	have := make(map[RecordKey]json.RawMessage, len(actual))
+	for _, r := range actual {
+		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	keys := make([]RecordKey, 0, len(have)+len(expected))
+	for k := range have {
+		keys = append(keys, k)
+	}
+	for k := range expected {
+		if _, ok := have[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
+	n := 0
+	for _, k := range keys {
+		if syncmerge.Equal(expected[k], have[k]) {
+			continue
+		}
+		n++
+		if h, ok := w.held[k]; ok {
+			h.Ours = have[k]
+			h.OursChangedAt = w.now()
+			h.OursChanged = true
+			w.changedHeld = true
+			continue
+		}
+		before, _, _, ok := w.pending(k)
+		if !ok {
+			before = w.base[k]
+		}
+		w.setPending(k, before, have[k])
+	}
+	return n
+}
