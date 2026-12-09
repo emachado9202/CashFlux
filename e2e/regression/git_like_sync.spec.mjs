@@ -8,6 +8,14 @@ let server;
 test.beforeAll(async () => { server = await startServer(); });
 test.afterAll(async () => { await server?.stop(); });
 
+// Sync engine decisions and storage problems, for diagnosing a failed run.
+function logSync(page, label) {
+  page.on("console", msg => {
+    const text = msg.text();
+    if (/ v2 |quarantin|unreadable|ERROR|WARN/i.test(text) && !/ERR_CONNECTION_REFUSED/.test(text)) console.log(`${label}:`, text);
+  });
+}
+
 const syncState = page => page.evaluate(() => JSON.parse(window.cashfluxStoreGet?.("cashflux:sync-status") || "{}"));
 
 async function editPayee(page, id, value) {
@@ -31,6 +39,7 @@ async function editPayee(page, id, value) {
 
 // Two browsers signed in to one new account, both holding one transaction.
 async function twoBrowsers(app, browser, request, label) {
+  logSync(app, "first");
   await app.clock.setFixedTime(new Date());
   const suffix = crypto.randomUUID().slice(0, 8);
   const username = `${label}-${suffix}`, password = `CashFlux-${suffix}-Pass!`;
@@ -44,6 +53,7 @@ async function twoBrowsers(app, browser, request, label) {
   const transactionID = (await row.getAttribute("data-testid")).slice("txn-row-".length);
   const otherContext = await browser.newContext({ baseURL: new URL(app.url()).origin, reducedMotion: "reduce" });
   const other = await otherContext.newPage();
+  logSync(other, "second");
   await boot(other);
   await other.clock.setFixedTime(new Date());
   await configureRemote(other, server.origin);
