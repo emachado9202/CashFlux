@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -601,23 +602,29 @@ func syncConflictResolver() syncconflict.Resolver {
 	return eng
 }
 
+// syncConflictsHeld is how many records wait for a decision in the active
+// workspace's engine. It lives outside syncStatus, which many callers rebuild
+// from scratch.
+var syncConflictsHeld atomic.Int64
+
 // syncConflictCount is how many records wait for a decision in the active
 // workspace. Screens re-read it when the sync revision (syncRevAtomID)
-// changes, which happens every time the count does.
+// changes, which happens every time the count does. It never blocks.
 func syncConflictCount() int {
-	return loadSyncStatus().Conflicts
+	return int(syncConflictsHeld.Load())
 }
 
 // noteSyncConflictsChanged records a new held-record count and wakes every
 // screen watching the sync revision.
 func noteSyncConflictsChanged(n int) {
+	old := syncConflictsHeld.Swap(int64(n))
 	st := loadSyncStatus()
-	if st.Conflicts == n {
-		return
-	}
 	st.Conflicts = n
-	if n > 0 {
+	switch {
+	case n > 0:
 		st.Message = syncengine.ConflictsMessage(n)
+	case old > 0 && st.Message == syncengine.ConflictsMessage(int(old)):
+		st.Message = ""
 	}
 	setSyncStatus(st)
 }
@@ -676,8 +683,12 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		OnConflictsChanged: noteSyncConflictsChanged,
 		SchedulePush:       requestV2Sync,
 		HasLocalDataset:    func() bool { return hadLocalDataset && !uistate.SampleActive() && !sharedWorkspaceFresh(scope) },
-		LocalizeRecord:     localizeSharedPrefs(scope),
-		AuthorName:         sharingAuthorName,
+		JoinedWorkspace: func() bool {
+			_, member := memberBindingFor(scope.WorkspaceID)
+			return member
+		},
+		LocalizeRecord: localizeSharedPrefs(scope),
+		AuthorName:     sharingAuthorName,
 		DeviceName: func(id string) string {
 			if id == deviceID {
 				return "This browser"
@@ -693,6 +704,7 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	}
 	v2SyncCoord.engine = eng
 	v2SyncCoord.scope = scope
+	syncConflictsHeld.Store(int64(len(eng.Conflicts())))
 	if untrackedLocalChange {
 		markV2Untracked(eng)
 	}
@@ -707,6 +719,7 @@ func publishV2SyncStatus(snap syncengine.StatusSnapshot) {
 		Message:   snap.Message,
 		Conflicts: snap.Conflicts,
 	}
+	syncConflictsHeld.Store(int64(snap.Conflicts))
 	if !snap.LastSyncedAt.IsZero() {
 		next.LastSyncedAt = snap.LastSyncedAt.UTC().Format(time.RFC3339Nano)
 	} else {
