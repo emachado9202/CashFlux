@@ -1,3 +1,32 @@
+## 2026-12-08 — Let signed-in devices take each other's edits
+
+Two signed-in devices (a PC and a phone) kept raising "Review sync copies" on every edit. Since
+the client-authority change, any established client treated every remote batch as a conflict:
+it archived the server copy and republished its own whole copy, which dropped the other device's
+edit, and that device then did the same.
+
+Decision: a client may now take remote edits when it has a sync baseline (`LastSyncedHash`).
+
+- **Clean client:** if its live copy still hashes to the baseline, it fast-forwards.
+- **Pending edits:** it merges non-overlapping edits record by record through `ReconcileBatches`.
+
+The baseline is the local export hash after a remote copy is applied, or when a non-empty baseline
+drains this device's outbox. Client-first protection (preserve both copies, publish this one) is
+unchanged for these cases:
+
+- no baseline;
+- a copy that differs from its baseline with an empty outbox;
+- a same-record collision;
+- a copy this device published to settle a conflict less than two minutes ago.
+
+When a local commit cannot be queued (pushes blocked, no engine), the web adapter calls the new
+`ForgetSyncBaseline`, so a later whole-copy publish carries that change instead of stranding it.
+The existing client-authority tests pass unchanged: they build cursors without a baseline. New
+tests in `two_device_client_authority_test.go` drive two engines configured like the web client.
+
+Left alone on purpose: the legacy v1 whole-copy pull still runs its own client-first republish on
+load. Skipping it when v2 is active would freeze the v1 copy that fresh browsers hydrate from.
+
 ## 2026-12-08 — Let console and portal navigations bypass the service worker
 
 - Found deploying a fresh self-hosted server: after visiting `/`, opening `/console/` showed the app's sign-in page, so first-owner setup was unreachable. `curl` returned the real "Operator Console" document and a hard reload (which bypasses the worker) showed it too, which pinned it on `web/sw.js`: a stamped worker's `handleNavigate` serves the cached `index.html` for every navigation in scope.

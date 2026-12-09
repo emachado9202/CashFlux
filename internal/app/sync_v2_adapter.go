@@ -553,6 +553,9 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	}
 	v2SyncCoord.engine = eng
 	v2SyncCoord.scope = scope
+	if untrackedLocalChange {
+		forgetV2SyncBaseline(eng)
+	}
 	return eng, true
 }
 
@@ -620,12 +623,11 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 	}
 	eng, ok := ensureV2Engine()
 	if !ok {
+		untrackedLocalChange = true
 		return nil
 	}
-	if pushBlockedReason() != "" {
-		return nil
-	}
-	if workspace != activeWorkspaceID() {
+	if pushBlockedReason() != "" || workspace != activeWorkspaceID() {
+		forgetV2SyncBaseline(eng)
 		return nil
 	}
 	if len(changes) > 0 {
@@ -643,6 +645,20 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 	}
 	requestV2Sync()
 	return nil
+}
+
+// untrackedLocalChange notes a local commit made while no sync engine could
+// queue it, so the next engine created knows its sync baseline is stale.
+var untrackedLocalChange bool
+
+// forgetV2SyncBaseline tells the engine a local change bypassed its outbox, so
+// it republishes the whole copy rather than taking remote edits over it.
+func forgetV2SyncBaseline(eng *syncengine.Engine) {
+	if err := eng.ForgetSyncBaseline(); err != nil {
+		logSyncError("v2 sync baseline could not be reset", err)
+		return
+	}
+	untrackedLocalChange = false
 }
 
 func requestV2Sync() {
