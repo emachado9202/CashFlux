@@ -740,6 +740,26 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 				return err
 			}
 			protectClient = !unchanged
+			if unchanged && len(rec.ApplySnapshotJSON) > 0 {
+				// A device that takes a whole copy saves it again and uploads that
+				// save. Applying an equivalent copy here would start the same
+				// round trip on this device, so the two would keep sending each
+				// other the same data. Acknowledge it instead.
+				serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
+				if err != nil {
+					return err
+				}
+				localJSON, matches, err := e.compareCurrentClient(ctx, serverJSON)
+				if err != nil {
+					return err
+				}
+				if matches {
+					cursor.AppliedSeq = head
+					cursor.ChangesSinceSnapshot += len(remoteBatches)
+					cursor.LastSyncedHash = HashBytes(localJSON)
+					return e.state.SaveCursor(*cursor)
+				}
+			}
 		}
 	}
 	if protectClient {

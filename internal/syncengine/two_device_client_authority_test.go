@@ -4,6 +4,7 @@ package syncengine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -22,6 +23,10 @@ type appDevice struct {
 	state     *memStateStore
 	preserved int
 	hasData   bool
+	// resaveAfterApply models the web client, which saves its whole copy again
+	// after taking remote data and queues that save for upload.
+	resaveAfterApply bool
+	resaves          int
 }
 
 func newAppDevice(t *testing.T, srv *memBlobSyncServer, scope conflictcheckpoint.Scope, id string, now time.Time, seed bool) *appDevice {
@@ -46,10 +51,24 @@ func newAppDevice(t *testing.T, srv *memBlobSyncServer, scope conflictcheckpoint
 
 func (d *appDevice) sync(t *testing.T, label string) {
 	t.Helper()
+	applied := d.local.snapshotCount + d.local.liveApplyCount
 	if err := d.engine.SyncOnce(context.Background()); err != nil {
 		t.Fatalf("%s: %v", label, err)
 	}
 	d.hasData = true
+	if d.resaveAfterApply && d.local.snapshotCount+d.local.liveApplyCount > applied {
+		copyJSON, err := d.local.ExportRedactedJSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.resaves++
+		if err := d.engine.EnqueueSnapshot(fmt.Sprintf("%s-resave-%d", d.engine.cfg.DeviceID, d.resaves), copyJSON); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.engine.SyncOnce(context.Background()); err != nil {
+			t.Fatalf("%s (upload resave): %v", label, err)
+		}
+	}
 	if phase := d.engine.Status().Phase; phase != syncstate.PhaseSynced {
 		t.Fatalf("%s: phase = %q (%s), want synced", label, phase, d.engine.Status().Message)
 	}
@@ -238,5 +257,50 @@ func TestForgottenBaselineCarriesUnqueuedEditToOtherDevice(t *testing.T) {
 	}
 	if phone.preserved == 0 {
 		t.Error("phone replaced the server copy without preserving it")
+	}
+}
+
+// TestResavedCopiesDoNotBounceBetweenDevices covers the web client saving its
+// whole copy again after it takes remote data, and uploading that save. The
+// other device already holds that data, so it must acknowledge the upload
+// rather than apply it and upload its own save in turn: otherwise the two
+// devices send each other the same copy forever.
+func TestResavedCopiesDoNotBounceBetweenDevices(t *testing.T) {
+	srv := newMemBlobSyncServer()
+	scope := conflictcheckpoint.Scope{ServerID: "srv-1", AccountID: "acct-1", WorkspaceID: "ws-default"}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	pc := newAppDevice(t, srv, scope, "pc", now, true)
+	pc.resaveAfterApply = true
+	pc.sync(t, "pc first sync")
+	phone := newAppDevice(t, srv, scope, "phone", now, false)
+	phone.resaveAfterApply = true
+	phone.sync(t, "phone bootstrap")
+	pc.sync(t, "pc takes the phone's resave")
+
+	pc.addTransaction(t, "pc-1", "tx-pc", "Made on PC", now)
+	pc.sync(t, "pc pushes its edit")
+	phone.sync(t, "phone pulls the PC edit and resaves")
+	pc.sync(t, "pc sees the phone's resave")
+	phone.sync(t, "phone settles")
+
+	head := srv.head[scope.WorkspaceID]
+	for i := 0; i < 3; i++ {
+		pc.sync(t, "pc idle")
+		phone.sync(t, "phone idle")
+	}
+	if after := srv.head[scope.WorkspaceID]; after != head {
+		t.Fatalf("devices kept uploading the same copy: head %d -> %d", head, after)
+	}
+	for name, d := range map[string]*appDevice{"pc": pc, "phone": phone} {
+		if !d.hasTransaction(t, "tx-pc") {
+			t.Errorf("%s is missing the PC edit", name)
+		}
+		if d.preserved != 0 {
+			t.Errorf("%s preserved %d conflict copies, want 0", name, d.preserved)
+		}
+		if conflict, _ := d.state.LoadConflict(scope); conflict != nil {
+			t.Errorf("%s has an open conflict", name)
+		}
 	}
 }
