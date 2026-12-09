@@ -1,3 +1,22 @@
+## 2026-12-09 — Open the passkey automatically on the lock screen
+
+After the cold-boot passkey work, the lock screen showed "Unlock with passkey", but pressing it
+did not bring up the passkey on the owner's device. The failure was invisible: every passkey
+error collapsed into the generic "could not unlock" text, and nothing was logged.
+
+Changes:
+
+- **Automatic start:** the gate now starts the passkey ceremony as soon as it appears, whenever a
+  passkey is registered for this lock. Browsers that require a tap first refuse quietly, and the
+  button stays as the fallback.
+- **Visible errors:** a pressed button that fails shows the browser's reason next to a
+  plain-English message.
+- **Logging:** every failure is logged with `slog.Warn`, so the cause can be read from the
+  console.
+
+`TestHOSTGATEPullUpdatesMountedLoadingGate` and `TestLOCKREGFreshAppLockBudgetSurvivesReloadAndUnlock`
+fail identically before the passkey work (checked at `9c8829b3`).
+
 ## 2026-12-08 — Show a new category in the list right after adding it
 
 Adding a category saved it, but the Categories list did not show it until something else
