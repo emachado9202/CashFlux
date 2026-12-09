@@ -363,6 +363,33 @@ func TestDroppedReplyIsRecognizedAsOwnCommit(t *testing.T) {
 	assertConverged(t, a, b)
 }
 
+// The reply to a push is lost and another device appends before the retry:
+// the server answers the retry with the seqs it already holds (below the new
+// head), and the device settles them without appending anything twice.
+func TestDroppedReplyThenAnotherPushIsSettledWithoutDuplicates(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return addAccount(db, "acc-a", "From A") })
+	server.dropReply = true
+	if err := a.engine.SyncOnce(context.Background()); err == nil {
+		t.Fatal("expected an error when the reply was dropped")
+	}
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-b", "From B") })
+	b.sync()
+	head := server.head[testScope.WorkspaceID]
+	a.sync()
+	if got := server.head[testScope.WorkspaceID]; got != head {
+		t.Fatalf("the retried commit was appended again: head %d -> %d", head, got)
+	}
+	if len(a.outbox()) != 0 {
+		t.Fatalf("outbox = %+v", a.outbox())
+	}
+	b.sync()
+	assertConverged(t, a, b)
+	if !a.has("categories", "cat-b") || !b.has("accounts", "acc-a") {
+		t.Fatal("an edit was lost")
+	}
+}
+
 func TestServerWithoutHeadCheckStillConverges(t *testing.T) {
 	server, a, b := twoDevices(t)
 	server.ignoreExpectedHead = true

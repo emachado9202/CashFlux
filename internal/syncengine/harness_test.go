@@ -65,12 +65,21 @@ func (s *memBlobSyncServer) AppendChanges(_ context.Context, req backendrpc.Appe
 		s.failAppends--
 		return backendrpc.AppendChangesResponse{}, errors.New("transient network timeout")
 	}
-	if !s.ignoreExpectedHead && (req.RequireHead || req.ExpectedHead != 0) && s.head[req.Workspace] != req.ExpectedHead {
-		s.headMoved++
-		return backendrpc.AppendChangesResponse{}, fmt.Errorf("rpc error: code = FailedPrecondition desc = head-moved: head is %d", s.head[req.Workspace])
-	}
 	if s.byChangeID[req.Workspace] == nil {
 		s.byChangeID[req.Workspace] = map[string]int64{}
+	}
+	// Mirrors the server contract: a batch whose change IDs are all in the
+	// log already returns their seqs whatever the head; otherwise the head
+	// check (on when RequireHead or ExpectedHead > 0) rejects the whole batch.
+	known := len(req.Changes) > 0
+	for _, ch := range req.Changes {
+		if _, ok := s.byChangeID[req.Workspace][ch.ChangeID]; !ok {
+			known = false
+		}
+	}
+	if !known && !s.ignoreExpectedHead && (req.RequireHead || req.ExpectedHead > 0) && s.head[req.Workspace] != req.ExpectedHead {
+		s.headMoved++
+		return backendrpc.AppendChangesResponse{}, fmt.Errorf("rpc error: code = FailedPrecondition desc = head-moved: head=%d", s.head[req.Workspace])
 	}
 	seqs := make([]int64, len(req.Changes))
 	for i, ch := range req.Changes {
