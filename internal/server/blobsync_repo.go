@@ -28,9 +28,37 @@ type storedChange struct {
 	AuthorUserID       string
 }
 
+// headCondition makes an append conditional on the workspace head. The zero
+// value (Enforce false) appends unconditionally, as old clients expect.
+type headCondition struct {
+	// Enforce turns the check on.
+	Enforce bool
+	// Expected is the head (last assigned seq, 0 for an empty log) the
+	// caller based its batch on.
+	Expected int64
+}
+
+// errHeadMoved reports that a conditional append found the workspace head
+// at Head instead of the caller's expected value; nothing was appended.
+type errHeadMoved struct {
+	Head int64
+}
+
+func (e errHeadMoved) Error() string {
+	return fmt.Sprintf("head-moved: head=%d", e.Head)
+}
+
 // appendBlobChanges appends changes to userID's workspace log, recording
 // authorID (the authenticated caller) as each new change's author.
-func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, authorID string, changes []storedChange, now time.Time) ([]int64, error) {
+//
+// When cond.Enforce is set, the head check runs in the same IMMEDIATE
+// transaction as the insert, so of several appends based on the same head
+// exactly one succeeds. Idempotency wins over the check: change IDs already
+// in the log always resolve to their existing seqs, and a batch made only of
+// such re-sent IDs succeeds whatever the head is. The check applies only
+// when the batch would append at least one new change; if it fails, the
+// whole batch is rejected with errHeadMoved and nothing is written.
+func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, authorID string, changes []storedChange, cond headCondition, now time.Time) ([]int64, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("blob sync: acquire connection: %w", err)
@@ -63,7 +91,8 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		return nil, fmt.Errorf("blob sync: read next sequence: %w", err)
 	}
 	seqs := make([]int64, len(changes))
-	advanced := false
+	fresh := make([]bool, len(changes))
+	anyFresh := false
 	for i, change := range changes {
 		var seq int64
 		err := conn.QueryRowContext(ctx, `SELECT seq FROM change_log WHERE user_id=? AND workspace_id=? AND change_id=?`, userID, workspaceID, change.ChangeID).Scan(&seq)
@@ -74,7 +103,18 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		if err != sql.ErrNoRows {
 			return nil, fmt.Errorf("blob sync: check idempotency key: %w", err)
 		}
-		seq = nextSeq
+		fresh[i] = true
+		anyFresh = true
+	}
+	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
+		return nil, errHeadMoved{Head: nextSeq - 1}
+	}
+	advanced := false
+	for i, change := range changes {
+		if !fresh[i] {
+			continue
+		}
+		seq := nextSeq
 		if _, err := conn.ExecContext(ctx, `INSERT INTO change_log(user_id,workspace_id,seq,change_id,device_id,size,created_at,blob,author_user_id) VALUES(?,?,?,?,?,?,?,?,?)`, userID, workspaceID, seq, change.ChangeID, change.DeviceID, len(change.Blob), formatSortableTime(now), change.Blob, authorID); err != nil {
 			return nil, fmt.Errorf("blob sync: append change: %w", err)
 		}
