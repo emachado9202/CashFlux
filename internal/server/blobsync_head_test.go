@@ -7,11 +7,15 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/backendrpc/grpccodec"
+	"github.com/monstercameron/CashFlux/internal/syncbridge"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -231,4 +235,34 @@ func TestBlobSyncAppendRejectsNegativeExpectedHead(t *testing.T) {
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("err = %v, want InvalidArgument", err)
 	}
+}
+
+// TestBlobSyncAppendExpectedHeadOverBridge proves the fields survive the JSON
+// codec and the head-moved rejection reaches a real client intact.
+func TestBlobSyncAppendExpectedHeadOverBridge(t *testing.T) {
+	cfg := Config{AuthMode: "token", Token: "head-secret-token", AppOrigin: "*"}
+	srv := httptest.NewServer(NewGRPCBridgeHandler(cfg, openTestStore(t)))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	conn, err := syncbridge.Dial(ctx, syncbridge.Config{ServerURL: srv.URL, Token: cfg.Token})
+	if err != nil {
+		t.Fatalf("dial bridge: %v", err)
+	}
+	defer conn.Close()
+	appendAt := func(id string, expected int64, require bool) (backendrpc.AppendChangesResponse, error) {
+		var resp backendrpc.AppendChangesResponse
+		err := conn.Invoke(ctx, backendrpc.MethodBlobSyncAppendChanges, backendrpc.AppendChangesRequest{Workspace: "ws", Changes: headTestChange(id), ExpectedHead: expected, RequireHead: require}, &resp, grpccodec.CallOptions()...)
+		return resp, err
+	}
+	if resp, err := appendAt("first", 0, true); err != nil || len(resp.Seqs) != 1 || resp.Seqs[0] != 1 {
+		t.Fatalf("require-head append on empty = %v, %v", resp.Seqs, err)
+	}
+	_, err = appendAt("stale", 0, true)
+	assertHeadMoved(t, err, 1)
+	if resp, err := appendAt("second", 1, false); err != nil || resp.Seqs[0] != 2 {
+		t.Fatalf("append at head 1 = %v, %v", resp.Seqs, err)
+	}
+	_, err = appendAt("third", 1, false)
+	assertHeadMoved(t, err, 2)
 }
