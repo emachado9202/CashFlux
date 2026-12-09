@@ -126,18 +126,47 @@ test("client-first conflict keeps the current local edit and saves both copies",
   await expect(app.getByTestId(`txn-row-${transactionID}`)).toContainText(`Local ${suffix}`, { timeout: 60000 });
 });
 
-test("established client keeps its copy when only the server changes", async ({ app, browser, request }) => {
+const syncState = page => page.evaluate(() => JSON.parse(window.cashfluxStoreGet?.("cashflux:sync-status") || "{}"));
+
+// The payee each server copy holds for one transaction, read from the decrypted
+// snapshots rather than by searching text: the activity log also records old
+// payees, so a plain text match cannot tell which edit the copy kept.
+async function serverPayees(request, token, transactionID) {
+  const copies = (await accountSnapshots(request, server.origin, token)).map(openSnapshot);
+  return copies.flatMap(copy => (JSON.parse(copy).transactions || []).filter(t => t.id === transactionID).map(t => t.payee));
+}
+
+// Every copy this device saved before settling a sync conflict, parsed.
+async function savedConflictCopies(page) {
+  await nav(page, "/settings");
+  await page.locator(".settings-page .set-tab-strip button", { hasText: "Data" }).first().click();
+  const archives = page.getByTestId("sync-conflict-archives");
+  if (!(await archives.isVisible({ timeout: 5000 }).catch(() => false))) return [];
+  const copies = [];
+  for (const name of ["Download local copy", "Download server preview"]) {
+    const buttons = archives.getByRole("button", { name });
+    for (let i = 0; i < await buttons.count(); i++) {
+      const [download] = await Promise.all([page.waitForEvent("download"), buttons.nth(i).click()]);
+      copies.push(JSON.parse((await readFile(await download.path())).toString("utf8")));
+    }
+  }
+  return copies;
+}
+
+const holdsPayee = (copy, transactionID, payee) => (copy.transactions || []).some(t => t.id === transactionID && t.payee === payee);
+
+// Owner decision 2026-12-08: devices signed in to the same account take each
+// other's edits. A client that holds exactly what it last synced adopts a
+// server-only edit instead of republishing its older copy over it.
+test("established client takes an edit made on another device", async ({ app, browser, request }) => {
   test.setTimeout(600000);
   await app.clock.setFixedTime(new Date());
   const suffix = crypto.randomUUID().slice(0, 8);
-  const username = `client-master-${suffix}`, password = `CashFlux-${suffix}-Pass!`;
+  const username = `client-adopt-${suffix}`, password = `CashFlux-${suffix}-Pass!`;
   await createPasswordAccount(request, server.origin, username, password);
   await startWithAccount(app, `Account ${suffix}`);
-  console.log("client-master: local account created");
   await configureRemote(app, server.origin);
-  console.log("client-master: server configured");
   await login(app, username, password);
-  console.log("client-master: first client connected");
   await addUniqueTransaction(app, `Original ${suffix}`);
   await waitForSync(app);
   const row = app.locator('tr[data-testid^="txn-row-"]').filter({ hasText: `Original ${suffix}` }).first();
@@ -145,48 +174,38 @@ test("established client keeps its copy when only the server changes", async ({ 
   const token = await accessToken(app);
   const otherContext = await browser.newContext({ baseURL: new URL(app.url()).origin, reducedMotion: "reduce" });
   const other = await otherContext.newPage();
-  let remoteSnapshots;
   try {
     await boot(other);
     await other.clock.setFixedTime(new Date());
     await configureRemote(other, server.origin);
     await login(other, username, password);
-    console.log("client-master: second client connected");
+    console.log("client-adopt: second client connected");
     await nav(other, "/transactions");
     await expect(other.getByTestId(`txn-row-${transactionID}`)).toBeVisible({ timeout: 60000 });
-    const before = await accountSnapshots(request, server.origin, await accessToken(other));
     await app.context().setOffline(true);
     await editPayee(other, transactionID, `Server ${suffix}`);
-    console.log("client-master: server-only edit saved");
-    await expect.poll(async () => {
-      const after = await accountSnapshots(request, server.origin, await accessToken(other));
-      return after.some(snapshot => !before.some(old => old.workspaceID === snapshot.workspaceID && old.envelope === snapshot.envelope));
-    }, { timeout: 90000 }).toBe(true);
-    remoteSnapshots = await accountSnapshots(request, server.origin, await accessToken(other));
+    await expect.poll(() => serverPayees(request, token, transactionID), { timeout: 90000 }).toEqual([`Server ${suffix}`]);
+    console.log("client-adopt: server-only edit saved");
   } finally { await otherContext.close(); }
   await app.context().setOffline(false);
-  console.log("client-master: first client reconnected");
-  await expect.poll(async () => {
-    const after = await accountSnapshots(request, server.origin, token);
-    return after.some(snapshot => !remoteSnapshots.some(old => old.workspaceID === snapshot.workspaceID && old.envelope === snapshot.envelope));
-  }, { timeout: 90000 }).toBe(true);
-  await expect(app.getByTestId(`txn-row-${transactionID}`)).toContainText(`Original ${suffix}`, { timeout: 30000 });
-  await nav(app, "/settings");
-  await app.locator(".settings-page .set-tab-strip button", { hasText: "Data" }).first().click();
-  const archives = app.getByTestId("sync-conflict-archives");
-  await expect(archives).toBeVisible({ timeout: 60000 });
+  console.log("client-adopt: first client reconnected");
+  await expect(app.getByTestId(`txn-row-${transactionID}`)).toContainText(`Server ${suffix}`, { timeout: 90000 });
   await waitForSync(app);
-  const copies = (await accountSnapshots(request, server.origin, token)).map(openSnapshot);
-  expect(copies.some(copy => copy.includes(`Original ${suffix}`))).toBe(true);
-  expect(copies.some(copy => copy.includes(`Server ${suffix}`))).toBe(false);
-  const [download] = await Promise.all([
-    app.waitForEvent("download"),
-    archives.getByRole("button", { name: "Download server preview" }).first().click(),
-  ]);
-  expect((await readFile(await download.path())).toString("utf8")).toContain(`Server ${suffix}`);
+  // The first client must not put its older copy back on the server, now or
+  // on a later cycle.
+  for (let i = 0; i < 3; i++) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    expect(await serverPayees(request, token, transactionID)).toEqual([`Server ${suffix}`]);
+  }
+  const state = await syncState(app);
+  expect(state.state, state.message).toBe("synced");
+  expect(await savedConflictCopies(app)).toEqual([]);
 });
 
-test("competing clients stop republishing and retain both edits", async ({ app, browser, request }) => {
+// Both devices edit the same transaction offline. Owner decision 2026-12-08:
+// the devices must stop republishing over each other without asking anyone to
+// review, settle on one edit, and keep the other in a saved conflict copy.
+test("competing clients settle on one edit and keep the other in a saved copy", async ({ app, browser, request }) => {
   test.setTimeout(600000);
   await app.clock.setFixedTime(new Date());
   const suffix = crypto.randomUUID().slice(0, 8), username = `compete-${suffix}`, password = `CashFlux-${suffix}-Pass!`;
@@ -206,6 +225,12 @@ test("competing clients stop republishing and retain both edits", async ({ app, 
     await other.clock.setFixedTime(new Date());
     await configureRemote(other, server.origin);
     await login(other, username, password);
+    // A device joining an account that already holds data takes it as it is:
+    // it has nothing to settle and does not publish its own copy over it.
+    const joined = await syncState(other);
+    expect(joined.state, joined.message).toBe("synced");
+    expect(await savedConflictCopies(other)).toEqual([]);
+    await nav(app, "/transactions");
     await nav(other, "/transactions");
     await expect(other.getByTestId(`txn-row-${transactionID}`)).toBeVisible({ timeout: 60000 });
     await app.context().setOffline(true);
@@ -214,21 +239,27 @@ test("competing clients stop republishing and retain both edits", async ({ app, 
     await editPayee(other, transactionID, `Second ${suffix}`);
     await app.context().setOffline(false);
     await otherContext.setOffline(false);
-    console.log("client-master: competing clients reconnected");
-    const getState = page => page.evaluate(() => JSON.parse(window.cashfluxStoreGet?.("cashflux:sync-status") || "{}"));
+    console.log("compete: competing clients reconnected");
+    const payeeOn = async page => (await page.getByTestId(`txn-row-${transactionID}`).innerText()).includes(`First ${suffix}`) ? `First ${suffix}` : `Second ${suffix}`;
     await expect.poll(async () => {
-      const states = await Promise.all([getState(app), getState(other)]);
-      return states.some(state => state.state === "conflict" && /another device keeps changing/i.test(state.message || ""));
-    }, { timeout: 90000, intervals: [500, 1000, 2000] }).toBe(true);
+      const states = await Promise.all([syncState(app), syncState(other)]);
+      return states.every(state => state.state === "synced") && (await payeeOn(app)) === (await payeeOn(other));
+    }, { timeout: 120000, intervals: [500, 1000, 2000] }).toBe(true);
     let previous = "", stable = 0;
     await expect.poll(async () => {
-      const copies = await accountSnapshots(request, server.origin, token);
-      const current = JSON.stringify(copies);
+      const current = JSON.stringify(await accountSnapshots(request, server.origin, token));
       stable = current === previous ? stable + 1 : 0;
       previous = current;
       return stable >= 5;
     }, { timeout: 45000, intervals: [2000] }).toBe(true);
-    await expect(app.getByTestId(`txn-row-${transactionID}`)).toContainText(`First ${suffix}`);
-    await expect(other.getByTestId(`txn-row-${transactionID}`)).toContainText(`Second ${suffix}`);
+    const kept = await payeeOn(app), lost = kept === `First ${suffix}` ? `Second ${suffix}` : `First ${suffix}`;
+    console.log("compete: devices settled on", kept);
+    expect(await serverPayees(request, token, transactionID)).toEqual([kept]);
+    for (const page of [app, other]) {
+      const state = await syncState(page);
+      expect(state.state, state.message).toBe("synced");
+    }
+    const saved = [...await savedConflictCopies(app), ...await savedConflictCopies(other)];
+    expect(saved.some(copy => holdsPayee(copy, transactionID, lost)), `the edit "${lost}" is kept in a saved conflict copy`).toBe(true);
   } finally { await otherContext.close(); }
 });
