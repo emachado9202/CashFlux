@@ -56,3 +56,30 @@ func TestQueuedEditOnEmptyClientSurvivesFirstPull(t *testing.T) {
 		})
 	}
 }
+
+// A remote whole copy that cannot be rebuilt for comparison is not dropped
+// and does not stop sync: it stays in the batches, so the conflict path
+// (which keeps both copies) handles it.
+func TestUnreadableRepublishedCopyKeepsTheConflictPath(t *testing.T) {
+	scope := conflictcheckpoint.Scope{ServerID: "server", AccountID: "account", WorkspaceID: "workspace"}
+	local := newSQLiteLocalAdapter(t)
+	seedHousehold(t, local.db)
+	engine, err := New(Config{Scope: scope, DeviceID: "local"}, newMemBlobSyncServer(), &fakeCipher{}, local, newMemStateStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := []ChangeBatch{{Version: BatchFormatVersion, ChangeID: "copy", WorkspaceID: scope.WorkspaceID, DeviceID: "other", Kind: BatchKindSnapshot, SnapshotJSON: []byte(`{"accounts": "not a list"}`)}}
+	if _, err := materializeSnapshotWithBatches(nil, remote); err == nil {
+		t.Fatal("test copy must fail to rebuild")
+	}
+	got, err := engine.dropRepublishedBaselineLocked(context.Background(), remote, nil)
+	if err != nil {
+		t.Fatalf("an unreadable copy stopped sync: %v", err)
+	}
+	if len(got) != 1 || got[0].ChangeID != "copy" {
+		t.Fatalf("an unreadable copy was dropped instead of going through the conflict path: %+v", got)
+	}
+	if _, ok, _ := local.db.GetTransaction("tx-1"); !ok {
+		t.Fatal("local data changed while comparing")
+	}
+}
