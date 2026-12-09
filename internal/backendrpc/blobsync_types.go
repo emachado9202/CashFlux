@@ -33,6 +33,12 @@ type AppendChangesRequest struct {
 	Changes   []BlobChange `json:"changes"`
 	// Owner addresses a shared workspace by its owner; empty means the caller.
 	Owner string `json:"owner,omitempty"`
+	// ExpectedHead makes the append conditional: it happens only when the
+	// workspace head still equals this value. Zero is checked only when
+	// RequireHead is set, so old clients keep the unconditional append.
+	ExpectedHead int64 `json:"expectedHead,omitempty"`
+	// RequireHead asks the server to check ExpectedHead even when it is zero.
+	RequireHead bool `json:"requireHead,omitempty"`
 }
 
 // AppendChangesResponse returns the stable sequence for each requested change.
