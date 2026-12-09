@@ -118,7 +118,14 @@ export async function startWithAccount(page, name) {
 
 export async function openCloudSettings(page) {
   await nav(page, "/settings");
-  await page.locator(".settings-page .set-tab-strip button", { hasText: "Cloud" }).first().click();
+  // A click while the settings page is still rendering can be lost; click
+  // until the Cloud tab is the selected one.
+  const tab = page.locator(".settings-page .set-tab-strip button", { hasText: "Cloud" }).first();
+  await expect.poll(async () => {
+    if ((await tab.getAttribute("aria-selected").catch(() => null)) === "true") return true;
+    await tab.click({ timeout: 5_000 }).catch(() => {});
+    return (await tab.getAttribute("aria-selected").catch(() => null)) === "true";
+  }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
 }
 
 export async function configureRemote(page, origin) {
