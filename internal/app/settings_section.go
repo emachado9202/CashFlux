@@ -1151,6 +1151,7 @@ func settingsDataPane(p settingsRightProps) uic.Node {
 			dataHealthSection(),
 			checkpointsSection(),
 		),
+		uic.CreateElement(syncConflictsSettingsCard),
 		syncConflictArchivesSection(),
 		workspacesSection(p.Bump),
 		dangerCard,
