@@ -5,6 +5,7 @@ package syncengine
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/store"
@@ -166,4 +167,45 @@ func TestJoinedMemberWithoutEditsClonesTheHousehold(t *testing.T) {
 		t.Fatalf("the member uploaded %d batches", n)
 	}
 	assertConverged(t, owner, member)
+}
+
+// A device whose base copy is lost while a record waits for a decision
+// rebuilds the base from the server and keeps the decision waiting: the
+// record is not merged away, sent, or overwritten.
+func TestBaseRebuildKeepsRecordsWaitingForADecision(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error {
+		acc, _, _ := db.GetAccount("acc-1")
+		acc.Name, acc.Institution = "From A", "Bank from A"
+		return db.PutAccount(acc)
+	})
+	a.sync()
+	b.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From B") })
+	b.sync()
+	if len(b.held()) != 1 || strings.Join(b.held()[0].ConflictingFields, ",") != "name" {
+		t.Fatalf("setup: held = %+v", b.held())
+	}
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "From A again") })
+	a.sync()
+	delete(b.state.bases, testScope)
+	before := batchesFrom(t, server, "B")
+	b.sync()
+	held := b.held()
+	if len(held) != 1 || held[0].ID != "acc-1" {
+		t.Fatalf("held after the rebuild = %+v", held)
+	}
+	if !strings.Contains(string(held[0].Ours), "From B") || !strings.Contains(string(held[0].Theirs), "From A again") {
+		t.Fatalf("held sides after the rebuild: ours %s, theirs %s", held[0].Ours, held[0].Theirs)
+	}
+	// The decision keeps its real ancestor: only the name is in question,
+	// the institution A changed alone still merges.
+	if got := strings.Join(held[0].ConflictingFields, ","); got != "name" || held[0].Base == nil {
+		t.Fatalf("the rebuilt decision lost its ancestor: fields %q, base %s", got, held[0].Base)
+	}
+	if got := batchesFrom(t, server, "B"); got != before {
+		t.Fatalf("B sent %d batches while the record waited for a decision", got-before)
+	}
+	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "From B" {
+		t.Fatalf("B's undecided version was replaced: %q", acc.Name)
+	}
 }

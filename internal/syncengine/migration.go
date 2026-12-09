@@ -31,8 +31,12 @@ import (
 //     before): the server copy becomes the base, and
 //     the device's differences are merged in record by record. With no
 //     trusted ancestor a difference never deletes anything: a record only the
-//     server has is taken, one only this device has is offered as a create,
-//     and one both have with different content is held for a decision.
+//     server has is taken, and one only this device has, or one both have
+//     with different content, is held for a decision.
+//
+// Records already held for a decision stay held through every case but the
+// clone (whose earlier data is kept as a copy): only their incoming side is
+// refreshed from the server.
 //
 // It returns the server head when it had to read it, else the applied seq.
 func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) (int64, error) {
@@ -55,6 +59,10 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	if err != nil {
 		return 0, err
 	}
+	held, err := e.state.LoadConflicts(e.cfg.Scope)
+	if err != nil {
+		return 0, err
+	}
 	scoped := OutboxForScope(all, e.cfg.Scope)
 	var records []OutboxEntry
 	hadWholeCopy := false
@@ -74,9 +82,10 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			e.cfg.Logger.Info("v2 upgraded to git-like sync from a clean copy", "workspace", e.cfg.Scope.WorkspaceID, "seq", cursor.AppliedSeq)
 			clean.Seq = cursor.AppliedSeq
 			return cursor.AppliedSeq, e.state.SaveSyncState(e.cfg.Scope, SyncState{
-				Cursor: *cursor,
-				Base:   clean,
-				Outbox: replaceScopeOutbox(all, e.cfg.Scope, records),
+				Cursor:    *cursor,
+				Base:      clean,
+				Outbox:    replaceScopeOutbox(all, e.cfg.Scope, records),
+				Conflicts: held,
 			})
 		}
 	}
@@ -89,7 +98,7 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	if err != nil {
 		return 0, fmt.Errorf("read this device's data: %w", err)
 	}
-	w := e.newWorksetLocked(nil, nil, nil)
+	w := e.newWorksetLocked(nil, nil, held)
 	w.baseSeq, w.baseChangeID = head, headChangeID
 	if cursor.AppliedSeq == head {
 		cursor.AppliedChangeID = headChangeID
@@ -112,7 +121,11 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		if err := e.keepPreCloneCopyLocked(ctx, server, actual); err != nil {
 			return 0, err
 		}
-		e.cfg.Logger.Info("v2 new device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server), "dropped queued", len(records))
+		e.cfg.Logger.Info("v2 new device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server), "dropped queued", len(records), "dropped held", len(w.held))
+		if len(w.held) > 0 {
+			w.held = map[RecordKey]*HeldConflict{}
+			w.changedHeld = true
+		}
 		dataset, err := store.RecordsDataset(server)
 		if err != nil {
 			return 0, err
@@ -312,6 +325,13 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		}
 	}
 	for _, k := range keys {
+		if h, ok := w.held[k]; ok {
+			// Still waiting for the person: refresh only the incoming side,
+			// and merge again next cycle in case they now agree.
+			h.Theirs, h.OursChanged = w.serverView(k), true
+			w.changedHeld = true
+			continue
+		}
 		ours, theirs := have[k], w.local(k)
 		if syncmerge.Equal(ours, theirs) {
 			continue

@@ -158,6 +158,14 @@ func (w *workset) local(k RecordKey) json.RawMessage {
 	return w.base[k]
 }
 
+// serverView is the server's value for k as this device shows it.
+func (w *workset) serverView(k RecordKey) json.RawMessage {
+	if v, ok := w.shown[k]; ok {
+		return v
+	}
+	return w.base[k]
+}
+
 // setBase records the server's value for k, and what this device shows for
 // it when that differs.
 func (w *workset) setBase(k RecordKey, raw, shown json.RawMessage) {
