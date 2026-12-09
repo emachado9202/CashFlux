@@ -19,6 +19,10 @@ import (
 // invites. Well under the server's per-account sharing rate limit.
 const sharingPollInterval = 20 * time.Second
 
+// sharingSettleDelay lets unlocking, an App Lock change and the first sync
+// finish before sharing work starts writing encrypted state.
+const sharingSettleDelay = 8 * time.Second
+
 var sharingPoller sync.Once
 
 // sharingAfterUnlock runs the sharing chores that need the unlocked keys:
@@ -28,6 +32,7 @@ var sharingPoller sync.Once
 // page is open.
 func sharingAfterUnlock() {
 	go func() {
+		time.Sleep(sharingSettleDelay)
 		sharingChores()
 		sharingPoller.Do(func() {
 			go func() {
@@ -45,6 +50,9 @@ func sharingAfterUnlock() {
 // sharingChores performs one round of background sharing work.
 func sharingChores() {
 	if browserstore.Locked() || !datasetEncryptionActive() || signedInUserID() == "" || !backendConnectionActive(uistate.LoadPrefs().Normalize()) {
+		return
+	}
+	if pending, _, err := browserstore.GetSecure(secureLockTransitionKey); err != nil || pending != "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

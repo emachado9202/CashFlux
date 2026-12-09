@@ -160,6 +160,9 @@ func currentPasscodeSealer() sharedws.Sealer {
 
 // ensureSharingAccount loads (or creates and publishes) this account's
 // sharing keys and keeps them in memory for the session.
+// sharingAccountMu serialises loading or creating this account's keys.
+var sharingAccountMu sync.Mutex
+
 func ensureSharingAccount(ctx context.Context) (*sharedws.Account, sharedws.Identity, error) {
 	id, err := sharingIdentity()
 	if err != nil {
@@ -173,6 +176,17 @@ func ensureSharingAccount(ctx context.Context) (*sharedws.Account, sharedws.Iden
 	}
 	sharingRT.mu.Unlock()
 
+	// One load-or-create at a time: concurrent callers (the card and the
+	// background chores) wait and reuse the first result.
+	sharingAccountMu.Lock()
+	defer sharingAccountMu.Unlock()
+	sharingRT.mu.Lock()
+	if sharingRT.account != nil && sharingRT.identity == id && !sharingRT.account.Keys.Destroyed() {
+		a := sharingRT.account
+		sharingRT.mu.Unlock()
+		return a, id, nil
+	}
+	sharingRT.mu.Unlock()
 	cached := loadSharingState().AccountPrivate
 	account, err := sharedws.LoadOrCreateAccount(ctx, sharingRPC{}, id, currentPasscodeSealer(), cached)
 	if err != nil && account == nil {
