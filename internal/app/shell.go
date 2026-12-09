@@ -1622,6 +1622,9 @@ func TopBar(props topBarProps) uic.Node {
 			// context strip because it is clickable — the strip's contract is that
 			// nothing there moves what the user is aiming for.
 			uic.CreateElement(SyncPulse),
+			// Git-like sync: "N items need your decision" — calm, never blocking;
+			// renders nothing while every record is in sync.
+			uic.CreateElement(SyncConflictsBadge),
 			uic.CreateElement(NotifyBell),
 			uic.CreateElement(ProfileSwitchButton),
 			uic.CreateElement(AddMenu),

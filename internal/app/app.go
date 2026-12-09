@@ -381,6 +381,19 @@ func Run() {
 		})
 		return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{Content: content})
 	})
+	// /sync/conflicts lists the records changed differently on this device and
+	// elsewhere (git-like sync). Not in screens.All(): it is reached from the
+	// top-bar badge and Settings → Data, so it gets no rail item of its own;
+	// ActivePath keeps the Sync rail entry highlighted.
+	r.Register(uistate.RoutePath(syncConflictsPath), func(router.Attrs) *router.Element {
+		content := ui.CreateElement(Shell, ShellProps{
+			Title:      uistate.T("syncConflicts.title"),
+			Subtitle:   uistate.T("syncConflicts.subtitle"),
+			ActivePath: "/sync",
+			View:       func() ui.Node { return ui.CreateElement(SyncConflictsScreen) },
+		})
+		return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{Content: content})
+	})
 	// /join is the invite page. It sits outside HostedAuthGate: an invitee
 	// arrives signed out and creates or signs in to an account right there.
 	r.Register(uistate.RoutePath("/join"), func(router.Attrs) *router.Element {
