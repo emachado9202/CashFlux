@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/monstercameron/CashFlux/internal/backendrpc"
 )
 
 // formatSortableTime formats UTC timestamps with fixed-width nanoseconds so
@@ -248,7 +250,26 @@ func (s *Store) blobChangeIDAt(ctx context.Context, userID, workspaceID string, 
 	return id, nil
 }
 
-func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string, covers int64, blob []byte, retention time.Duration, now time.Time) (bool, error) {
+// workspaceRequiresCurrentClient reports whether userID's workspace is closed
+// to older clients (head_checked); a workspace with no record log is not.
+func (s *Store) workspaceRequiresCurrentClient(ctx context.Context, userID, workspaceID string) (bool, error) {
+	var checked int
+	err := s.db.QueryRowContext(ctx, `SELECT head_checked FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&checked)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("blob sync: read upgrade flag: %w", err)
+	}
+	return checked != 0, nil
+}
+
+// putBlobSnapshot stores a snapshot and prunes old log entries. A snapshot
+// without the current-client marker is refused on a workspace closed to
+// older clients. Pruning never drops a log entry above the newest snapshot a
+// current client wrote, so an older client's snapshot (accepted only on a
+// workspace still open to it) can never stand in for the log.
+func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string, covers int64, blob []byte, current bool, retention time.Duration, now time.Time) (bool, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return false, fmt.Errorf("blob sync: acquire snapshot connection: %w", err)
@@ -263,9 +284,9 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		}
 	}()
-	var head int64
+	var head, headChecked int64
 	var deleted string
-	err = conn.QueryRowContext(ctx, `SELECT next_seq-1,deleted_at FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&head, &deleted)
+	err = conn.QueryRowContext(ctx, `SELECT next_seq-1,deleted_at,head_checked FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&head, &deleted, &headChecked)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -275,6 +296,9 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 	if deleted != "" {
 		return false, errWorkspaceDeleted
 	}
+	if headChecked != 0 && !current {
+		return false, errClientUpgradeRequired
+	}
 	var max int64
 	err = conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(covers_seq),0) FROM ws_snapshot WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&max)
 	if err != nil {
@@ -283,15 +307,23 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 	if covers <= max || covers > head {
 		return false, nil
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO ws_snapshot(user_id,workspace_id,covers_seq,created_at,blob) VALUES(?,?,?,?,?)`, userID, workspaceID, covers, formatSortableTime(now), blob); err != nil {
+	protocol := 0
+	if current {
+		protocol = backendrpc.ClientProtocolRecordSync
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO ws_snapshot(user_id,workspace_id,covers_seq,created_at,blob,client_protocol) VALUES(?,?,?,?,?,?)`, userID, workspaceID, covers, formatSortableTime(now), blob, protocol); err != nil {
 		return false, fmt.Errorf("blob sync: put snapshot: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM ws_snapshot WHERE user_id=? AND workspace_id=? AND covers_seq NOT IN (SELECT covers_seq FROM ws_snapshot WHERE user_id=? AND workspace_id=? ORDER BY covers_seq DESC LIMIT 3)`, userID, workspaceID, userID, workspaceID); err != nil {
 		return false, fmt.Errorf("blob sync: prune snapshots: %w", err)
 	}
-	if retention > 0 {
+	var trusted int64
+	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(covers_seq),0) FROM ws_snapshot WHERE user_id=? AND workspace_id=? AND client_protocol>=?`, userID, workspaceID, backendrpc.ClientProtocolRecordSync).Scan(&trusted); err != nil {
+		return false, fmt.Errorf("blob sync: read trusted snapshot: %w", err)
+	}
+	if retention > 0 && trusted > 0 {
 		cutoff := formatSortableTime(now.Add(-retention))
-		if _, err := conn.ExecContext(ctx, `DELETE FROM change_log WHERE user_id=? AND workspace_id=? AND seq<=? AND created_at<?`, userID, workspaceID, covers, cutoff); err != nil {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM change_log WHERE user_id=? AND workspace_id=? AND seq<=? AND created_at<?`, userID, workspaceID, min(covers, trusted), cutoff); err != nil {
 			return false, fmt.Errorf("blob sync: prune changes: %w", err)
 		}
 	}

@@ -210,6 +210,7 @@ func pushDatasetToWorkspace(workspaceID string, dataset []byte, baseVersion int6
 	}
 	var resp backendrpc.PutWorkspaceResponse
 	if err := invokeAuthed(ctx, pr, backendrpc.MethodSyncPutWorkspace, backendrpc.PutWorkspaceRequest{
+		ClientProtocol: backendrpc.ClientProtocolRecordSync,
 		Workspace: backendrpc.Workspace{
 			ID:       workspaceID,
 			Name:     name,

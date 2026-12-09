@@ -342,7 +342,8 @@ func (s *BlobSyncService) PutSnapshot(ctx context.Context, req backendrpc.PutSna
 	if days <= 0 {
 		days = 30
 	}
-	ok, err := s.store.putBlobSnapshot(ctx, owner, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, time.Duration(days)*24*time.Hour, time.Now().UTC())
+	current := req.ClientProtocol >= backendrpc.ClientProtocolRecordSync
+	ok, err := s.store.putBlobSnapshot(ctx, owner, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, current, time.Duration(days)*24*time.Hour, time.Now().UTC())
 	if err != nil {
 		return backendrpc.PutSnapshotResponse{}, mapBlobSyncError(err)
 	}
