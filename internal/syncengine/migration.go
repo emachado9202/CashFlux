@@ -194,7 +194,7 @@ func (e *Engine) keepPreCloneCopyLocked(ctx context.Context, server, actual []st
 	if err != nil {
 		return err
 	}
-	if err := e.cfg.KeepLocalCopy(ctx, local, serverJSON); err != nil {
+	if err := e.cfg.KeepLocalCopy(ctx, local, serverJSON, KeptCopy{Records: own}); err != nil {
 		return fmt.Errorf("keep this device's earlier copy before taking the server copy: %w", err)
 	}
 	e.cfg.Logger.Info("v2 new device: kept this device's earlier copy", "workspace", e.cfg.Scope.WorkspaceID, "records", own)

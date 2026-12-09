@@ -596,7 +596,7 @@ func (v2BrowserStateStore) ClearLegacyConflict(scope conflictcheckpoint.Scope) e
 // server copy. It stays on this device, encrypted, and is never published, so
 // unlike a conflict archive it needs no verified dataset owner: a device that
 // never synced has not been claimed by any account yet.
-func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte) error {
+func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte, kept syncengine.KeptCopy) error {
 	app := appstate.Default
 	if current, ok := currentV2Scope(); !ok || !current.Same(scope) || app == nil || tabSuperseded() {
 		return errors.New("workspace changed before this device's copy was kept")
@@ -623,7 +623,7 @@ func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local,
 	if err := saveV2ConflictArchive(ctx, scope, complete, preview); err != nil {
 		return err
 	}
-	uistate.PostNotice(uistate.T("sync.keptLocalCopy"), false)
+	uistate.PostNotice(uistate.TN("sync.keptLocalCopy.one", "sync.keptLocalCopy.other", kept.Records), false)
 	return nil
 }
 
@@ -733,8 +733,8 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		ArchiveLegacyConflict: func(ctx context.Context, c syncengine.StoredConflict) error {
 			return preserveV2Conflict(ctx, c, c.LocalJSON)
 		},
-		KeepLocalCopy: func(ctx context.Context, local, server []byte) error {
-			return keepV2LocalCopy(ctx, scope, local, server)
+		KeepLocalCopy: func(ctx context.Context, local, server []byte, kept syncengine.KeptCopy) error {
+			return keepV2LocalCopy(ctx, scope, local, server, kept)
 		},
 	}, newV2Transport(scope), newV2Cipher(scope), v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
 	if err != nil {

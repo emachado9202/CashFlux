@@ -149,8 +149,17 @@ type Config struct {
 	ArchiveLegacyConflict func(context.Context, StoredConflict) error
 	// KeepLocalCopy keeps this device's data (localJSON) beside the server
 	// copy it is about to take (serverJSON), downloadable, before a device
-	// that never synced clones the workspace. Nothing is uploaded.
-	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte) error
+	// with no record of syncing the workspace (never synced, or its sync
+	// record was cleared) clones it. Nothing is uploaded. kept says what the
+	// copy holds, so the person can be told plainly.
+	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte, kept KeptCopy) error
+}
+
+// KeptCopy describes a device's earlier data saved before a clone.
+type KeptCopy struct {
+	// Records counts the household records the server lacks or holds
+	// differently: what the person may want to look at in the saved copy.
+	Records int
 }
 
 // Engine is the single serialized git-like sync coordinator for one workspace

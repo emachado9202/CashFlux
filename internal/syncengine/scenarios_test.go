@@ -742,7 +742,10 @@ func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
 			a.sync()
 			var kept [][]byte
 			b := newDevice(t, server, "B", func(c *Config) {
-				c.KeepLocalCopy = func(_ context.Context, local, _ []byte) error {
+				c.KeepLocalCopy = func(_ context.Context, local, _ []byte, copy KeptCopy) error {
+					if copy.Records != 1 {
+						t.Errorf("kept copy reports %d differing records, want 1", copy.Records)
+					}
 					kept = append(kept, local)
 					return tc.archiveErr
 				}
