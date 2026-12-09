@@ -4,6 +4,7 @@ package syncengine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/store"
@@ -103,4 +104,45 @@ func TestUnknownUpgradeMergesWithoutDeletingOrOverwriting(t *testing.T) {
 	b.sync()
 	a.sync()
 	assertConverged(t, a, b)
+}
+
+// A member who edits a shared household before its first copy arrives: the
+// member's first sync clones the household and replays only the member's
+// own commits on top. Nothing else the member's device holds (the default
+// rows a new workspace starts with) is offered, nothing is deleted, and both
+// people end with the household plus the member's edit.
+func TestJoinedMemberEditBeforeFirstCopyReplaysOnlyItsCommits(t *testing.T) {
+	server := newMemBlobSyncServer()
+	owner := newDevice(t, server, "owner")
+	seedHousehold(t, owner.local.db)
+	for i := 0; i < 40; i++ {
+		i := i
+		if err := addCategory(owner.local.db, fmt.Sprintf("owner-%d", i), "Owner's"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner.sync()
+	member := newDevice(t, server, "member", func(c *Config) { c.JoinedWorkspace = func() bool { return true } })
+	// The new local workspace's own starting rows, never edited by the member.
+	if err := addCategory(member.local.db, "member-default", "Everyday"); err != nil {
+		t.Fatal(err)
+	}
+	member.edit(func(db *store.SQLiteStore) error {
+		return addAccount(db, "member-edit", "Made before the first copy arrived")
+	})
+	member.sync()
+	if dels := deletesFrom(t, server, "member"); len(dels) != 0 {
+		t.Fatalf("the member uploaded deletions: %v", dels)
+	}
+	if len(member.held()) != 0 {
+		t.Fatalf("held = %+v", member.held())
+	}
+	owner.sync()
+	assertConverged(t, owner, member)
+	if !owner.has("accounts", "member-edit") || !member.has("categories", "owner-39") {
+		t.Fatal("the household or the member's edit did not reach both people")
+	}
+	if owner.has("categories", "member-default") {
+		t.Fatal("the member's untouched starting rows were offered as edits")
+	}
 }

@@ -128,6 +128,12 @@ type Config struct {
 	// device without (a fresh install, sample data, a just-joined shared
 	// workspace) takes the server copy as it is when it first syncs.
 	HasLocalDataset func() bool
+	// JoinedWorkspace reports that the local workspace was created empty to
+	// receive a household that already exists on the server (a member's copy
+	// of a shared workspace). Until this device has taken a server copy, only
+	// its queued commits are its own work: it clones the server copy and
+	// replays them on top, and nothing else it holds is offered.
+	JoinedWorkspace func() bool
 	// LocalizeRecord returns an incoming record with every device-local part
 	// (fields that describe this device, not the workspace) taken from this
 	// device's current value. Nil keeps incoming records unchanged.
@@ -201,13 +207,19 @@ func New(cfg Config, transport Transport, cipher Cipher, local LocalDataset, sta
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	status := StatusSnapshot{Phase: syncstate.PhaseLocal}
+	if held, err := state.LoadConflicts(cfg.Scope); err == nil {
+		// Records already waiting for a decision stay counted from the first
+		// status on, not only after the first sync.
+		status.Conflicts = len(held)
+	}
 	return &Engine{
 		cfg:       cfg,
 		transport: transport,
 		cipher:    cipher,
 		local:     local,
 		state:     state,
-		status:    StatusSnapshot{Phase: syncstate.PhaseLocal},
+		status:    status,
 	}, nil
 }
 
@@ -311,6 +323,7 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 	}
 	cur := e.Status()
 	cur.Pending = pendingCount(OutboxForScope(outbox, e.cfg.Scope))
+	cur.Conflicts = len(held)
 	e.setStatus(cur, true)
 	return nil
 }

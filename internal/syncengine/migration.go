@@ -22,6 +22,8 @@ import (
 //   - first device: the server is empty, so every local record becomes a
 //     create commit on an empty base;
 //   - fresh device: it holds nothing of its own, so it takes the server copy;
+//   - joined device (a member's first sync of a shared workspace): it clones
+//     the server copy and replays only its queued commits on top;
 //   - otherwise (a dirty or unknown upgrade, or a device with data of its own
 //     joining an existing workspace): the server copy becomes the base, and
 //     the device's differences are merged in record by record. With no
@@ -106,12 +108,17 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		if err != nil {
 			return 0, fmt.Errorf("read the applied server copy: %w", err)
 		}
-		if err := e.adoptServerState(w, applied, nil, nil, false); err != nil {
+		if err := e.adoptServerState(w, applied, nil, nil, adoptBaseOnly); err != nil {
+			return 0, err
+		}
+	case cursor.AppliedSeq == 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
+		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
+		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
 			return 0, err
 		}
 	default:
 		e.cfg.Logger.Info("v2 merging this device's data into the server copy", "workspace", e.cfg.Scope.WorkspaceID, "local", len(actual), "server", len(server), "queued", len(records))
-		if err := e.adoptServerState(w, server, actual, ancestors(records), true); err != nil {
+		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptMergeAll); err != nil {
 			return 0, err
 		}
 	}
@@ -196,11 +203,25 @@ func ancestors(queued []OutboxEntry) map[RecordKey]json.RawMessage {
 	return out
 }
 
+// adoptMode says which of this device's records adoptServerState merges into
+// the server copy.
+type adoptMode int
+
+const (
+	// adoptBaseOnly takes the server copy and merges nothing.
+	adoptBaseOnly adoptMode = iota
+	// adoptMergeAll merges every record that differs.
+	adoptMergeAll
+	// adoptQueuedOnly merges only records touched by queued commits; every
+	// other record becomes the server's, as in a clone.
+	adoptQueuedOnly
+)
+
 // adoptServerState makes server the base, with device-local parts taken from
-// this device's records (actual), and with merge set merges those records into
-// it. With anc a record has a trusted ancestor and merges three ways; without,
-// a nil ancestor means "unknown", which can only add or hold.
-func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, anc map[RecordKey]json.RawMessage, merge bool) error {
+// this device's records (actual), and merges those records into it as mode
+// says. With anc a record has a trusted ancestor and merges three ways;
+// without, a nil ancestor means "unknown", which can only add or hold.
+func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, anc map[RecordKey]json.RawMessage, mode adoptMode) error {
 	have := make(map[RecordKey]json.RawMessage, len(actual))
 	for _, r := range actual {
 		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
@@ -217,7 +238,7 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		}
 		w.base[k] = theirs
 	}
-	if !merge {
+	if mode == adoptBaseOnly {
 		return nil
 	}
 	keys := make([]RecordKey, 0, len(have)+len(w.base))
@@ -235,7 +256,11 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 			continue
 		}
 		w.seen[k], w.start[k] = true, ours
-		ancestor := anc[k]
+		ancestor, queued := anc[k]
+		if mode == adoptQueuedOnly && !queued {
+			// Not this device's work: the record becomes the server's.
+			continue
+		}
 		r := syncmerge.Merge(ancestor, ours, theirs)
 		if r.OK {
 			w.setPending(k, theirs, r.Merged)
