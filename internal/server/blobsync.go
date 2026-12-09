@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -219,6 +220,12 @@ func blobSyncBucketIdleWindow(rate, burst int) time.Duration {
 }
 
 // AppendChanges durably appends encrypted changes and returns idempotent sequences.
+//
+// With ExpectedHead > 0 or RequireHead set, the append is conditional: it
+// happens only if the workspace head still equals ExpectedHead, checked in
+// the same transaction, and is otherwise rejected with FailedPrecondition
+// "head-moved: head=N" and nothing appended. A re-sent batch whose change IDs
+// are all already in the log returns their existing seqs regardless of head.
 func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.AppendChangesRequest) (backendrpc.AppendChangesResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
@@ -230,6 +237,9 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" || len(req.Changes) == 0 {
 		return backendrpc.AppendChangesResponse{}, status.Error(codes.InvalidArgument, "workspace and at least one change are required")
+	}
+	if req.ExpectedHead < 0 {
+		return backendrpc.AppendChangesResponse{}, status.Error(codes.InvalidArgument, "expected head must not be negative")
 	}
 	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, true)
 	if err != nil {
@@ -253,7 +263,8 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 		}
 		batch[i] = storedChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Blob: c.Blob}
 	}
-	seqs, err := s.store.appendBlobChanges(ctx, owner, ws, u.ID, batch, time.Now().UTC())
+	cond := headCondition{Enforce: req.RequireHead || req.ExpectedHead > 0, Expected: req.ExpectedHead}
+	seqs, err := s.store.appendBlobChanges(ctx, owner, ws, u.ID, batch, cond, time.Now().UTC())
 	if err != nil {
 		return backendrpc.AppendChangesResponse{}, mapBlobSyncError(err)
 	}
@@ -293,6 +304,12 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 }
 
 // PutSnapshot stores an advancing opaque snapshot and prunes eligible old log entries.
+//
+// A snapshot is accepted (Accepted true) only when CoversSeq is greater than
+// the newest stored snapshot's cursor and not beyond the current head
+// (newest < CoversSeq <= head); otherwise it is ignored with Accepted false.
+// The server does not require CoversSeq == head: the git-like sync client
+// only uploads while clean at head, which is what keeps snapshots exact.
 func (s *BlobSyncService) PutSnapshot(ctx context.Context, req backendrpc.PutSnapshotRequest) (backendrpc.PutSnapshotResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
@@ -542,6 +559,10 @@ func (s *BlobSyncService) ClaimPairing(ctx context.Context, req backendrpc.Claim
 }
 
 func mapBlobSyncError(err error) error {
+	var moved errHeadMoved
+	if errors.As(err, &moved) {
+		return status.Error(codes.FailedPrecondition, moved.Error())
+	}
 	if err == errWorkspaceDeleted {
 		return status.Error(codes.FailedPrecondition, "workspace has been deleted")
 	}
