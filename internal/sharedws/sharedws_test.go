@@ -19,7 +19,7 @@ const testServer = "srv-uuid"
 
 func mustAccount(t *testing.T, rpc RPC, user, pass string) *Account {
 	t.Helper()
-	a, err := LoadOrCreateAccount(context.Background(), rpc, Identity{ServerID: testServer, UserID: user}, xorSealer{pass}, nil)
+	a, err := LoadOrCreateAccount(context.Background(), rpc, Identity{ServerID: testServer, UserID: user}, xorSealer{pass}, CachedAccount{})
 	if err != nil {
 		t.Fatalf("account for %s: %v", user, err)
 	}
@@ -83,7 +83,7 @@ func TestLoadOrCreateAccountLifecycle(t *testing.T) {
 			if tc.box != nil {
 				box = tc.box
 			}
-			a, err := LoadOrCreateAccount(ctx, s.as("alice"), id, box, cached)
+			a, err := LoadOrCreateAccount(ctx, s.as("alice"), id, box, CachedAccount{Owner: id, Private: cached})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("err = %v, want %v", err, tc.wantErr)
@@ -108,18 +108,18 @@ func TestLoadOrCreateAccountRecoversFromLocalCopyAndReseals(t *testing.T) {
 	cached := first.Keys.MarshalPrivate()
 	id := Identity{ServerID: testServer, UserID: "alice"}
 	// The passcode changed to "new" but the re-seal never reached the server.
-	a, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, cached)
+	a, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, CachedAccount{Owner: id, Private: cached})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(a.Keys.Public().KEMPublic, first.Keys.Public().KEMPublic) || a.Version != 2 {
 		t.Fatalf("recovered account wrong: version %d", a.Version)
 	}
-	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, nil); err != nil {
+	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, CachedAccount{}); err != nil {
 		t.Fatalf("bundle was not re-sealed under the new passcode: %v", err)
 	}
 	// A recovery-code unlock has no passcode: the local copy alone works.
-	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, nil, cached); err != nil {
+	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, nil, CachedAccount{Owner: id, Private: cached}); err != nil {
 		t.Fatalf("local copy without passcode: %v", err)
 	}
 }
@@ -130,11 +130,11 @@ func TestAccountBundleIsBoundToServerAndUser(t *testing.T) {
 	mustAccount(t, s.as("alice"), "alice", "same")
 	// A malicious server hands bob alice's row.
 	s.accounts["bob"] = s.accounts["alice"]
-	_, err := LoadOrCreateAccount(ctx, s.as("bob"), Identity{ServerID: testServer, UserID: "bob"}, xorSealer{"same"}, nil)
+	_, err := LoadOrCreateAccount(ctx, s.as("bob"), Identity{ServerID: testServer, UserID: "bob"}, xorSealer{"same"}, CachedAccount{})
 	if !errors.Is(err, ErrBundleMismatch) {
 		t.Fatalf("err = %v, want ErrBundleMismatch", err)
 	}
-	_, err = LoadOrCreateAccount(ctx, s.as("alice"), Identity{ServerID: "other-server", UserID: "alice"}, xorSealer{"same"}, nil)
+	_, err = LoadOrCreateAccount(ctx, s.as("alice"), Identity{ServerID: "other-server", UserID: "alice"}, xorSealer{"same"}, CachedAccount{})
 	if !errors.Is(err, ErrBundleMismatch) {
 		t.Fatalf("other server: err = %v, want ErrBundleMismatch", err)
 	}
@@ -152,7 +152,7 @@ func TestResealAccountAfterPasscodeChange(t *testing.T) {
 	if err := ResealAccount(ctx, s.as("alice"), id, a, xorSealer{"new"}); err != nil {
 		t.Fatalf("reseal after lost race: %v", err)
 	}
-	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, nil); err != nil {
+	if _, err := LoadOrCreateAccount(ctx, s.as("alice"), id, xorSealer{"new"}, CachedAccount{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -281,7 +281,7 @@ func TestApproveRejectsSwappedInviteeKeysAndUnknownInvites(t *testing.T) {
 		i.kem = evil.Public().KEMPublic
 		i.sign = evil.Public().SignPublic
 	}
-	approvals, err := ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, w.state, nil)
+	approvals, err := ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, w.state, w.state.PinsFor("default"))
 	if err != nil || len(approvals) != 1 || !approvals[0].Rejected {
 		t.Fatalf("approve = %+v %v, want rejected", approvals, err)
 	}
@@ -290,7 +290,7 @@ func TestApproveRejectsSwappedInviteeKeysAndUnknownInvites(t *testing.T) {
 	}
 	// An invite made on another owner device is reported, not completed.
 	other := &LocalState{}
-	approvals, err = ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, other, nil)
+	approvals, err = ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, other, other.PinsFor("default"))
 	if err != nil || !approvals[0].Unknown {
 		t.Fatalf("unknown invite = %+v %v", approvals, err)
 	}
@@ -318,7 +318,7 @@ func TestMemberRejectsWrapsNotSignedByPinnedOwner(t *testing.T) {
 	w := newWorld(t)
 	chain, _, _ := EnsureOwnerKey(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB)
 	b := w.join(t, "bob", w.guest, w.invite(t))
-	if _, err := ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, w.state, nil); err != nil {
+	if _, err := ApprovePending(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, chain, w.state, w.state.PinsFor("default")); err != nil {
 		t.Fatal(err)
 	}
 	evil, _ := sharing.GenerateAccountKeys()
@@ -344,16 +344,16 @@ func TestRemoveMemberRotatesKeyForRemainingMembers(t *testing.T) {
 	pins := func(_ context.Context, id string) (sharing.PublicKeys, bool, error) {
 		k, ok := w.state.PinnedMember("default", id)
 		if !ok {
-			return sharing.PublicKeys{}, false, errors.New("no pin")
+			return sharing.PublicKeys{}, false, nil
 		}
 		return k, true, nil
 	}
-	next, res, err := Rotate(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, 1, pins)
+	next, res, err := Rotate(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, Rotation{From: 1, Removed: []string{"bob"}}, pins)
 	if err != nil || res.Version != 2 || len(res.Rewrapped) != 1 || res.Rewrapped[0] != "carol" {
 		t.Fatalf("rotate: %v %+v", err, res)
 	}
 	// Retrying the same rotation is a no-op.
-	if _, res2, err := Rotate(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, 1, pins); err != nil || !res2.AlreadyRotated {
+	if _, res2, err := Rotate(ctx, w.s.as("alice"), w.owner.Keys, w.ownerB, Rotation{From: 1, Removed: []string{"bob"}}, pins); err != nil || !res2.AlreadyRotated {
 		t.Fatalf("retry: %v %+v", err, res2)
 	}
 	carolChain, err := OpenMemberKeys(ctx, w.s.as("carol"), carol.Keys, carolB)
@@ -439,7 +439,7 @@ func TestLocalStateRoundTripAndExpiry(t *testing.T) {
 	s.SetMark(WorkspaceMark{Binding: Binding{LocalID: "sh-1", OwnerUserID: "alice", SelfUserID: "bob", WorkspaceID: "default"}, Fresh: true})
 	_ = s.PutInvite(PendingInvite{TokenHash: "a", WorkspaceID: "default", CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
 	_ = s.PutInvite(PendingInvite{TokenHash: "b", WorkspaceID: "default", CreatedAt: now, ExpiresAt: now.Add(-time.Minute)})
-	_ = s.PinsFor("default").PinMember("bob", sharing.PublicKeys{SignPublic: []byte{1}, KEMPublic: []byte{2}})
+	_ = s.PinsFor("default").PinMembers(context.Background(), map[string]sharing.PublicKeys{"bob": {SignPublic: []byte{1}, KEMPublic: []byte{2}}})
 	raw, err := s.Encode()
 	if err != nil {
 		t.Fatal(err)

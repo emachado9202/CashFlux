@@ -16,18 +16,21 @@ import (
 // It survives the reloads that signing in and setting a passcode cause, so
 // the caller keeps it encrypted at rest. The secret never leaves the device.
 type PendingJoin struct {
-	Token         string    `json:"token"`
-	Secret        string    `json:"secret"`
-	ServerURL     string    `json:"serverUrl,omitempty"`
-	OwnerUserID   string    `json:"ownerUserId,omitempty"`
-	OwnerUsername string    `json:"ownerUsername,omitempty"`
-	WorkspaceID   string    `json:"workspaceId,omitempty"`
-	OwnerSign     []byte    `json:"ownerSign,omitempty"`
-	OwnerKEM      []byte    `json:"ownerKem,omitempty"`
-	Verified      bool      `json:"verified,omitempty"`
-	Accepted      bool      `json:"accepted,omitempty"`
-	AcceptedBy    string    `json:"acceptedBy,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
+	Token         string `json:"token"`
+	Secret        string `json:"secret"`
+	ServerURL     string `json:"serverUrl,omitempty"`
+	OwnerUserID   string `json:"ownerUserId,omitempty"`
+	OwnerUsername string `json:"ownerUsername,omitempty"`
+	WorkspaceID   string `json:"workspaceId,omitempty"`
+	OwnerSign     []byte `json:"ownerSign,omitempty"`
+	OwnerKEM      []byte `json:"ownerKem,omitempty"`
+	Verified      bool   `json:"verified,omitempty"`
+	Accepted      bool   `json:"accepted,omitempty"`
+	AcceptedBy    string `json:"acceptedBy,omitempty"`
+	// ServerConfirmed records that the person agreed to switch this browser
+	// to the invite's server, away from the one it was connected to.
+	ServerConfirmed bool      `json:"serverConfirmed,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 // ApplyPreview records a verified preview, pinning the owner's keys.

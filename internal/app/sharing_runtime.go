@@ -15,7 +15,6 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/browserstore"
-	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 	"github.com/monstercameron/CashFlux/internal/sharedws"
 	"github.com/monstercameron/CashFlux/internal/sharing"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -34,14 +33,17 @@ var sharingRT = struct {
 	identity sharedws.Identity
 	account  *sharedws.Account
 	chains   map[string]*sharedws.KeyChain
-	// checked remembers owner workspaces already asked whether they are
-	// shared this session, so an unshared workspace costs one call.
-	checked map[string]bool
 	// authors maps user ids to usernames for attribution.
 	authors map[string]string
 	// lastAuthor is the author of the newest change seen per local workspace.
 	lastAuthor map[string]string
-}{chains: map[string]*sharedws.KeyChain{}, checked: map[string]bool{}, authors: map[string]string{}, lastAuthor: map[string]string{}}
+}{chains: map[string]*sharedws.KeyChain{}, authors: map[string]string{}, lastAuthor: map[string]string{}}
+
+// sharingDiscovery remembers whether this account's own workspaces are
+// shared by another of its devices. "Not shared" is asked again after a
+// short while so this device notices a share made elsewhere before it writes
+// much; a failed check keeps sync waiting (never writing cf1) and backs off.
+var sharingDiscovery = &sharedws.DiscoveryCache{UnsharedFor: 30 * time.Second, MaxBackoff: 2 * time.Minute}
 
 // sharingLog is the structured logger for sharing. It never logs secrets,
 // tokens, links or key material.
@@ -187,21 +189,15 @@ func ensureSharingAccount(ctx context.Context) (*sharedws.Account, sharedws.Iden
 		return a, id, nil
 	}
 	sharingRT.mu.Unlock()
-	cached := loadSharingState().AccountPrivate
+	cached := loadSharingState().CachedAccount(id)
 	account, err := sharedws.LoadOrCreateAccount(ctx, sharingRPC{}, id, currentPasscodeSealer(), cached)
 	if err != nil && account == nil {
 		return nil, id, err
 	}
 	if err != nil {
-		sharingLog().Warn("account keys loaded but not re-sealed", "err", err)
+		sharingLog().Warn("account keys loaded but not fully saved on the server", "err", err)
 	}
-	private := account.Keys.MarshalPrivate()
-	if saveErr := updateSharingState(func(s *sharedws.LocalState) error {
-		s.AccountPrivate = private
-		return nil
-	}); saveErr != nil {
-		sharingLog().Warn("account keys could not be kept on this device", "err", saveErr)
-	}
+	rememberSharingAccount(id, account)
 	sharingRT.mu.Lock()
 	if sharingRT.account != nil && sharingRT.account != account {
 		sharingRT.account.Keys.Destroy()
@@ -209,6 +205,69 @@ func ensureSharingAccount(ctx context.Context) (*sharedws.Account, sharedws.Iden
 	sharingRT.account, sharingRT.identity = account, id
 	sharingRT.mu.Unlock()
 	return account, id, nil
+}
+
+// rememberSharingAccount keeps this device's encrypted copy of the account
+// (keys and pins) in step with what was loaded or published.
+func rememberSharingAccount(id sharedws.Identity, account *sharedws.Account) {
+	if err := updateSharingState(func(s *sharedws.LocalState) error {
+		s.RememberAccount(id, account)
+		return nil
+	}); err != nil {
+		sharingLog().Warn("account keys could not be kept on this device", "err", err)
+	}
+}
+
+// updateSharingPins changes the account's pins and publishes them in the
+// passcode-sealed account bundle, so every device of the account trusts the
+// same keys. It needs the passcode: without it nothing is pinned, and the
+// caller must not act as if it were.
+func updateSharingPins(ctx context.Context, change func(*sharedws.AccountPins) bool) error {
+	account, id, err := ensureSharingAccount(ctx)
+	if err != nil {
+		return err
+	}
+	box := currentPasscodeSealer()
+	if box == nil {
+		return errors.New(uistate.T("share.needsPasscode"))
+	}
+	sharingAccountMu.Lock()
+	err = sharedws.UpdateAccountPins(ctx, sharingRPC{}, id, account, box, change)
+	sharingAccountMu.Unlock()
+	if err != nil {
+		return err
+	}
+	rememberSharingAccount(id, account)
+	return nil
+}
+
+// reloadSharingPins takes the pins another device of the account published
+// since this one loaded them. It never writes to the server.
+func reloadSharingPins(ctx context.Context) {
+	account, id, err := ensureSharingAccount(ctx)
+	if err != nil {
+		return
+	}
+	sharingAccountMu.Lock()
+	err = sharedws.ReloadAccountPins(ctx, sharingRPC{}, id, account, currentPasscodeSealer())
+	sharingAccountMu.Unlock()
+	if err != nil {
+		sharingLog().Warn("could not refresh pinned keys", "err", err)
+		return
+	}
+	rememberSharingAccount(id, account)
+}
+
+// sharingPins returns a copy of the account's pins as loaded this session.
+func sharingPins() sharedws.AccountPins {
+	sharingAccountMu.Lock()
+	defer sharingAccountMu.Unlock()
+	sharingRT.mu.Lock()
+	defer sharingRT.mu.Unlock()
+	if sharingRT.account == nil {
+		return sharedws.AccountPins{}
+	}
+	return sharingRT.account.Pins.Clone()
 }
 
 // resealSharingAccount re-encrypts the published bundle under a new
@@ -245,7 +304,9 @@ func forgetSharingSession() {
 		c.Destroy()
 		delete(sharingRT.chains, k)
 	}
-	sharingRT.checked = map[string]bool{}
+	sharingDiscovery.Reset()
+	forgetSharingCodecs()
+	sharingCatchUpDone.Store(false)
 }
 
 // cachedChain returns the in-memory key chain for a local workspace.
@@ -257,11 +318,12 @@ func cachedChain(localID string) *sharedws.KeyChain {
 
 func storeChain(localID string, chain *sharedws.KeyChain) {
 	sharingRT.mu.Lock()
-	defer sharingRT.mu.Unlock()
 	if old := sharingRT.chains[localID]; old != nil && old != chain {
 		old.Destroy()
 	}
 	sharingRT.chains[localID] = chain
+	sharingRT.mu.Unlock()
+	forgetSharingCodec(localID)
 }
 
 // loadChain (re)loads the key chain for a shared workspace from its wraps.
@@ -270,9 +332,12 @@ func loadChain(ctx context.Context, mark sharedws.WorkspaceMark) (*sharedws.KeyC
 	if err != nil {
 		return nil, err
 	}
-	chain, err := sharedws.LoadKeyChain(ctx, sharingRPC{}, account.Keys, mark.Binding)
+	chain, skipped, err := sharedws.LoadKeyChainSkippingOld(ctx, sharingRPC{}, account.Keys, mark.Binding)
 	if err != nil {
 		return nil, err
+	}
+	if len(skipped) > 0 {
+		sharingLog().Warn("older workspace key versions could not be opened; older data sealed with them stays unreadable here", "workspace", mark.Binding.LocalID, "versions", len(skipped))
 	}
 	if chain.Len() == 0 {
 		chain.Destroy()
@@ -291,37 +356,43 @@ func ownerBinding(id sharedws.Identity, workspaceID string) sharedws.Binding {
 	return sharedws.Binding{ServerID: id.ServerID, OwnerUserID: id.UserID, WorkspaceID: workspaceID, SelfUserID: id.UserID, LocalID: workspaceID}
 }
 
-// discoverOwnerSharing asks, once per session, whether another device of
-// this account has shared one of its workspaces. A newly discovered shared
-// workspace gets a mark with LegacyGrace so this device can still read the
+// discoverOwnerSharing asks whether another device of this account has
+// shared one of its workspaces. It verifies the key wraps before recording
+// anything, and it fails closed: when the answer is unknown it returns an
+// error wrapping sharedws.ErrSharingUnknown, never "not shared", so sync
+// waits instead of writing a passcode envelope into a shared workspace.
+// Answers are cached (see sharingDiscovery). A newly discovered workspace
+// gets a mark with LegacyGrace, bounded by the migration snapshot that the
+// account's sealed bundle records, so this device can still read the
 // passcode-sealed history it has not caught up on.
 func discoverOwnerSharing(ctx context.Context, localID string) (sharedws.WorkspaceMark, bool, error) {
 	if m, ok := sharingMark(localID); ok {
 		return m, true, nil
 	}
-	sharingRT.mu.Lock()
-	done := sharingRT.checked[localID]
-	sharingRT.mu.Unlock()
-	if done {
-		return sharedws.WorkspaceMark{}, false, nil
-	}
-	resp, err := sharingRPC{}.GetMyKeyWraps(ctx, backendrpc.GetMyKeyWrapsRequest{Workspace: localID})
-	if err != nil {
-		if rpcprotocol.IsCode(err, "Unimplemented") || rpcprotocol.IsCode(err, "NotFound") {
-			markChecked(localID)
-			return sharedws.WorkspaceMark{}, false, nil
+	var b sharedws.Binding
+	owner := func(ctx context.Context) (*sharing.AccountKeys, sharedws.Binding, error) {
+		account, id, err := ensureSharingAccount(ctx)
+		if err != nil {
+			return nil, sharedws.Binding{}, err
 		}
-		return sharedws.WorkspaceMark{}, false, err
+		b = ownerBinding(id, localID)
+		return account.Keys, b, nil
 	}
-	if len(resp.Wraps) == 0 {
-		markChecked(localID)
-		return sharedws.WorkspaceMark{}, false, nil
-	}
-	id, err := sharingIdentity()
+	d, err := sharingDiscovery.Resolve(ctx, localID, func(ctx context.Context) (sharedws.OwnerDiscovery, error) {
+		return sharedws.DiscoverOwner(ctx, sharingRPC{}, localID, owner)
+	})
 	if err != nil {
 		return sharedws.WorkspaceMark{}, false, err
 	}
-	mark := sharedws.WorkspaceMark{Binding: ownerBinding(id, localID), LegacyGrace: true}
+	if !d.Shared {
+		return sharedws.WorkspaceMark{}, false, nil
+	}
+	if len(d.Skipped) > 0 {
+		sharingLog().Warn("older workspace key versions could not be opened", "workspace", localID, "versions", len(d.Skipped))
+	}
+	reloadSharingPins(ctx)
+	seq, _ := sharingPins().Migration(localID)
+	mark := sharedws.DiscoveredMark(b, seq)
 	if err := updateSharingState(func(s *sharedws.LocalState) error {
 		if existing, ok := s.Mark(localID); ok {
 			mark = existing
@@ -330,16 +401,12 @@ func discoverOwnerSharing(ctx context.Context, localID string) (sharedws.Workspa
 		s.SetMark(mark)
 		return nil
 	}); err != nil {
+		d.Chain.Destroy()
 		return sharedws.WorkspaceMark{}, false, err
 	}
-	sharingLog().Info("workspace is shared by another device of this account", "workspace", localID)
+	storeChain(localID, d.Chain)
+	sharingLog().Info("workspace is shared by another device of this account", "workspace", localID, "migrated", mark.Migrated)
 	return mark, true, nil
-}
-
-func markChecked(localID string) {
-	sharingRT.mu.Lock()
-	sharingRT.checked[localID] = true
-	sharingRT.mu.Unlock()
 }
 
 // noteChangeAuthors records who wrote the newest changes in a workspace and
@@ -407,6 +474,16 @@ func (persistentSharingStore) DeleteInvite(tokenHash string) error {
 	return updateSharingState(func(s *sharedws.LocalState) error { return s.DeleteInvite(tokenHash) })
 }
 
-func (p persistentSharingStore) PinMember(memberID string, keys sharing.PublicKeys) error {
-	return updateSharingState(func(s *sharedws.LocalState) error { return s.PinsFor(p.workspaceID).PinMember(memberID, keys) })
+// PinMembers publishes the verified member keys in the account's sealed
+// bundle before any key is sent to them.
+func (p persistentSharingStore) PinMembers(ctx context.Context, members map[string]sharing.PublicKeys) error {
+	return updateSharingPins(ctx, func(pins *sharedws.AccountPins) bool {
+		changed := false
+		for id, keys := range members {
+			if pins.PinMember(p.workspaceID, id, keys) {
+				changed = true
+			}
+		}
+		return changed
+	})
 }

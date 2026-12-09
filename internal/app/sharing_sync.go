@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -72,14 +73,58 @@ func (t sharedV2Transport) AppendChanges(ctx context.Context, req backendrpc.App
 func (t sharedV2Transport) ListChanges(ctx context.Context, req backendrpc.ListChangesRequest) (backendrpc.ListChangesResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
 	resp, err := t.base.ListChanges(ctx, req)
-	if err == nil {
-		noteChangeAuthors(t.localID, resp.Changes)
-		if req.Since > 0 && resp.Head <= req.Since {
-			// Caught up with the server: one-time sharing flags can end.
-			noteSharedSyncSettled(t.localID)
+	if err != nil {
+		return resp, err
+	}
+	for _, ch := range resp.Changes {
+		if err := checkLegacyPayload(t.localID, ch.Blob, ch.Seq); err != nil {
+			return backendrpc.ListChangesResponse{}, err
 		}
 	}
-	return resp, err
+	noteChangeAuthors(t.localID, resp.Changes)
+	if req.Since > 0 && resp.Head <= req.Since {
+		// Caught up with the server: one-time sharing flags can end.
+		noteSharedSyncSettled(t.localID)
+	}
+	return resp, nil
+}
+
+// checkLegacyPayload enforces the legacy grace bound (WorkspaceMark.
+// LegacyAllowed) on a payload at seq in a shared workspace. The engine's
+// cipher never sees sequence numbers, so the bound is applied here, where
+// they arrive. A payload sealed with the workspace key tightens the bound.
+func checkLegacyPayload(localID string, blob []byte, seq int64) error {
+	m, ok := sharingMark(localID)
+	if !ok || !m.LegacyGrace {
+		return nil
+	}
+	if sharing.IsSharedEnvelope(blob) {
+		if m.NoteSharedSeq(seq) {
+			saveLegacyBound(localID, seq)
+		}
+		return nil
+	}
+	if !m.LegacyAllowed(seq) {
+		sharingLog().Warn("refused an older passcode-sealed payload placed after sharing began", "workspace", localID, "seq", seq)
+		return sharedws.ErrDowngrade
+	}
+	return nil
+}
+
+// saveLegacyBound durably applies a shared payload seen at seq to the
+// workspace's stored mark (re-read, so a concurrent change is kept).
+func saveLegacyBound(localID string, seq int64) {
+	forgetSharingCodec(localID)
+	if err := updateSharingState(func(s *sharedws.LocalState) error {
+		cur, ok := s.Mark(localID)
+		if !ok || !cur.NoteSharedSeq(seq) {
+			return nil
+		}
+		s.SetMark(cur)
+		return nil
+	}); err != nil {
+		sharingLog().Warn("legacy bound not saved", "err", err)
+	}
 }
 
 func (t sharedV2Transport) PutSnapshot(ctx context.Context, req backendrpc.PutSnapshotRequest) (backendrpc.PutSnapshotResponse, error) {
@@ -89,7 +134,13 @@ func (t sharedV2Transport) PutSnapshot(ctx context.Context, req backendrpc.PutSn
 
 func (t sharedV2Transport) GetSnapshot(ctx context.Context, req backendrpc.GetSnapshotRequest) (backendrpc.GetSnapshotResponse, error) {
 	req.Owner, req.Workspace = v2RemoteAddress(t.localID)
-	return t.base.GetSnapshot(ctx, req)
+	resp, err := t.base.GetSnapshot(ctx, req)
+	if err == nil && resp.Found {
+		if err := checkLegacyPayload(t.localID, resp.Blob, resp.CoversSeq); err != nil {
+			return backendrpc.GetSnapshotResponse{}, err
+		}
+	}
+	return resp, err
 }
 
 // sharedV2Cipher chooses between the passcode cipher and the workspace key.
@@ -105,31 +156,90 @@ func newV2Cipher(scope conflictcheckpoint.Scope) syncengine.Cipher {
 // errSharingAwaiting is shown while a member waits for the owner's approval.
 var errSharingAwaiting = errors.New("waiting for the owner to finish adding you to this workspace")
 
+// sharingCodecs memoizes, for a few seconds (one sync cycle), what each
+// workspace's codec is built from, so sealing and opening every payload does
+// not decode the sharing state again or ask the server. Anything that
+// changes sharing for a workspace (a new key chain, a new mark, the session
+// ending) forgets it. Each call still gets its own Codec, since a codec
+// updates itself when it learns of a new key version.
+var sharingCodecs = struct {
+	sync.Mutex
+	entries map[string]sharingCodecEntry
+}{entries: map[string]sharingCodecEntry{}}
+
+type sharingCodecEntry struct {
+	mark   sharedws.WorkspaceMark
+	shared bool
+	until  time.Time
+}
+
+// sharingCodecTTL bounds how long a resolved workspace state is reused.
+const sharingCodecTTL = 5 * time.Second
+
+func forgetSharingCodec(localID string) {
+	sharingCodecs.Lock()
+	delete(sharingCodecs.entries, localID)
+	sharingCodecs.Unlock()
+}
+
+func forgetSharingCodecs() {
+	sharingCodecs.Lock()
+	sharingCodecs.entries = map[string]sharingCodecEntry{}
+	sharingCodecs.Unlock()
+}
+
+// sharingStateFor reports whether a workspace is shared and its mark. It
+// fails closed: when this device cannot tell whether one of its own
+// workspaces is shared it returns an error (sync retries later) rather than
+// "not shared", because sealing with the passcode envelope there would stop
+// every device of a shared workspace from syncing.
+func sharingStateFor(ctx context.Context, localID string) (sharedws.WorkspaceMark, bool, error) {
+	sharingCodecs.Lock()
+	if e, ok := sharingCodecs.entries[localID]; ok && time.Now().Before(e.until) {
+		sharingCodecs.Unlock()
+		return e.mark, e.shared, nil
+	}
+	sharingCodecs.Unlock()
+	mark, shared := sharingMark(localID)
+	if !shared {
+		if _, member := memberBindingFor(localID); member {
+			return sharedws.WorkspaceMark{}, false, errors.New("shared workspace binding is missing")
+		}
+		var err error
+		mark, shared, err = discoverOwnerSharing(ctx, localID)
+		if err != nil {
+			sharingLog().Warn("could not check whether this workspace is shared; sync will retry", "err", err)
+			return sharedws.WorkspaceMark{}, false, fmt.Errorf("%w: %v", errSharingCheckPending, err)
+		}
+	}
+	sharingCodecs.Lock()
+	sharingCodecs.entries[localID] = sharingCodecEntry{mark: mark, shared: shared, until: time.Now().Add(sharingCodecTTL)}
+	sharingCodecs.Unlock()
+	return mark, shared, nil
+}
+
 // codec resolves the codec for this workspace: shared (with its key chain)
 // or the legacy passcode envelope. It may call the server, so it runs only
 // on sync goroutines.
 func (c sharedV2Cipher) codec(ctx context.Context) (*sharedws.Codec, error) {
 	localID := c.scope.WorkspaceID
-	mark, shared := sharingMark(localID)
-	if !shared {
-		if _, member := memberBindingFor(localID); member {
-			return nil, errors.New("shared workspace binding is missing")
-		}
-		var err error
-		mark, shared, err = discoverOwnerSharing(ctx, localID)
-		if err != nil {
-			sharingLog().Warn("could not check whether this workspace is shared", "err", err)
-		}
+	mark, shared, err := sharingStateFor(ctx, localID)
+	if err != nil {
+		return nil, err
 	}
 	codec := &sharedws.Codec{Legacy: currentPasscodeSealer()}
 	if !shared {
 		// Unshared: cf1 for writes, but a cf2 payload from the server means
 		// another device has just shared it; load keys then.
 		codec.Refresh = func() (*sharedws.KeyChain, error) {
-			markUnchecked(localID)
+			sharingDiscovery.Forget(localID)
+			forgetSharingCodec(localID)
 			m, ok, err := discoverOwnerSharing(ctx, localID)
-			if err != nil || !ok {
-				return nil, fmt.Errorf("%w: %v", sharedws.ErrNotShared, err)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, sharedws.ErrNotShared
 			}
 			codec.Binding, codec.Shared, codec.AllowLegacy = m.Binding, true, m.LegacyGrace
 			return loadChain(ctx, m)
@@ -143,7 +253,6 @@ func (c sharedV2Cipher) codec(ctx context.Context) (*sharedws.Codec, error) {
 	}
 	chain := cachedChain(localID)
 	if chain.Len() == 0 {
-		var err error
 		chain, err = loadChain(ctx, mark)
 		if errors.Is(err, sharedws.ErrAwaitingApproval) {
 			return nil, errSharingAwaiting
@@ -161,11 +270,9 @@ func (c sharedV2Cipher) codec(ctx context.Context) (*sharedws.Codec, error) {
 	return codec, nil
 }
 
-func markUnchecked(localID string) {
-	sharingRT.mu.Lock()
-	delete(sharingRT.checked, localID)
-	sharingRT.mu.Unlock()
-}
+// errSharingCheckPending is the sync error while this device cannot tell
+// whether its workspace is shared.
+var errSharingCheckPending = errors.New("checking whether this workspace is shared")
 
 func (c sharedV2Cipher) Ready() error {
 	if _, member := memberBindingFor(c.scope.WorkspaceID); !member {
@@ -227,20 +334,27 @@ func (c sharedV2Cipher) Decrypt(ctx context.Context, ciphertext []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	localize := sharedws.LocalizeBatchDevicePrefs
+	var hydrated []byte
 	if looksLikeFullDatasetJSON(plain) {
-		hydrated, err := hydrateSharedDataset(ctx, codec, plain)
-		if err != nil {
-			return nil, err
-		}
-		return sharedws.LocalizeDatasetDevicePrefs(hydrated, local)
+		localize = sharedws.LocalizeDatasetDevicePrefs
+		hydrated, err = hydrateSharedDataset(ctx, codec, plain)
+	} else {
+		hydrated, err = mapV2SnapshotBatch(plain, func(snapshot []byte) ([]byte, error) {
+			return hydrateSharedDataset(ctx, codec, snapshot)
+		})
 	}
-	hydrated, err := mapV2SnapshotBatch(plain, func(snapshot []byte) ([]byte, error) {
-		return hydrateSharedDataset(ctx, codec, snapshot)
-	})
 	if err != nil {
 		return nil, err
 	}
-	return sharedws.LocalizeBatchDevicePrefs(hydrated, local)
+	out, err := localize(hydrated, local)
+	if err != nil {
+		// Unreadable preferences in someone else's copy must not stop the
+		// household data from arriving; this device's own stay as they are.
+		sharingLog().Warn("received preferences could not be matched to this device; using the copy as sent", "err", err)
+		return hydrated, nil
+	}
+	return out, nil
 }
 
 // localPrefsJSON is this device's preferences in their stored form.
@@ -425,9 +539,36 @@ func sharedWorkspaceFresh(scope conflictcheckpoint.Scope) bool {
 	if !ok || m.Binding.IsOwner() || !m.Fresh {
 		return false
 	}
+	if _, ended := sharedFreshEnded.Load(scope.WorkspaceID); ended {
+		return false
+	}
 	cursor, err := (v2BrowserStateStore{}).LoadCursor(scope)
 	return err == nil && cursor.AppliedSeq == 0
 }
+
+// endSharedWorkspaceFresh ends a member workspace's fresh state at once (in
+// memory and durably), because the person edited the household before its
+// first copy arrived.
+func endSharedWorkspaceFresh(localID string) {
+	sharedFreshEnded.Store(localID, true)
+	go func() {
+		if err := updateSharingState(func(s *sharedws.LocalState) error {
+			cur, ok := s.Mark(localID)
+			if !ok || !cur.Fresh {
+				return nil
+			}
+			cur.Fresh = false
+			s.SetMark(cur)
+			return nil
+		}); err != nil {
+			sharingLog().Warn("fresh state not saved as ended", "err", err)
+		}
+	}()
+}
+
+// sharedFreshEnded records, before the durable write lands, workspaces
+// whose fresh state ended this session.
+var sharedFreshEnded sync.Map
 
 // noteSharedSyncSettled clears one-time sharing flags after a sync cycle
 // completes: the owner's legacy grace and a member workspace's fresh mark.
@@ -447,5 +588,6 @@ func noteSharedSyncSettled(localID string) {
 			s.SetMark(cur)
 			return nil
 		})
+		forgetSharingCodec(localID)
 	}()
 }

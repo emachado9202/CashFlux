@@ -6,7 +6,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"syscall/js"
 	"time"
 
@@ -24,6 +26,10 @@ const sharingPollInterval = 20 * time.Second
 const sharingSettleDelay = 8 * time.Second
 
 var sharingPoller sync.Once
+
+// sharingCatchUpDone is set once this session has sent keys to every
+// confirmed member who lacked them.
+var sharingCatchUpDone atomic.Bool
 
 // sharingAfterUnlock runs the sharing chores that need the unlocked keys:
 // load (or create and publish) this account's keys, finish an interrupted
@@ -68,7 +74,8 @@ func sharingChores() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	if _, _, err := ensureSharingAccount(ctx); err != nil {
+	account, _, err := ensureSharingAccount(ctx)
+	if err != nil {
 		if !rpcprotocol.IsCode(err, "Unimplemented") {
 			sharingLog().Warn("sharing keys are not available", "err", err)
 		}
@@ -78,9 +85,21 @@ func sharingChores() {
 	if !ok || !m.Binding.IsOwner() {
 		return
 	}
-	if m.RotationFrom != 0 {
-		if err := resumeSharingRotation(ctx); err != nil {
+	if _, pending := m.Rotation(); pending {
+		var unconfirmed errSharingUnconfirmed
+		if err := resumeSharingRotation(ctx); errors.As(err, &unconfirmed) {
+			uistate.PostNotice(unconfirmed.Error(), true)
+		} else if err != nil {
 			sharingLog().Warn("key rotation not finished; will retry", "err", err)
+		}
+	}
+	if !sharingCatchUpDone.Load() {
+		// Once per session (and after each confirmation): send keys to
+		// members another device confirmed since a rotation skipped them.
+		if err := catchUpSharingMembers(ctx, account, m.Binding); err != nil {
+			sharingLog().Warn("workspace keys not sent to confirmed members; will retry", "err", err)
+		} else {
+			sharingCatchUpDone.Store(true)
 		}
 	}
 	state := loadSharingState()

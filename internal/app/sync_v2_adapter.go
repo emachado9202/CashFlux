@@ -22,6 +22,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/cryptobox"
 	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
+	"github.com/monstercameron/CashFlux/internal/sharedws"
 	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/syncengine"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
@@ -631,8 +632,15 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 		return nil
 	}
 	if scope, ok := currentV2Scope(); ok && sharedWorkspaceFresh(scope) {
-		// A just-joined shared workspace has nothing of its own to publish.
-		return nil
+		// A just-joined shared workspace has nothing of its own to publish
+		// until its first copy arrives: device state the app writes by
+		// itself is not queued. A household edit is the person's work, so it
+		// ends the fresh state and is queued; the first sync then keeps it
+		// (as a conflict to settle) instead of replacing it.
+		if !sharedws.HouseholdEdit(changes) {
+			return nil
+		}
+		endSharedWorkspaceFresh(scope.WorkspaceID)
 	}
 	if len(changes) > 0 {
 		if err := eng.EnqueueRecords(id.New(), changes); err != nil {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -104,7 +105,8 @@ func JoinLink(appOrigin, serverURL, token, secret string) string {
 }
 
 // JoinServer returns the server address carried by a join link's query, or
-// "" when the link names none (the app's own server is meant).
+// "" when the link names none (the app's own server is meant) or names one
+// that is not a plain http(s) address.
 func JoinServer(rawQuery string) string {
 	q, err := url.ParseQuery(strings.TrimPrefix(rawQuery, "?"))
 	if err != nil {
@@ -112,7 +114,9 @@ func JoinServer(rawQuery string) string {
 	}
 	server := strings.TrimSpace(q.Get("server"))
 	u, err := url.Parse(server)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	// A user part ("https://you@evil.example") would make the address read
+	// as a trusted host when shown; such links are refused.
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Hostname() == "" {
 		return ""
 	}
 	return strings.TrimRight(server, "/")
@@ -132,18 +136,26 @@ type Approval struct {
 	Keys     sharing.PublicKeys
 }
 
-// MemberPins records the public keys an owner verified for each member.
+// MemberPins durably records the public keys an owner verified for members.
+// PinMembers must not return before the pins are saved where every device of
+// the account finds them: approval sends keys only to members pinned first.
 type MemberPins interface {
-	PinMember(memberID string, keys sharing.PublicKeys) error
+	PinMembers(ctx context.Context, members map[string]sharing.PublicKeys) error
 }
 
 // ApprovePending completes every accepted invite whose secret this device
-// holds: it verifies the invitee's keys against the secret, wraps every key
-// version in chain for them, stores the wraps and marks the invite completed
-// in one request, then forgets the secret and pins the member's keys.
+// holds. It verifies each invitee's keys against the secret, pins all the
+// verified members in one durable step, and only then wraps every key
+// version in chain for them, storing the wraps and marking the invite
+// completed in one request, and forgets the secret. A crash anywhere leaves
+// either nothing sent or a pinned member; never a member holding a key whose
+// keys this account did not record.
 func ApprovePending(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Binding, chain *KeyChain, store InviteStore, pins MemberPins) ([]Approval, error) {
 	if !b.IsOwner() {
 		return nil, fmt.Errorf("%w: only the owner approves members", ErrInvalidBinding)
+	}
+	if pins == nil {
+		return nil, errors.New("sharedws: approving members needs somewhere to pin their keys")
 	}
 	if chain.Len() == 0 {
 		return nil, ErrNotShared
@@ -152,7 +164,13 @@ func ApprovePending(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b B
 	if err != nil {
 		return nil, fmt.Errorf("sharedws: list accepted invites: %w", err)
 	}
+	type verified struct {
+		approval Approval
+		invite   PendingInvite
+	}
 	var out []Approval
+	var ready []verified
+	toPin := map[string]sharing.PublicKeys{}
 	for _, item := range resp.Items {
 		keys := sharing.PublicKeys{SignPublic: item.InviteeSignPublic, KEMPublic: item.InviteeKEMPublic}
 		a := Approval{TokenHash: item.TokenHash, MemberID: item.MemberUserID, Username: item.MemberUsername, Keys: keys}
@@ -170,27 +188,33 @@ func ApprovePending(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b B
 			out = append(out, a)
 			continue
 		}
+		ready = append(ready, verified{approval: a, invite: invite})
+		toPin[item.MemberUserID] = keys
+	}
+	if len(ready) == 0 {
+		return out, nil
+	}
+	if err := pins.PinMembers(ctx, toPin); err != nil {
+		return out, fmt.Errorf("sharedws: remember verified member keys: %w", err)
+	}
+	for _, r := range ready {
+		a := r.approval
 		wraps := make([]backendrpc.KeyWrap, 0, chain.Len())
 		for _, v := range chain.Versions() {
 			wk, err := chain.Lookup(v)
 			if err != nil {
 				return out, err
 			}
-			w, err := sharing.SealMemberWrap(self, keys, wk, b.WrapContext(item.MemberUserID, v))
+			w, err := sharing.SealMemberWrap(self, a.Keys, wk, b.WrapContext(a.MemberID, v))
 			if err != nil {
-				return out, fmt.Errorf("sharedws: wrap key for %s: %w", item.MemberUsername, err)
+				return out, fmt.Errorf("sharedws: wrap key for %s: %w", a.Username, err)
 			}
-			wraps = append(wraps, backendrpc.KeyWrap{MemberUserID: item.MemberUserID, KeyVersion: int64(v), Wrapped: w})
+			wraps = append(wraps, backendrpc.KeyWrap{MemberUserID: a.MemberID, KeyVersion: int64(v), Wrapped: w})
 		}
-		if _, err := rpc.PutKeyWraps(ctx, backendrpc.PutKeyWrapsRequest{Workspace: b.WorkspaceID, Wraps: wraps, CompleteTokenHash: invite.TokenHash}); err != nil {
-			return out, fmt.Errorf("sharedws: send key to %s: %w", item.MemberUsername, err)
+		if _, err := rpc.PutKeyWraps(ctx, backendrpc.PutKeyWrapsRequest{Workspace: b.WorkspaceID, Wraps: wraps, CompleteTokenHash: r.invite.TokenHash}); err != nil {
+			return out, fmt.Errorf("sharedws: send key to %s: %w", a.Username, err)
 		}
-		if pins != nil {
-			if err := pins.PinMember(item.MemberUserID, keys); err != nil {
-				return out, fmt.Errorf("sharedws: remember keys for %s: %w", item.MemberUsername, err)
-			}
-		}
-		if err := store.DeleteInvite(invite.TokenHash); err != nil {
+		if err := store.DeleteInvite(r.invite.TokenHash); err != nil {
 			return out, fmt.Errorf("sharedws: forget completed invite: %w", err)
 		}
 		out = append(out, a)

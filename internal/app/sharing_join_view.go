@@ -91,6 +91,18 @@ func JoinScreen() uic.Node {
 		body = P(css.Class(tw.FontMD, tw.TextDim), Attr("role", "status"), uistate.T("join.connecting"))
 	case joinOwnInvite:
 		body = P(css.Class(tw.FontMD), uistate.T("join.ownInvite"))
+	case joinOtherServer:
+		current := backendHost(prefsAtom.Get().Normalize().ServerURL)
+		body = uiw.Callout(uiw.CalloutProps{Tone: uiw.CalloutWarn, Live: uiw.CalloutLiveAlert, Title: uistate.T("join.otherServerTitle"),
+			Body: Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "join-other-server"),
+				P(css.Class(tw.FontMD), uistate.T("join.otherServer", backendHost(p.ServerURL), current, backendHost(p.ServerURL))),
+				Div(css.Class(tw.Flex, tw.Gap2, "flex-wrap"),
+					uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("join.otherServerUse", backendHost(p.ServerURL)), TestID: "join-other-server-use", Kind: cloudActionPrimary,
+						OnClick: func() { go joinDecision(confirmJoinServer, bump) }}),
+					uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("join.otherServerCancel"), TestID: "join-other-server-cancel",
+						OnClick: func() { go joinDecision(cancelJoin, bump) }}),
+				),
+			)})
 	case joinWaiting:
 		body = Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "join-waiting"),
 			P(css.Class(tw.FontMD), Attr("role", "status"), uistate.T("join.waiting", owner)),
@@ -114,6 +126,15 @@ func JoinScreen() uic.Node {
 			Body:   Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap4), headline, body),
 		}),
 	)
+}
+
+// joinDecision records a choice on the join page (it waits for the
+// encrypted write, so it runs on a goroutine) and refreshes the page.
+func joinDecision(record func() error, refresh func()) {
+	if err := record(); err != nil {
+		uistate.PostNotice(customSyncErrorMessage(err, uistate.T("join.saveFailed")), true)
+	}
+	refresh()
 }
 
 // enableSyncForJoin turns sync on once the invitee is signed in and has a

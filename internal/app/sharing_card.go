@@ -5,6 +5,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"syscall/js"
@@ -44,6 +45,12 @@ type sharingInfo struct {
 	LastAuthor string
 	JoinOwner  string
 	Error      string
+	// Unconfirmed maps members this account has not confirmed to the
+	// security code of the keys the server reports for them.
+	Unconfirmed map[string]string
+	// SelfCode is this account's own security code, which a member reads
+	// to the owner when asked to confirm.
+	SelfCode string
 }
 
 // loadSharingInfo gathers the card's state, approving any accepted invites
@@ -56,13 +63,15 @@ func loadSharingInfo(ctx context.Context) sharingInfo {
 	if p, ok := loadPendingJoin(); ok && p.Verified {
 		info.JoinOwner = ownerDisplayName(p.OwnerUsername, p.OwnerUserID)
 	}
-	if _, _, err := ensureSharingAccount(ctx); err != nil {
+	account, _, err := ensureSharingAccount(ctx)
+	if err != nil {
 		if rpcprotocol.IsCode(err, "Unimplemented") {
 			return sharingInfo{Role: sharingRoleNoSupport}
 		}
 		info.Error = customSyncErrorMessage(err, uistate.T("share.loadFailed"))
 		return info
 	}
+	info.SelfCode = account.Keys.Fingerprint()
 	localID := activeWorkspaceID()
 	if b, ok := memberBindingFor(localID); ok {
 		info.Role = sharingRoleMember
@@ -74,8 +83,11 @@ func loadSharingInfo(ctx context.Context) sharingInfo {
 		} else {
 			info.Approved = approved
 		}
-		if m.RotationFrom != 0 {
-			if err := resumeSharingRotation(ctx); err != nil {
+		if _, pending := m.Rotation(); pending {
+			var unconfirmed errSharingUnconfirmed
+			if err := resumeSharingRotation(ctx); errors.As(err, &unconfirmed) {
+				info.Error = unconfirmed.Error()
+			} else if err != nil {
 				info.Error = customSyncErrorMessage(err, uistate.T("share.rotateFailed"))
 			}
 		}
@@ -91,6 +103,9 @@ func loadSharingInfo(ctx context.Context) sharingInfo {
 		}
 		info.Members = members
 		info.LastAuthor = lastChangeAuthor(localID)
+		if info.Role == sharingRoleOwner && err == nil {
+			info.Unconfirmed = unconfirmedSharingMembers(ctx, localID, members)
+		}
 	}
 	if list, err := (sharingRPC{}).ListSharedWorkspaces(ctx, backendrpc.ListSharedWorkspacesRequest{}); err == nil {
 		state := loadSharingState()
@@ -191,8 +206,34 @@ func SharingCard() uic.Node {
 			}
 		})
 	}
-	onOpenShared := func(w backendrpc.SharedWorkspace) {
-		run(uistate.T("share.working"), func(ctx context.Context) error { return openSharedOnThisDevice(ctx, w) })
+	var openShared func(w backendrpc.SharedWorkspace, code string)
+	openShared = func(w backendrpc.SharedWorkspace, code string) {
+		run(uistate.T("share.working"), func(ctx context.Context) error {
+			err := openSharedOnThisDevice(ctx, w, code)
+			var confirm errConfirmOwner
+			if errors.As(err, &confirm) {
+				// The owner's keys were never confirmed by this account: show
+				// their security code and ask before trusting them.
+				uistate.ConfirmModalLabeled(uistate.T("share.confirmOwnerPrompt", ownerDisplayName(w.OwnerUsername, w.OwnerUserID), confirm.code), uistate.T("share.confirmMatches"), false, func(ok bool) {
+					if ok {
+						openShared(w, confirm.code)
+					}
+				})
+				return nil
+			}
+			return err
+		})
+	}
+	onOpenShared := func(w backendrpc.SharedWorkspace) { openShared(w, "") }
+	onConfirmMember := func(m backendrpc.WorkspaceMember, code string) {
+		uistate.ConfirmModalLabeled(uistate.T("share.confirmMemberPrompt", ownerDisplayName(m.Username, m.UserID), code), uistate.T("share.confirmMatches"), false, func(ok bool) {
+			if ok {
+				run(uistate.T("share.working"), func(ctx context.Context) error {
+					sharingCatchUpDone.Store(false)
+					return confirmSharingMember(ctx, m.UserID, code)
+				})
+			}
+		})
 	}
 
 	working := busy.Get()
@@ -220,7 +261,10 @@ func SharingCard() uic.Node {
 			If(link.Get() != "", Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "share-link-box"),
 				P(css.Class(tw.FontSM), uistate.T("share.linkIntro")),
 				Input(css.Class("set-input"), Type("text"), Attr("readonly", "readonly"), Attr("aria-label", uistate.T("share.linkLabel")),
-					Attr("data-testid", "share-link"), uiw.FieldValue(link.Get())),
+					// Read-only, so nobody types into it: the value is set as the
+					// field is created, not after a later sweep, and the field is
+					// never seen empty.
+					Attr("data-testid", "share-link"), Value(link.Get())),
 				uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("share.copy"), TestID: "share-copy", OnClick: onCopy}),
 			)),
 			If(len(cur.Invites) > 0, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
@@ -233,6 +277,7 @@ func SharingCard() uic.Node {
 	case sharingRoleMember:
 		body = Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2),
 			P(css.Class(tw.FontMD), Attr("data-testid", "share-member-intro"), uistate.T("share.memberIntro", cur.OwnerName)),
+			If(cur.SelfCode != "", P(css.Class(tw.FontSM, tw.TextDim), Attr("data-testid", "share-self-code"), uistate.T("share.selfCode", cur.SelfCode))),
 		)
 	}
 	approvals := make([]any, 0, len(cur.Approved))
@@ -260,7 +305,9 @@ func SharingCard() uic.Node {
 			If(len(cur.Members) > 0, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
 				H4(css.Class(tw.FontSM, tw.FontSemibold), uistate.T("share.membersTitle")),
 				Ul(css.Class("setting-rows"), Attr("data-testid", "share-members"), MapKeyed(cur.Members, func(m backendrpc.WorkspaceMember) any { return m.UserID }, func(m backendrpc.WorkspaceMember) uic.Node {
-					return uic.CreateElement(shareMemberRow, shareMemberRowProps{Member: m, CanRemove: cur.Role == sharingRoleOwner && m.Role != backendrpc.WorkspaceRoleOwner, OnRemove: onRemove})
+					code, unconfirmed := cur.Unconfirmed[m.UserID]
+					return uic.CreateElement(shareMemberRow, shareMemberRowProps{Member: m, CanRemove: cur.Role == sharingRoleOwner && m.Role != backendrpc.WorkspaceRoleOwner, OnRemove: onRemove,
+						Unconfirmed: unconfirmed, Code: code, OnConfirm: onConfirmMember})
 				})),
 				If(cur.Role == sharingRoleOwner, P(css.Class(tw.FontXS, tw.TextDim), uistate.T("share.removeNote"))),
 			)),
@@ -293,19 +340,34 @@ type shareMemberRowProps struct {
 	Member    backendrpc.WorkspaceMember
 	CanRemove bool
 	OnRemove  func(backendrpc.WorkspaceMember)
+	// Unconfirmed is set when this account has not confirmed the member's
+	// keys; Code is the security code to compare before confirming.
+	Unconfirmed bool
+	Code        string
+	OnConfirm   func(backendrpc.WorkspaceMember, string)
 }
 
 func shareMemberRow(p shareMemberRowProps) uic.Node {
 	role := uistate.T("share.roleEditor")
 	if p.Member.Role == backendrpc.WorkspaceRoleOwner {
 		role = uistate.T("share.roleOwner")
+	} else if p.Unconfirmed {
+		role = uistate.T("share.roleUnconfirmed", ownerDisplayName(p.Member.Username, p.Member.UserID))
 	} else if !p.Member.HasCurrentWrap {
 		role = uistate.T("share.roleFinishing")
 	}
-	var action uic.Node
+	var actions []any
+	if p.CanRemove && p.Unconfirmed && p.Code != "" {
+		actions = append(actions, uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("share.confirmMember"), TestID: "share-confirm-" + p.Member.Username,
+			OnClick: func() { p.OnConfirm(p.Member, p.Code) }}))
+	}
 	if p.CanRemove {
-		action = uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("share.remove"), TestID: "share-remove-" + p.Member.Username, Kind: cloudActionDanger,
-			OnClick: func() { p.OnRemove(p.Member) }})
+		actions = append(actions, uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("share.remove"), TestID: "share-remove-" + p.Member.Username, Kind: cloudActionDanger,
+			OnClick: func() { p.OnRemove(p.Member) }}))
+	}
+	var action uic.Node
+	if len(actions) > 0 {
+		action = Div(append([]any{css.Class(tw.Flex, tw.Gap2)}, actions...)...)
 	}
 	return uiw.SettingRow(uiw.SettingRowProps{Title: ownerDisplayName(p.Member.Username, p.Member.UserID), Description: role, Action: action})
 }
@@ -324,11 +386,19 @@ func shareOpenRow(p shareOpenRowProps) uic.Node {
 	})
 }
 
+// errConfirmOwner asks the person to confirm an owner's security code
+// before this account trusts the owner's keys.
+type errConfirmOwner struct{ code string }
+
+func (e errConfirmOwner) Error() string { return uistate.T("share.confirmOwnerNeeded") }
+
 // openSharedOnThisDevice opens, on another device of a member, a workspace
-// this account already belongs to. The owner's signing key was pinned on the
-// device that joined; here it is taken from the server on first use and its
-// security code shown, the trust-on-first-use limit documented for sharing.
-func openSharedOnThisDevice(ctx context.Context, w backendrpc.SharedWorkspace) error {
+// this account already belongs to. The owner's keys come from the account's
+// sealed bundle, where the device that joined pinned them; the server's copy
+// must match. When the bundle holds no pin (the account joined before pins
+// were kept there), the owner's security code is shown and the person must
+// confirm it (confirmedCode) before the keys are trusted and pinned.
+func openSharedOnThisDevice(ctx context.Context, w backendrpc.SharedWorkspace, confirmedCode string) error {
 	account, ident, err := ensureSharingAccount(ctx)
 	if err != nil {
 		return err
@@ -340,13 +410,40 @@ func openSharedOnThisDevice(ctx context.Context, w backendrpc.SharedWorkspace) e
 	if len(resp.OwnerSignPublic) == 0 {
 		return errors.New(uistate.T("share.ownerKeysMissing"))
 	}
+	pin, pinned := sharingPins().Owner(w.OwnerUserID)
+	if !pinned {
+		reloadSharingPins(ctx)
+		pin, pinned = sharingPins().Owner(w.OwnerUserID)
+	}
+	ownerSign := pin.SignPublic
+	switch {
+	case pinned && !bytes.Equal(pin.SignPublic, resp.OwnerSignPublic):
+		sharingLog().Warn("server reported owner keys that differ from the pinned ones", "owner", w.OwnerUserID)
+		return errors.New(uistate.T("share.ownerKeyChanged", ownerDisplayName(w.OwnerUsername, w.OwnerUserID)))
+	case !pinned:
+		keys, err := (sharingRPC{}).GetAccountKeys(ctx, backendrpc.GetAccountKeysRequest{UserID: w.OwnerUserID})
+		if err != nil {
+			return err
+		}
+		owner := publicKeysOf(keys.SignPublic, keys.KEMPublic)
+		if !keys.Found || owner.Validate() != nil || !bytes.Equal(owner.SignPublic, resp.OwnerSignPublic) {
+			return errors.New(uistate.T("share.ownerKeysMissing"))
+		}
+		if confirmedCode == "" || confirmedCode != owner.Fingerprint() {
+			return errConfirmOwner{code: owner.Fingerprint()}
+		}
+		if err := updateSharingPins(ctx, func(p *sharedws.AccountPins) bool { return p.PinOwner(w.OwnerUserID, owner) }); err != nil {
+			return err
+		}
+		ownerSign = owner.SignPublic
+	}
 	state := loadSharingState()
 	localID, bound := state.MemberLocalID(w.OwnerUserID, w.Workspace)
 	if !bound {
 		localID = newSharedLocalID()
 	}
 	b := sharedws.Binding{ServerID: ident.ServerID, OwnerUserID: w.OwnerUserID, OwnerUsername: w.OwnerUsername, WorkspaceID: w.Workspace,
-		SelfUserID: ident.UserID, LocalID: localID, OwnerSign: resp.OwnerSignPublic}
+		SelfUserID: ident.UserID, LocalID: localID, OwnerSign: append([]byte(nil), ownerSign...)}
 	chain, err := sharedws.OpenMemberKeys(ctx, sharingRPC{}, account.Keys, b)
 	if err != nil {
 		if sharedws.IsAwaiting(err) {
