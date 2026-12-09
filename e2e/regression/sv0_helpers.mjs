@@ -207,12 +207,15 @@ export async function protectAndStartEncryptedSync(page, settled = "synced") {
   if (await protect.isVisible()) {
     await protect.click();
     const pass = page.locator("#cf-al-pass");
-    await pass.fill(E2E_PASSCODE);
-    await page.locator("#cf-al-confirm").fill(E2E_PASSCODE);
-    // A press during the dialog's opening animation can be lost; press again
-    // until the dialog closes.
+    const confirm = page.locator("#cf-al-confirm");
+    // A press during the dialog's opening animation can be lost, and text
+    // typed while it is still rendering can land in the other box. Make sure
+    // both boxes hold the passcode, then press again until the dialog closes.
     await expect.poll(async () => {
-      if (await pass.isVisible().catch(() => false)) await page.locator("#cf-al-ok").click({ timeout: 5_000 }).catch(() => {});
+      if (!(await pass.isVisible().catch(() => false))) return false;
+      if ((await pass.inputValue().catch(() => "")) !== E2E_PASSCODE) await pass.fill(E2E_PASSCODE).catch(() => {});
+      if ((await confirm.inputValue().catch(() => "")) !== E2E_PASSCODE) await confirm.fill(E2E_PASSCODE).catch(() => {});
+      await page.locator("#cf-al-ok").click({ timeout: 5_000 }).catch(() => {});
       return pass.isVisible().catch(() => false);
     }, { timeout: 30_000, intervals: [1000, 2000] }).toBe(false);
   }
