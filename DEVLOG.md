@@ -1,3 +1,18 @@
+## 2026-12-09 — Shared households and git-like sync
+
+Two pieces of work ship together. **Shared households** (spec `docs/SHARED_WORKSPACES.md`) let the owner invite one more account as an editor. The data stays under the owner's account. Members get the household key wrapped to their own account key and signed by the owner. Every v2 sync handler goes through `ResolveWorkspaceAccess`. Removal rotates the key and ends access. A security review bound each invite to exactly one account and rate limited invite sign-up.
+
+**Git-like sync** (spec `docs/GIT_LIKE_SYNC.md`) replaces "the newest whole copy wins". That rule caused today's data loss, when a stale device published its old copy over three hours of work. Each device keeps an encrypted base copy of the last server state it synced, records its own edits as per-record commits, and rebases them on incoming changes with a pure three-way merge (`internal/syncmerge`). Pushes name the head they expect, and the server answers "head-moved" when another device got there first. Real conflicts wait on `/sync/conflicts`, built from a pure view-model, until a person decides.
+
+Two independent reviews found ways older clients and the whole-copy path could still overwrite data, and they were closed:
+- the v1 path is gated to servers without record sync;
+- whole copies never delete;
+- v24 refuses older apps on every workspace;
+- rollbacks are detected and become a single question;
+- imports never push implied deletes.
+
+Built by parallel agents in separate worktrees and integrated one at a time. Two-browser e2e (`git_like_sync`, `shared_workspace`) passes on the combined build.
+
 ## 2026-12-09 — Revert "established devices take each other's edits"
 
 A stale device (offline since the previous evening) came online, published its old copy as the
