@@ -45,8 +45,12 @@ type WorkspaceCursor struct {
 	// or a restore). The next comparison sends its new and changed records,
 	// but a record it lacks is held for the user to decide: an older copy
 	// lacking a record is no proof that anyone deleted it.
-	Replaced       bool     `json:"replaced,omitempty"`
-	AckedChangeIDs []string `json:"ackedChangeIds,omitempty"`
+	Replaced bool `json:"replaced,omitempty"`
+	// AppliedChangeID is the ID of the change at AppliedSeq, when known. The
+	// server reports the ID it holds there; a different one means its log
+	// was rolled back or restored under this device.
+	AppliedChangeID string   `json:"appliedChangeId,omitempty"`
+	AckedChangeIDs  []string `json:"ackedChangeIds,omitempty"`
 }
 
 // Scope returns the conflictcheckpoint.Scope corresponding to this cursor.

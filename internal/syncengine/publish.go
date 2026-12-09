@@ -102,7 +102,7 @@ func (e *Engine) appendBaseCopyLocked(ctx context.Context, cursor *WorkspaceCurs
 		return ErrSnapshotNotCurrent
 	}
 	cursor.rememberAck(batch.ChangeID)
-	cursor.AppliedSeq = resp.Seqs[0]
+	cursor.AppliedSeq, cursor.AppliedChangeID = resp.Seqs[0], batch.ChangeID
 	cursor.ChangesSinceSnapshot++
 	next := *base
 	next.Seq = cursor.AppliedSeq

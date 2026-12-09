@@ -81,7 +81,7 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		}
 	}
 
-	server, head, err := e.serverStateLocked(ctx)
+	server, head, headChangeID, err := e.serverStateLocked(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -90,7 +90,10 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		return 0, fmt.Errorf("read this device's data: %w", err)
 	}
 	w := e.newWorksetLocked(nil, nil, nil)
-	w.baseSeq = head
+	w.baseSeq, w.baseChangeID = head, headChangeID
+	if cursor.AppliedSeq == head {
+		cursor.AppliedChangeID = headChangeID
+	}
 	switch {
 	case head == 0:
 		e.cfg.Logger.Info("v2 first device: offering every record as a commit", "workspace", e.cfg.Scope.WorkspaceID, "records", len(actual))
@@ -354,30 +357,30 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 // serverStateLocked reads the server state at its head: the newest snapshot
 // plus every change after it, each whole copy in the log taken as the server
 // state at its sequence.
-func (e *Engine) serverStateLocked(ctx context.Context) ([]store.RecordRow, int64, error) {
+func (e *Engine) serverStateLocked(ctx context.Context) ([]store.RecordRow, int64, string, error) {
 	w := e.newWorksetLocked(nil, nil, nil)
 	w.localize, w.autoResolve = nil, nil
 	page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: 0, Limit: e.cfg.PageLimit})
 	if err != nil {
-		return nil, 0, fmt.Errorf("list v2 changes: %w", err)
+		return nil, 0, "", fmt.Errorf("list v2 changes: %w", err)
 	}
 	if page.Head == 0 {
-		return nil, 0, nil
+		return nil, 0, "", nil
 	}
 	if DetectLogTruncation(0, page.Head, page.Changes) {
 		if page, err = e.bootstrapFromSnapshotLocked(ctx, w, 0); err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 	} else if snap, err := e.transport.GetSnapshot(ctx, backendrpc.GetSnapshotRequest{Workspace: e.cfg.Scope.WorkspaceID}); err == nil && snap.Found && snap.CoversSeq > 0 {
 		// Starting from the newest snapshot keeps a clone fast.
 		if page, err = e.bootstrapFromSnapshotLocked(ctx, w, 0); err != nil {
-			return nil, 0, err
+			return nil, 0, "", err
 		}
 	}
 	// Whole copies in the log are the server state at their sequence; a
 	// clone takes them as they are.
 	if _, _, err := e.rebasePagesLocked(ctx, w, page, false); err != nil {
-		return nil, 0, err
+		return nil, 0, "", err
 	}
-	return w.baseCopy(BaseCopy{}).Records, w.baseSeq, nil
+	return w.baseCopy(BaseCopy{}).Records, w.baseSeq, w.baseChangeID, nil
 }

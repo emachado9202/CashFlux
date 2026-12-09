@@ -110,7 +110,11 @@ func (s *memBlobSyncServer) ListChanges(_ context.Context, req backendrpc.ListCh
 		limit = 250
 	}
 	var out []backendrpc.BlobChange
+	var sinceID string
 	for _, ch := range s.changes[req.Workspace] {
+		if req.Since > 0 && ch.Seq == req.Since {
+			sinceID = ch.ChangeID
+		}
 		if ch.Seq > req.Since {
 			out = append(out, ch)
 			if len(out) >= limit {
@@ -118,7 +122,7 @@ func (s *memBlobSyncServer) ListChanges(_ context.Context, req backendrpc.ListCh
 			}
 		}
 	}
-	return backendrpc.ListChangesResponse{Changes: out, Head: s.head[req.Workspace]}, nil
+	return backendrpc.ListChangesResponse{Changes: out, Head: s.head[req.Workspace], SinceChangeID: sinceID}, nil
 }
 
 func (s *memBlobSyncServer) PutSnapshot(_ context.Context, req backendrpc.PutSnapshotRequest) (backendrpc.PutSnapshotResponse, error) {

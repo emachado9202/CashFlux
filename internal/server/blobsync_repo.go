@@ -206,6 +206,20 @@ func (s *Store) listBlobChanges(ctx context.Context, userID, workspaceID string,
 	return out, head, nil
 }
 
+// blobChangeIDAt returns the ID of the change stored at seq, or "" when the
+// log no longer (or never) holds that sequence.
+func (s *Store) blobChangeIDAt(ctx context.Context, userID, workspaceID string, seq int64) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT change_id FROM change_log WHERE user_id=? AND workspace_id=? AND seq=?`, userID, workspaceID, seq).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("blob sync: read change at sequence: %w", err)
+	}
+	return id, nil
+}
+
 func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string, covers int64, blob []byte, retention time.Duration, now time.Time) (bool, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {

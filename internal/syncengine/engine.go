@@ -724,6 +724,9 @@ func (e *Engine) commitWorksetLocked(w *workset, cursor *WorkspaceCursor, base *
 	if err != nil {
 		return err
 	}
+	if w.baseSeq != cursor.AppliedSeq {
+		cursor.AppliedChangeID = w.baseChangeID
+	}
 	cursor.AppliedSeq = w.baseSeq
 	if err := e.state.SaveSyncState(e.cfg.Scope, SyncState{
 		Cursor:    *cursor,
@@ -780,6 +783,9 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 	})
 	if err != nil {
 		return 0, fmt.Errorf("list v2 changes: %w", err)
+	}
+	if LogRolledBack(*cursor, firstPage) {
+		return e.recloneAfterRollbackLocked(ctx, cursor)
 	}
 	head := firstPage.Head
 	if head <= cursor.AppliedSeq && !cursor.Untracked && !heldNeedsRemerge(held) {
@@ -865,7 +871,7 @@ func (e *Engine) bootstrapFromSnapshotLocked(ctx context.Context, w *workset, si
 	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, mode); err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
-	w.baseSeq = snap.CoversSeq
+	w.baseSeq, w.baseChangeID = snap.CoversSeq, ""
 	page, err := e.transport.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: e.cfg.Scope.WorkspaceID, Since: snap.CoversSeq, Limit: e.cfg.PageLimit})
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, fmt.Errorf("list v2 changes after snapshot: %w", err)
@@ -935,7 +941,7 @@ func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backend
 			if err != nil {
 				return batches, head, fmt.Errorf("rebase v2 change seq %d: %w", ch.Seq, err)
 			}
-			w.baseSeq = ch.Seq
+			w.baseSeq, w.baseChangeID = ch.Seq, ch.ChangeID
 			batches++
 		}
 		if pos >= head || len(page.Changes) == 0 {
@@ -1049,7 +1055,7 @@ func (e *Engine) pushLocked(ctx context.Context, cursor *WorkspaceCursor) (bool,
 		if err := w.foldOwn(entry.ChangeID, entry.Changes, remoteMeta{Seq: resp.Seqs[i], DeviceID: e.cfg.DeviceID}); err != nil {
 			return false, err
 		}
-		w.baseSeq = resp.Seqs[i]
+		w.baseSeq, w.baseChangeID = resp.Seqs[i], entry.ChangeID
 	}
 	cursor.ChangesSinceSnapshot += len(mine)
 	return false, e.commitWorksetLocked(w, cursor, base)

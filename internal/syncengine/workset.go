@@ -33,9 +33,12 @@ type remoteMeta struct {
 // caller then applies localChanges to the store and saves the rest together.
 type workset struct {
 	baseSeq int64
-	base    map[RecordKey]json.RawMessage
-	outbox  []OutboxEntry
-	held    map[RecordKey]*HeldConflict
+	// baseChangeID is the ID of the change at baseSeq when this step moved
+	// the base to a logged change ("" after a snapshot).
+	baseChangeID string
+	base         map[RecordKey]json.RawMessage
+	outbox       []OutboxEntry
+	held         map[RecordKey]*HeldConflict
 
 	// shown holds, for base records whose device-only parts differ on this
 	// device, the value this device shows. base itself keeps the server's
