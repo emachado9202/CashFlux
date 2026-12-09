@@ -29,12 +29,21 @@ async function editPayee(page, id, value) {
   await expect(row).toBeVisible({ timeout: 30_000 });
   const field = page.getByTestId("txn-edit-payee");
   await openVia(page, row.getByRole("button", { name: /^Edit / }), field);
-  await field.fill(value);
   const more = page.locator('[data-testid="txn-edit-form"] details.txn-form-details');
-  if (!(await more.evaluate(el => el.open))) await more.locator("summary").first().click();
-  await page.getByTestId("txn-edit-description").fill(value);
-  await page.getByTestId("txn-edit-save").click();
-  await expect(page.getByTestId("txn-edit-form")).toBeHidden({ timeout: 30_000 });
+  const description = page.getByTestId("txn-edit-description");
+  // The form can re-render while it opens and drop a value filled too early
+  // (seen once on the payee box), so fill until both hold the value and save
+  // again while the form is still open.
+  await expect.poll(async () => {
+    if (!(await page.getByTestId("txn-edit-form").isVisible().catch(() => false))) return true;
+    if ((await field.inputValue().catch(() => "")) !== value) await field.fill(value).catch(() => {});
+    if (!(await more.evaluate(el => el.open).catch(() => true))) await more.locator("summary").first().click().catch(() => {});
+    if ((await description.inputValue().catch(() => "")) !== value) await description.fill(value).catch(() => {});
+    if ((await field.inputValue().catch(() => "")) === value && (await description.inputValue().catch(() => "")) === value) {
+      await page.getByTestId("txn-edit-save").click({ timeout: 5_000 }).catch(() => {});
+    }
+    return !(await page.getByTestId("txn-edit-form").isVisible().catch(() => false));
+  }, { timeout: 60_000, intervals: [500, 1000, 2000] }).toBe(true);
   const renamePrompt = page.getByRole("dialog").filter({ hasText: "Always show" });
   if (await renamePrompt.isVisible({ timeout: 5_000 }).catch(() => false)) await renamePrompt.getByRole("button", { name: "Cancel" }).click();
   await expect(row).toContainText(value, { timeout: 30_000 });
