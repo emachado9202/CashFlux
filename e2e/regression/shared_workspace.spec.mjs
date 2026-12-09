@@ -48,6 +48,17 @@ async function editPayee(page, id, value) {
   await expect(row).toContainText(value, { timeout: 30_000 });
 }
 
+// dismissRenamePrompt closes the "Always show ... as ...?" payee prompt, which
+// can open some seconds after an edit is saved and would cover what a test
+// clicks next.
+async function dismissRenamePrompt(page) {
+  const prompt = page.getByRole("dialog").filter({ hasText: "Always show" });
+  await expect.poll(async () => {
+    if (await prompt.isVisible().catch(() => false)) await prompt.getByRole("button", { name: "Cancel" }).click({ timeout: 2_000 }).catch(() => {});
+    return !(await prompt.isVisible().catch(() => false)) && !(await page.locator(".flip-backdrop.show").isVisible().catch(() => false));
+  }, { timeout: 30_000, intervals: [500, 1000] }).toBe(true);
+}
+
 async function unlockGuest(page) {
   if (await page.locator("#cf-applock-gate").isVisible().catch(() => false)) {
     console.log("shared: unlocking the guest");
@@ -210,6 +221,7 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     expect(await payeeOn(app)).toBe("owner");
     expect(await payeeOn(guestPage)).toBe("guest");
     // The member opens the decision, sees both payees, and keeps the owner's.
+    await dismissRenamePrompt(guestPage);
     await badge.click();
     await expect(guestPage.getByTestId("sync-conflicts-screen")).toBeVisible({ timeout: 30_000 });
     const conflictRow = guestPage.getByTestId(`sync-conflict-row-transactions-${sharedID}`);
