@@ -51,6 +51,10 @@ type WorkspaceCursor struct {
 	// was rolled back or restored under this device.
 	AppliedChangeID string   `json:"appliedChangeId,omitempty"`
 	AckedChangeIDs  []string `json:"ackedChangeIds,omitempty"`
+	// HistoryLost pauses sync after the server was found holding less than
+	// this device had synced, until the person decides (see
+	// Engine.UploadAfterLostHistory).
+	HistoryLost bool `json:"historyLost,omitempty"`
 }
 
 // Scope returns the conflictcheckpoint.Scope corresponding to this cursor.

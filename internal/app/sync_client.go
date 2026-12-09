@@ -1061,6 +1061,9 @@ func requestBackendSyncNow() {
 	if syncApplyPaused || !backendSessionReady() {
 		return
 	}
+	// Asking to sync again is also how the person gets the lost-history
+	// question back after answering no.
+	historyLostAsked.Store(false)
 	if hostedHydrationRequired() {
 		if !hostedHydrationPullHeld() {
 			pullActiveWorkspaceFromBackend(true)

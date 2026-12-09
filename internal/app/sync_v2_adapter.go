@@ -753,7 +753,43 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	return eng, true
 }
 
+// historyLostAsked keeps the "the server lost its history" question to once
+// per page, until the person asks to sync again.
+var historyLostAsked atomic.Bool
+
+// askAboutLostHistory asks the one question a device needs answered after
+// the server lost the history it had synced. Yes uploads everything from this
+// device through the normal path; no keeps this device's data and leaves sync
+// paused, sending nothing.
+func askAboutLostHistory() {
+	if !historyLostAsked.CompareAndSwap(false, true) {
+		return
+	}
+	confirmModal(uistate.T("sync.historyLost.question"), false, func(yes bool) {
+		if !yes {
+			logSyncError("sync stays paused: the person kept this device's data after the server lost its history", syncengine.ErrServerHistoryLost)
+			return
+		}
+		eng, ok := ensureV2Engine()
+		if !ok {
+			historyLostAsked.Store(false)
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := eng.UploadAfterLostHistory(ctx); err != nil {
+				logSyncError("uploading this device's data after the server lost its history failed", err)
+				historyLostAsked.Store(false)
+			}
+		}()
+	})
+}
+
 func publishV2SyncStatus(snap syncengine.StatusSnapshot) {
+	if snap.HistoryLost {
+		askAboutLostHistory()
+	}
 	cur := loadSyncStatus()
 	next := syncStatus{
 		State:     string(snap.Phase),
