@@ -812,7 +812,11 @@ func (e *Engine) bootstrapFromSnapshotLocked(ctx context.Context, w *workset, si
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
-	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, since > 0); err != nil {
+	mode := serverStateExact
+	if since > 0 {
+		mode = serverStateGuarded
+	}
+	if err := w.applyServerState(rows, remoteMeta{Seq: snap.CoversSeq}, mode); err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
 	w.baseSeq = snap.CoversSeq
@@ -837,9 +841,14 @@ func (e *Engine) decryptSnapshotRows(ctx context.Context, blob []byte) ([]store.
 
 // rebasePagesLocked walks the log from page onward, in order, folding this
 // device's own accepted commits and rebasing everyone else's. With
-// guardWholeCopies a whole copy that would remove most of the workspace is
-// refused (the shape of a stale device publishing an old copy).
-func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, guardWholeCopies bool) (int, int64, error) {
+// holdWholeCopyDeletes a whole copy in the log never deletes a record: what
+// it lacks is held for the user to decide (the shape of a stale device, or an
+// older app version, publishing its entire copy).
+func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopyDeletes bool) (int, int64, error) {
+	wholeCopyMode := serverStateExact
+	if holdWholeCopyDeletes {
+		wholeCopyMode = serverStateHoldDeletes
+	}
 	head := page.Head
 	pos := w.baseSeq
 	batches := 0
@@ -868,7 +877,7 @@ func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backend
 			case batch.Kind == BatchKindSnapshot:
 				var rows []store.RecordRow
 				if rows, err = store.DatasetRecords(batch.SnapshotJSON); err == nil {
-					err = w.applyServerState(rows, meta, guardWholeCopies)
+					err = w.applyServerState(rows, meta, wholeCopyMode)
 				}
 			default:
 				for _, c := range store.CoalesceChanges(batch.Changes) {

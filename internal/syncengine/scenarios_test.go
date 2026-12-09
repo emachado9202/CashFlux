@@ -455,7 +455,7 @@ func TestLogTruncationBootstrapsFromSnapshot(t *testing.T) {
 	assertConverged(t, a, b)
 }
 
-func TestOlderClientWholeCopyIsTakenAsServerStateButNeverWipesData(t *testing.T) {
+func TestOlderClientWholeCopyNeverDeletesItHoldsWhatItLacks(t *testing.T) {
 	server, a, b := twoDevices(t)
 	for i := 0; i < 30; i++ {
 		i := i
@@ -463,24 +463,61 @@ func TestOlderClientWholeCopyIsTakenAsServerStateButNeverWipesData(t *testing.T)
 	}
 	a.sync()
 	b.sync()
-	// An older client publishes its whole copy: one renamed account.
+	// An older client publishes its whole copy: one renamed account. Its
+	// edits arrive like any other edit.
 	ds, _ := a.local.ExportRedactedJSON()
 	renamed := strings.Replace(string(ds), `"name": "Checking"`, `"name": "Old client name"`, 1)
 	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "old-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: json.RawMessage(renamed)})
 	b.sync()
 	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Old client name" {
-		t.Fatalf("a whole copy was not taken as the server state: %q", acc.Name)
+		t.Fatalf("an edit in a whole copy was not taken: %q", acc.Name)
 	}
-	// A stale older client publishes a copy missing most categories.
+	if len(b.held()) != 0 {
+		t.Fatalf("a whole copy lacking nothing held %d records", len(b.held()))
+	}
+	// A stale older client publishes a copy missing every bulk category and
+	// with an older account name.
 	stale := newSQLiteLocalAdapter(t)
 	seedHousehold(t, stale.db)
 	staleJSON, _ := stale.ExportRedactedJSON()
 	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "stale-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: staleJSON})
-	if err := b.engine.SyncOnce(context.Background()); err == nil {
-		t.Fatal("a whole copy removing most of the workspace was applied")
+	allDeletes := func() int { return len(deletesFrom(t, server, "a")) + len(deletesFrom(t, server, "b")) }
+	deletesBefore := allDeletes()
+	for _, d := range []*testDevice{a, b} {
+		d.sync()
+		d.assertInvariant()
+		for i := 0; i < 30; i++ {
+			if !d.has("categories", fmt.Sprintf("bulk-%d", i)) {
+				t.Fatalf("%s: a whole copy deleted bulk-%d", d.name, i)
+			}
+		}
+		held := d.held()
+		if len(held) != 30 {
+			t.Fatalf("%s: held %d records, want the 30 the copy lacks", d.name, len(held))
+		}
+		for _, h := range held {
+			if h.Kind != syncconflict.KindEditDelete || h.Theirs != nil || h.Ours == nil {
+				t.Fatalf("%s: %s/%s held as %s (theirs %s), want an edit-delete with only this device's copy", d.name, h.Table, h.ID, h.Kind, h.Theirs)
+			}
+		}
 	}
-	if !b.has("categories", "bulk-29") {
-		t.Fatal("data was removed")
+	if got := allDeletes(); got != deletesBefore {
+		t.Fatalf("holding a whole copy's missing records pushed %d deletes", got-deletesBefore)
+	}
+	// The user decides: keep one, accept the removal of another.
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{
+		{Table: "categories", ID: "bulk-0", Choice: syncconflict.ChoiceOurs},
+		{Table: "categories", ID: "bulk-1", Choice: syncconflict.ChoiceTheirs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b.assertInvariant()
+	b.sync()
+	if !b.has("categories", "bulk-0") || b.has("categories", "bulk-1") {
+		t.Fatal("the decisions were not applied on the deciding device")
+	}
+	if len(b.held()) != 28 {
+		t.Fatalf("held %d after two decisions, want 28", len(b.held()))
 	}
 }
 

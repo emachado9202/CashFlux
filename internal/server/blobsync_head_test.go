@@ -178,7 +178,7 @@ func TestBlobSyncAppendConditionalResendIsIdempotent(t *testing.T) {
 		t.Fatalf("first append: %v", err)
 	}
 	// Another writer moves the head past the original batch.
-	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("other")}); err != nil {
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("other"), ExpectedHead: 3}); err != nil {
 		t.Fatal(err)
 	}
 	// The client never saw the first response and re-sends with the stale head.

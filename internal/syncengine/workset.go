@@ -408,15 +408,34 @@ func (w *workset) foldOwn(changeID string, changes []store.RecordChange, meta re
 	return nil
 }
 
+// serverStateMode says how a whole server copy's missing records are treated.
+type serverStateMode int
+
+const (
+	// serverStateExact takes the copy as the server state: a record it lacks
+	// is deleted. Used for a clone, which has nothing of its own to lose.
+	serverStateExact serverStateMode = iota
+	// serverStateGuarded is exact, but refuses a copy that would remove most
+	// of the workspace. Used for a compacted snapshot.
+	serverStateGuarded
+	// serverStateHoldDeletes applies the copy's creates and edits, and holds
+	// every record it lacks as a conflict for the user to decide. Used for a
+	// whole copy in the change log: an older app version uploads its entire
+	// view of the household, so a missing record says only that the device
+	// had not seen it (or had an older copy), not that anyone deleted it.
+	serverStateHoldDeletes
+)
+
 // applyServerState treats a whole server copy (a snapshot batch or a
 // downloaded snapshot) as the server state at that point: every record that
-// differs from the base copy becomes an incoming change.
-func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guardDeletes bool) error {
+// differs from the base copy becomes an incoming change, except as mode says
+// for records the copy lacks.
+func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, mode serverStateMode) error {
 	next := make(map[RecordKey]json.RawMessage, len(rows))
 	for _, r := range rows {
 		next[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
 	}
-	if guardDeletes {
+	if mode == serverStateGuarded {
 		if err := checkRowLoss(w.base, next); err != nil {
 			return err
 		}
@@ -432,7 +451,13 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guar
 	}
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	for _, k := range keys {
-		theirs := next[k]
+		theirs, present := next[k]
+		if !present && mode == serverStateHoldDeletes {
+			if err := w.holdIncomingDelete(k, meta); err != nil {
+				return err
+			}
+			continue
+		}
 		if w.localize != nil {
 			localized, err := w.localize(k, theirs, w.local(k))
 			if err != nil {
@@ -448,6 +473,35 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, guar
 		}
 	}
 	return nil
+}
+
+// holdIncomingDelete takes a deletion implied by a whole copy into the base
+// copy without deleting this device's record: it becomes a held edit-delete
+// conflict ("the other side removed it; keep it?"). A record this device is
+// itself changing goes through the normal merge, which holds it as well
+// unless this device deleted it too.
+func (w *workset) holdIncomingDelete(k RecordKey, meta remoteMeta) error {
+	if _, held := w.held[k]; held {
+		return w.applyRemote(k, nil, meta)
+	}
+	if _, _, _, pending := w.pending(k); pending {
+		return w.applyRemote(k, nil, meta)
+	}
+	ours := w.local(k)
+	if ours == nil {
+		delete(w.base, k)
+		return nil
+	}
+	w.markStart(k)
+	delete(w.base, k)
+	w.held[k] = &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditDelete,
+		Base: ours, Ours: ours, Theirs: nil, AutoMerged: ours,
+		TheirsChangedAt: meta.At, TheirsSeq: meta.Seq,
+		TheirsDevice: meta.DeviceID, TheirsAuthorID: meta.AuthorID,
+	}
+	w.changedHeld = true
+	return w.autoResolveHeld(w.held[k])
 }
 
 // checkRowLoss refuses a whole server copy that would delete a large share of

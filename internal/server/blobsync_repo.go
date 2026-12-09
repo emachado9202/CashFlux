@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -48,6 +49,36 @@ func (e errHeadMoved) Error() string {
 	return fmt.Sprintf("head-moved: head=%d", e.Head)
 }
 
+// errClientUpgradeRequired refuses an unconditional append to a workspace
+// that a git-like client has already written to. Such an append comes from
+// an older app version, which uploads its whole copy without knowing what is
+// on the server: exactly how a stale device erased other devices' work.
+var errClientUpgradeRequired = errors.New("client-upgrade-required: this workspace is synced by a newer CashFlux; update the app on this device")
+
+// migrateTo24 adds ws_head.head_checked, set once a client appends with a
+// head check. Existing workspaces start at 0, so older clients keep working
+// until a newer one has written to the workspace.
+func (s *Store) migrateTo24() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("server store: migrate v24 begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var present int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ws_head') WHERE name='head_checked'`).Scan(&present); err != nil {
+		return fmt.Errorf("server store: migrate v24 inspect ws_head: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE ws_head ADD COLUMN head_checked INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("server store: migrate v24 add head_checked: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server store: migrate v24 commit: %w", err)
+	}
+	return nil
+}
+
 // appendBlobChanges appends changes to userID's workspace log, recording
 // authorID (the authenticated caller) as each new change's author.
 //
@@ -86,8 +117,8 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 			return nil, fmt.Errorf("blob sync: create workspace head: %w", err)
 		}
 	}
-	var nextSeq int64
-	if err := conn.QueryRowContext(ctx, `SELECT next_seq FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&nextSeq); err != nil {
+	var nextSeq, headChecked int64
+	if err := conn.QueryRowContext(ctx, `SELECT next_seq, head_checked FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&nextSeq, &headChecked); err != nil {
 		return nil, fmt.Errorf("blob sync: read next sequence: %w", err)
 	}
 	seqs := make([]int64, len(changes))
@@ -106,6 +137,9 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		fresh[i] = true
 		anyFresh = true
 	}
+	if anyFresh && !cond.Enforce && headChecked != 0 {
+		return nil, errClientUpgradeRequired
+	}
 	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
 		return nil, errHeadMoved{Head: nextSeq - 1}
 	}
@@ -123,7 +157,11 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		seqs[i] = seq
 	}
 	if advanced {
-		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=? WHERE user_id=? AND workspace_id=?`, nextSeq, userID, workspaceID); err != nil {
+		checked := headChecked
+		if cond.Enforce {
+			checked = 1
+		}
+		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=? WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
 			return nil, fmt.Errorf("blob sync: advance sequence: %w", err)
 		}
 	}

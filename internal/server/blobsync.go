@@ -563,6 +563,9 @@ func mapBlobSyncError(err error) error {
 	if errors.As(err, &moved) {
 		return status.Error(codes.FailedPrecondition, moved.Error())
 	}
+	if errors.Is(err, errClientUpgradeRequired) {
+		return status.Error(codes.FailedPrecondition, errClientUpgradeRequired.Error())
+	}
 	if err == errWorkspaceDeleted {
 		return status.Error(codes.FailedPrecondition, "workspace has been deleted")
 	}
