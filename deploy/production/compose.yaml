@@ -20,7 +20,7 @@ services:
     # it is what makes rollback possible: put the previous tag back and pull.
     # deploy-release.sh rewrites this line and records the outgoing tag in
     # .previous-tag next to it.
-    image: ghcr.io/monstercameron/cashflux:v1.7.1
+    image: ghcr.io/emachado9202/cashflux:v1.19.161
 
     restart: unless-stopped
 

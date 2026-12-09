@@ -1,6 +1,6 @@
 [Unit]
 Description=CashFlux same-origin budgeting server
-Documentation=https://github.com/monstercameron/CashFlux
+Documentation=https://github.com/emachado9202/CashFlux
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=300

@@ -6,7 +6,7 @@
 # remote to catch a rare failure.
 [Unit]
 Description=Daily check for a newer CashFlux release
-Documentation=https://github.com/monstercameron/CashFlux
+Documentation=https://github.com/emachado9202/CashFlux
 
 [Timer]
 OnCalendar=daily

@@ -15,12 +15,26 @@ set -euo pipefail
 REPO_DIR="${CASHFLUX_REPO_DIR:-/opt/CashFlux}"
 APP_DIR="${CASHFLUX_APP_DIR:-/opt/CashFlux/deploy/production}"
 COMPOSE_FILE="${APP_DIR}/compose.yaml"
-IMAGE_REPO="ghcr.io/monstercameron/cashflux"
+# Which registry and which git remote this box trusts. Both default to this
+# fork; override them in the unit's environment, never per request.
+IMAGE_REPO="${CASHFLUX_IMAGE_REPO:-ghcr.io/emachado9202/cashflux}"
+EXPECTED_ORIGIN="${CASHFLUX_EXPECTED_ORIGIN:-github.com/emachado9202/CashFlux}"
+export CASHFLUX_IMAGE_REPO="${IMAGE_REPO}"
 
 log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
 die() { echo "FAILED: $*" >&2; exit 1; }
 
 cd "${REPO_DIR}" || die "no repo at ${REPO_DIR}"
+
+# The newest tag decides what runs as root here, so refuse to read tags from any
+# remote but the expected one (for example a checkout cloned from upstream).
+normalize_remote() {
+  printf '%s' "$1" | sed -E 's#^(https?://|ssh://)?(git@)?##; s#^([^/:]+):#\1/#; s#\.git$##; s#/+$##' | tr '[:upper:]' '[:lower:]'
+}
+ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
+if [ "$(normalize_remote "${ORIGIN_URL}")" != "$(normalize_remote "${EXPECTED_ORIGIN}")" ]; then
+  die "origin is '${ORIGIN_URL}', expected ${EXPECTED_ORIGIN}; set CASHFLUX_EXPECTED_ORIGIN or fix the remote"
+fi
 
 log "fetching tags"
 # --force and --prune-tags, because a tag that MOVED will otherwise wedge this

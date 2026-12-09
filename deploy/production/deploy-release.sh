@@ -19,7 +19,7 @@ TAG="${1:-}"
 APP_DIR="${2:-/opt/CashFlux/deploy/production}"
 COMPOSE_FILE="${APP_DIR}/compose.yaml"
 CONTAINER="cashflux"
-IMAGE_REPO="ghcr.io/monstercameron/cashflux"
+IMAGE_REPO="${CASHFLUX_IMAGE_REPO:-ghcr.io/emachado9202/cashflux}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-30}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-10}"
 
@@ -28,6 +28,11 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 [ -n "${TAG}" ] || die "usage: deploy-release.sh <tag> [app-dir]"
 [ -f "${COMPOSE_FILE}" ] || die "no compose file at ${COMPOSE_FILE}"
+# The pin below only rewrites an image line for IMAGE_REPO. If compose.yaml still
+# names another registry, the rewrite would silently do nothing and the old image
+# would keep running, so stop here instead.
+grep -Eq "^[[:space:]]*image:[[:space:]]*${IMAGE_REPO}:" "${COMPOSE_FILE}" \
+  || die "${COMPOSE_FILE} has no image line for ${IMAGE_REPO}"
 
 # Refuse a tag that is not actually published. Without this the pull fails
 # halfway through a restart and the service is left down rather than simply not

@@ -26,7 +26,7 @@ sudo install -d -o root -g root -m 0755 /opt/CashFlux
 sudo install -d -o cashflux -g cashflux -m 0700 /var/lib/cashflux
 sudo install -d -o cashflux -g cashflux -m 0700 /var/backups/cashflux
 sudo install -d -o root -g cashflux -m 0750 /etc/cashflux
-sudo git clone https://github.com/monstercameron/CashFlux.git /opt/CashFlux
+sudo git clone https://github.com/emachado9202/CashFlux.git /opt/CashFlux
 ```
 
 Copy `cashflux.env.example` to `/etc/cashflux/cashflux.env`, replace every
@@ -81,7 +81,7 @@ invoke the updater in a transient root service. Add a third target to
 
 ```json
 {
-  "repo": "monstercameron/CashFlux",
+  "repo": "emachado9202/CashFlux",
   "workflow": "CI",
   "branch": "main",
   "secret": "<github-webhook-secret>",
@@ -160,6 +160,12 @@ and rollback is `docker compose down && systemctl start cashflux`.
    point: without it a deploy reports success while the container crash-loops.
 5. `cashflux-autoupdate.timer` runs the same check daily, so a lost webhook
    delivery costs a day rather than going unnoticed.
+6. Trust is limited to one remote and one registry: the updater refuses to run
+   unless `/opt/CashFlux`'s `origin` is `CASHFLUX_EXPECTED_ORIGIN` (default
+   `github.com/emachado9202/CashFlux`), and it deploys only images from
+   `CASHFLUX_IMAGE_REPO` (default `ghcr.io/emachado9202/cashflux`). GHCR packages
+   start private: either make the package public or `docker login ghcr.io` on
+   the box with a token that has only `read:packages`.
 
 ### First-time setup on the droplet
 

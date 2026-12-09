@@ -1,3 +1,11 @@
+## 2026-12-08 — Point the production updater at this fork
+
+- The updater runs as root and deploys the newest `v*` tag of whatever `/opt/CashFlux` was cloned from, as `ghcr.io/monstercameron/cashflux:<tag>`. On a box cloned from upstream, whoever controls the upstream tags and registry chose what ran here.
+- `IMAGE_REPO` now comes from `CASHFLUX_IMAGE_REPO` (default this fork's GHCR namespace) in both scripts, and the updater checks `origin` against `CASHFLUX_EXPECTED_ORIGIN` before fetching tags. Remote URLs are normalised (scheme, `git@`, `host:` vs `host/`, `.git`, case) so the SSH and HTTPS forms of the same repository both match and `CashFlux-evil` does not.
+- `deploy-release.sh` now fails if `compose.yaml` still names another registry: its `sed` pin is anchored on `IMAGE_REPO`, so a stale image line would otherwise be left untouched and the old image restarted as if it were the release.
+- Verified in a scratch checkout: an upstream `origin` and an upstream compose image both stop with a clear error; the fork's remote and image pass both guards.
+- Not changed: digest pinning. The tag still decides what runs; with the registry and remote both owned by this fork that is an accepted trade-off for now.
+
 ## 2026-12-08 — Make the release workflow fork-safe
 
 - `release.yml` hardcoded `ghcr.io/monstercameron/cashflux` and `https://budget.earlcameron.com/internal/deploy-hook`. In this fork, setting `CASHFLUX_DEPLOY_HOOK_SECRET` would have POSTed the secret to the upstream author's server.

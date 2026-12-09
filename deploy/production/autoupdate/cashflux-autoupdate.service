@@ -9,7 +9,7 @@
 # does beyond "go check".
 [Unit]
 Description=Update CashFlux to the newest published release
-Documentation=https://github.com/monstercameron/CashFlux
+Documentation=https://github.com/emachado9202/CashFlux
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
