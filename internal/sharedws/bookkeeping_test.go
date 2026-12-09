@@ -16,6 +16,8 @@ func TestAppBookkeepingIsOnlyWhatNoPersonChose(t *testing.T) {
 		{"appkv", "cashflux:wb-graph", false},
 		{"appkv", "txn:colwidths", false},
 		{"settingskv", "cashflux:prefs", false},
+		{"settingskv", "cashflux:learn-tally", true},
+		{"appkv", "cashflux:learn-tally", false},
 		{"settingskv", "cashflux:notify:lastSeen", false},
 		{"settings", "app", false},
 		{"accounts", "cashflux:wins-seen", false},
