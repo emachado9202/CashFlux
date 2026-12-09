@@ -391,6 +391,19 @@ func TestENC31ProtectedBootAndAppLockLifecycle(t *testing.T) {
 			t.Fatal("committed transition left secret journal")
 		}
 	})
+	t.Run("passkey unlock on a locked store reports instead of panicking", func(t *testing.T) {
+		browserstore.LockSecureThen(nil)
+		browserstore.Barrier()
+		if hasPasskey() {
+			t.Fatal("locked store reported a passkey that was never registered")
+		}
+		if err := enc31Wait(t, func(done func(error)) { unlockWithPasskey(js.Undefined(), js.Undefined(), done) }); err == nil {
+			t.Fatal("passkey unlock without a registered passkey succeeded")
+		}
+		if err := enc31Wait(t, func(done func(error)) { unlockProtectedSession(oldPass, false, done) }); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("failed wrap commit keeps records and resumable journal", func(t *testing.T) {
 		prepared, err := prepareSecureLockTransition(newPass, loadAppLock().WithPasscode(newPass, "failed-wrap-salt", 0, ""), false)
 		if err != nil {
