@@ -58,6 +58,7 @@ var catalogue = []Entry{
 	{"v2:archive-index:", MustEncrypt, "Conflict archive metadata identifies a household and its sync history."},
 	{"v2:archive-data:", MustEncrypt, "Conflict archives contain financial datasets and attachments."},
 	{"quarantine:", MustEncrypt, "Unreadable source bytes may contain plaintext financial data."},
+	{"sharing:", MustEncrypt, "Sharing state holds account private keys, invite secrets and pinned owner keys."},
 	{"workspaces", MustEncrypt, "Workspace names and membership reveal household identity."},
 	{"ws-data:", MustEncrypt, "Workspace bundles can contain the complete dataset and filters."},
 	{"sync-meta:", MustEncrypt, "Sync bookmarks reveal workspace ownership and activity."},

@@ -226,3 +226,40 @@ func publishDurableUndo(through uint64) {
 		uistate.NotifyAssistantUndoStateChanged()
 	}
 }
+
+// withoutCapturingRemoteApply runs apply, which writes data that arrived from
+// another device, without recording that data as a change made on this device:
+// afterwards the undo baseline moves past the applied rows. Capturing them would
+// add an Activity entry and an undo step for work nobody did here, and that new
+// audit row would make this copy differ from the copy it just took, so the next
+// sync would treat it as a local edit and republish the whole copy over the
+// other device. Sync applies only onto a copy whose edits are already saved,
+// and saving captures them, so no edit made here is folded into the baseline.
+// Nothing is captured before apply: an audit row written while sync applies is
+// never queued for upload, and a whole-copy import would discard it anyway.
+func withoutCapturingRemoteApply(apply func() error) error {
+	err := apply()
+	rebaseUndoBaseline()
+	return err
+}
+
+// rebaseUndoBaseline makes the live dataset the state later captures diff
+// against, keeping any staged undo points that still wait for durable saving.
+func rebaseUndoBaseline() {
+	app := appstate.Default
+	if app == nil {
+		return
+	}
+	snap, err := currentSnapshot()
+	if err != nil {
+		app.Log().Error("rebase undo baseline after a synced change", "err", err)
+		return
+	}
+	cursor, err := app.Store().ChangeCursor()
+	if err != nil {
+		app.Log().Error("rebase undo baseline after a synced change", "err", err)
+		return
+	}
+	lastUndoSnap, undoCaptureCursor = snap, cursor
+	lastUndoCaptureApp, lastUndoCaptureRev = app, app.Rev()
+}

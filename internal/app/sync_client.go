@@ -46,6 +46,18 @@ import (
 // The incoming dataset may have been created by an older client, so retain the
 // device's credential and connection settings regardless of its contents.
 func importRemoteDataset(app *appstate.App, dataset []byte) ([]byte, error) {
+	var local []byte
+	err := withoutCapturingRemoteApply(func() error {
+		var err error
+		local, err = importRemoteDatasetRows(app, dataset)
+		return err
+	})
+	return local, err
+}
+
+// importRemoteDatasetRows replaces the store with a server dataset while
+// keeping this device's connection preferences and on-device OpenAI key.
+func importRemoteDatasetRows(app *appstate.App, dataset []byte) ([]byte, error) {
 	keep := strings.TrimSpace(app.Settings().OpenAIKey)
 	connection := uistate.LoadPrefs().Normalize()
 	if err := app.ImportJSONWithBlobs(dataset); err != nil {
@@ -843,7 +855,9 @@ var (
 )
 
 func pushActiveWorkspaceToBackend(dataset []byte, updatedAt time.Time) {
-	if syncApplyPaused {
+	if syncApplyPaused || activeWorkspaceIsMemberShared() {
+		// A workspace shared with this account syncs through v2 only; a v1
+		// snapshot would copy the household into this account's storage.
 		return
 	}
 	pr := uistate.LoadPrefs().Normalize()
@@ -1709,6 +1723,16 @@ func adoptRemoteWorkspaceIfUntouched(remote []backendrpc.Workspace) bool {
 
 func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 	if hostedHydrationPullHeld() {
+		return
+	}
+	if activeWorkspaceIsMemberShared() {
+		// Shared with this account by its owner: v2 only, never a v1 pull
+		// (which would seed this account's own copy on "not found").
+		// The live watch is (re)started here too: one started at boot behind
+		// the App Lock gate stops at once, and this runs after unlocking.
+		markHostedHydrationReady()
+		startV2Watch()
+		requestV2Sync()
 		return
 	}
 	if hostedHydrationRequired() && mergingRemoteWorkspaces && !mergedRemoteWorkspaces {

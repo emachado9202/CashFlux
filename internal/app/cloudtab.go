@@ -156,6 +156,7 @@ func CloudConnectionPane() uic.Node {
 			protection,
 		)),
 		If(!hosted && step == cloudOff, protection),
+		If(signedIn, uic.CreateElement(SharingCard)),
 		If(signedIn, Div(css.Class("card-grid-2"),
 			uic.CreateElement(cloudDevicesView, devices),
 			uic.CreateElement(cloudAccountView, cloudAccountProps{Account: signedInUserID(), Server: serverHost, OnSignOut: auth.SignOut}),

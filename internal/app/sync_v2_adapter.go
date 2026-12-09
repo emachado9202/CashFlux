@@ -275,7 +275,7 @@ func (a v2LocalDatasetAdapter) ApplyRemoteChanges(changes []store.RecordChange) 
 	syncApplyPaused = true
 	defer func() { syncApplyPaused = false }()
 
-	if err := app.Store().ReplayChanges(changes); err != nil {
+	if err := withoutCapturingRemoteApply(func() error { return app.Store().ReplayChanges(changes) }); err != nil {
 		return err
 	}
 	if err := commitLiveAppliedCheckpoint(app, a.scope); err != nil {
@@ -533,7 +533,7 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		NewID:            id.New,
 		OnStatus:         publishV2SyncStatus,
 		PreserveConflict: preserveV2Conflict,
-		HasLocalDataset:  func() bool { return hadLocalDataset && !uistate.SampleActive() },
+		HasLocalDataset:  func() bool { return hadLocalDataset && !uistate.SampleActive() && !sharedWorkspaceFresh(scope) },
 		SnapshotsEquivalent: func(ctx context.Context, local, remote []byte) (bool, error) {
 			app := appstate.Default
 			if app == nil {
@@ -547,7 +547,7 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 			}
 			return ^uint64(0)
 		},
-	}, v2WorkerTransport{}, v2WebCryptoCipher{workspaceID: scope.WorkspaceID}, v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
+	}, newV2Transport(scope), newV2Cipher(scope), v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
 	if err != nil {
 		return nil, false
 	}
@@ -630,6 +630,10 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 		forgetV2SyncBaseline(eng)
 		return nil
 	}
+	if scope, ok := currentV2Scope(); ok && sharedWorkspaceFresh(scope) {
+		// A just-joined shared workspace has nothing of its own to publish.
+		return nil
+	}
 	if len(changes) > 0 {
 		if err := eng.EnqueueRecords(id.New(), changes); err != nil {
 			logSyncError("enqueue v2 record batch failed", err)
@@ -677,7 +681,7 @@ func requestV2Sync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if err := eng.RequestSync(ctx); err != nil {
-			if rpcprotocol.IsCode(err, "Unimplemented") {
+			if rpcprotocol.IsCode(err, "Unimplemented") && !activeWorkspaceIsMemberShared() {
 				// Fallback gracefully if pointed at an older v1-only server.
 				flushBackendSyncQueue()
 				pullActiveWorkspaceFromBackend(true)
@@ -738,10 +742,7 @@ func runV2WatchLoop(ctx context.Context, scope conflictcheckpoint.Scope, wake <-
 		}
 		cursor, _ := (v2BrowserStateStore{}).LoadCursor(scope)
 		stream, err := openWorkerRPCStream(ctx, normalizedBackendEndpoint(pr.ServerURL), effectiveServerToken(pr),
-			backendrpc.MethodBlobSyncWatch, backendrpc.WatchRequest{
-				Workspace: scope.WorkspaceID,
-				Since:     cursor.AppliedSeq,
-			})
+			backendrpc.MethodBlobSyncWatch, v2WatchRequest(scope, cursor.AppliedSeq))
 		if err != nil {
 			if isAuthError(err) && refreshAccessToken(ctx, pr) {
 				continue
@@ -762,7 +763,7 @@ func runV2WatchLoop(ctx context.Context, scope conflictcheckpoint.Scope, wake <-
 					}
 					break
 				}
-				if ev.Workspace == scope.WorkspaceID {
+				if v2WatchEventMatches(scope, ev) {
 					requestV2Sync()
 				}
 			}
