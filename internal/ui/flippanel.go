@@ -310,18 +310,39 @@ func flipBackdropClass(shown bool) string {
 	return "flip-backdrop"
 }
 
-// flipPanelInitialFocusSelector returns the selector for the control that takes focus when a
-// panel opens: an [autofocus] field if there is one, otherwise the first field, choice or
-// button in the body. The header and footer buttons sit outside the body, so they are never
-// the default. querySelector returns the first match in document order, so an [autofocus]
-// field that comes after an earlier body field does not win.
-func flipPanelInitialFocusSelector(surfaceID string) string {
+// flipPanelInitialFocusSelectors returns, in order of preference, the selectors for the
+// control that takes focus when a panel opens: an [autofocus] field if there is one, otherwise
+// the first field, choice or button in the body. The header and footer buttons sit outside the
+// body, so they are never the default. The [autofocus] selector is tried on its own first:
+// querySelector on one comma-separated list returns the first match in document order, so an
+// [autofocus] field after an earlier body field (Add transaction's amount, below its "Describe
+// it in a sentence" box) would otherwise lose, and the first keystrokes typed into the field
+// the person was given would land in the other box.
+func flipPanelInitialFocusSelectors(surfaceID string) []string {
 	scope := "#" + surfaceID + " "
-	return scope + "[autofocus], " +
+	return []string{
+		scope + "[autofocus]",
 		scope + ".set-body input:not([disabled]), " +
-		scope + ".set-body select, " +
-		scope + ".set-body textarea, " +
-		scope + ".set-body button"
+			scope + ".set-body select, " +
+			scope + ".set-body textarea, " +
+			scope + ".set-body button",
+	}
+}
+
+// flipPanelFocusAlreadyInside reports whether a field inside the panel already has focus (the
+// person clicked or started typing in it before the focus pass ran), in which case the pass
+// must not move it. Focus on anything else, such as the header's Close button, still moves.
+func flipPanelFocusAlreadyInside(surfaceID string) bool {
+	surface := domNode(surfaceID)
+	active := domDocument().Get("activeElement")
+	if !surface.Truthy() || !active.Truthy() || !domValue(surface, "contains", active).Bool() {
+		return false
+	}
+	switch active.Get("tagName").String() {
+	case "INPUT", "TEXTAREA", "SELECT":
+		return true
+	}
+	return false
 }
 
 // focusRetryFrames is how many animation frames the initial-focus pass tries before it gives
@@ -346,15 +367,20 @@ func nextFrame(fn func(float64)) func() {
 // panel unmounts first, the pending frame is cancelled.
 func useFlipPanelInitialFocus(surfaceID string) {
 	uic.UseEffect(func() func() {
-		selector := flipPanelInitialFocusSelector(surfaceID)
+		selectors := flipPanelInitialFocusSelectors(surfaceID)
 		attempts := 0
 		var cancelFrame func()
 		var attempt func(float64)
 		attempt = func(float64) {
 			attempts++
-			if target := domValue(domDocument(), "querySelector", selector); target.Truthy() {
-				domValue(target, "focus", map[string]any{"preventScroll": true})
+			if flipPanelFocusAlreadyInside(surfaceID) {
 				return
+			}
+			for _, selector := range selectors {
+				if target := domValue(domDocument(), "querySelector", selector); target.Truthy() {
+					domValue(target, "focus", map[string]any{"preventScroll": true})
+					return
+				}
 			}
 			if attempts < focusRetryFrames {
 				cancelFrame = nextFrame(attempt)
