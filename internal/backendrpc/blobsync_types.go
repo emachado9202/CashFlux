@@ -22,12 +22,17 @@ type BlobChange struct {
 	DeviceID string `json:"deviceId"`
 	Blob     []byte `json:"blob"`
 	Seq      int64  `json:"seq,omitempty"`
+	// AuthorUserID is the account that appended the change. The server sets it
+	// from the authenticated caller on ListChanges and ignores it on input.
+	AuthorUserID string `json:"authorUserId,omitempty"`
 }
 
 // AppendChangesRequest appends one encrypted batch to a workspace log.
 type AppendChangesRequest struct {
 	Workspace string       `json:"workspace"`
 	Changes   []BlobChange `json:"changes"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // AppendChangesResponse returns the stable sequence for each requested change.
@@ -40,6 +45,8 @@ type ListChangesRequest struct {
 	Workspace string `json:"workspace"`
 	Since     int64  `json:"since"`
 	Limit     int    `json:"limit"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // ListChangesResponse returns changes and the current workspace head.
@@ -53,6 +60,8 @@ type PutSnapshotRequest struct {
 	Workspace string `json:"workspace"`
 	CoversSeq int64  `json:"coversSeq"`
 	Blob      []byte `json:"blob"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // PutSnapshotResponse reports whether the snapshot advanced the stored cursor.
@@ -63,6 +72,8 @@ type PutSnapshotResponse struct {
 // GetSnapshotRequest asks for the newest snapshot in a workspace.
 type GetSnapshotRequest struct {
 	Workspace string `json:"workspace"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // GetSnapshotResponse contains the newest snapshot when one exists.
@@ -75,6 +86,8 @@ type GetSnapshotResponse struct {
 // GetKeyringRequest asks for a workspace's opaque wrapped-key blob.
 type GetKeyringRequest struct {
 	Workspace string `json:"workspace"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // GetKeyringResponse returns the stored wrapped-key version when present.
@@ -89,6 +102,8 @@ type PutKeyringRequest struct {
 	Workspace       string `json:"workspace"`
 	ExpectedVersion int64  `json:"expectedVersion"`
 	Blob            []byte `json:"blob"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // PutKeyringResponse reports the observed version and whether it advanced.
@@ -100,6 +115,8 @@ type PutKeyringResponse struct {
 // BlobSyncDeleteWorkspaceRequest tombstones a workspace log.
 type BlobSyncDeleteWorkspaceRequest struct {
 	Workspace string `json:"workspace"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // BlobSyncDeleteWorkspaceResponse reports whether a tombstone was written.
@@ -135,6 +152,8 @@ type ClaimPairingResponse struct {
 type WatchRequest struct {
 	Workspace string `json:"workspace"`
 	Since     int64  `json:"since"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // WatchEvent announces a newer workspace head sequence.

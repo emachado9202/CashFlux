@@ -25,9 +25,12 @@ type storedChange struct {
 	ChangeID, DeviceID string
 	Seq                int64
 	Blob               []byte
+	AuthorUserID       string
 }
 
-func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID string, changes []storedChange, now time.Time) ([]int64, error) {
+// appendBlobChanges appends changes to userID's workspace log, recording
+// authorID (the authenticated caller) as each new change's author.
+func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, authorID string, changes []storedChange, now time.Time) ([]int64, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("blob sync: acquire connection: %w", err)
@@ -72,7 +75,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID strin
 			return nil, fmt.Errorf("blob sync: check idempotency key: %w", err)
 		}
 		seq = nextSeq
-		if _, err := conn.ExecContext(ctx, `INSERT INTO change_log(user_id,workspace_id,seq,change_id,device_id,size,created_at,blob) VALUES(?,?,?,?,?,?,?,?)`, userID, workspaceID, seq, change.ChangeID, change.DeviceID, len(change.Blob), formatSortableTime(now), change.Blob); err != nil {
+		if _, err := conn.ExecContext(ctx, `INSERT INTO change_log(user_id,workspace_id,seq,change_id,device_id,size,created_at,blob,author_user_id) VALUES(?,?,?,?,?,?,?,?,?)`, userID, workspaceID, seq, change.ChangeID, change.DeviceID, len(change.Blob), formatSortableTime(now), change.Blob, authorID); err != nil {
 			return nil, fmt.Errorf("blob sync: append change: %w", err)
 		}
 		nextSeq++
@@ -106,7 +109,7 @@ func (s *Store) listBlobChanges(ctx context.Context, userID, workspaceID string,
 	if deleted != "" {
 		return nil, head, errWorkspaceDeleted
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,change_id,device_id,blob FROM change_log WHERE user_id=? AND workspace_id=? AND seq>? ORDER BY seq LIMIT ?`, userID, workspaceID, since, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT seq,change_id,device_id,blob,COALESCE(author_user_id,'') FROM change_log WHERE user_id=? AND workspace_id=? AND seq>? ORDER BY seq LIMIT ?`, userID, workspaceID, since, limit)
 	if err != nil {
 		return nil, head, fmt.Errorf("blob sync: list changes: %w", err)
 	}
@@ -114,7 +117,7 @@ func (s *Store) listBlobChanges(ctx context.Context, userID, workspaceID string,
 	var out []storedChange
 	for rows.Next() {
 		var c storedChange
-		if err := rows.Scan(&c.Seq, &c.ChangeID, &c.DeviceID, &c.Blob); err != nil {
+		if err := rows.Scan(&c.Seq, &c.ChangeID, &c.DeviceID, &c.Blob, &c.AuthorUserID); err != nil {
 			return nil, head, fmt.Errorf("blob sync: scan change: %w", err)
 		}
 		out = append(out, c)

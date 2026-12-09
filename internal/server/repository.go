@@ -254,6 +254,18 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		`DELETE FROM refresh_tokens WHERE user_id = ?`,
 		`DELETE FROM idempotency_keys WHERE user_id = ?`,
 		`DELETE FROM subscriptions WHERE user_id = ?`,
+		// Shared workspaces: the account's own keys; every membership, wrap and
+		// invite it holds as a member; and every one keyed by it as an owner.
+		// The id is derived from the username, so a re-registered name must not
+		// inherit any of these.
+		`DELETE FROM account_keys WHERE user_id = ?`,
+		`DELETE FROM workspace_members WHERE member_user_id = ?`,
+		`DELETE FROM workspace_members WHERE owner_user_id = ?`,
+		`DELETE FROM workspace_key_wraps WHERE member_user_id = ?`,
+		`DELETE FROM workspace_key_wraps WHERE owner_user_id = ?`,
+		`DELETE FROM workspace_invites WHERE accepted_user_id = ?`,
+		`DELETE FROM workspace_invites WHERE owner_user_id = ?`,
+		`DELETE FROM workspace_invites WHERE created_by = ?`,
 	}
 	for _, stmt := range childDeletes {
 		if _, err := tx.Exec(stmt, userID); err != nil {

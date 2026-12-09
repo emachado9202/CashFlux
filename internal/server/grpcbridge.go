@@ -105,6 +105,7 @@ func NewGRPCBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	)
 	RegisterSyncServiceServer(grpcServer, NewSyncServiceWithLimits(store, cfg.GRPCMaxStreamsPerUser, cfg.Metrics))
 	RegisterBlobSyncServiceServer(grpcServer, NewBlobSyncService(store, cfg))
+	RegisterSharingServiceServer(grpcServer, NewSharingService(store, cfg))
 	RegisterAIServiceServer(grpcServer, newAIService(store, cfg))
 	RegisterAuthServiceServer(grpcServer, authServiceForRegistrationPolicy(store, cfg))
 	RegisterAccountServiceServer(grpcServer, newAccountService(store, cfg))
@@ -267,6 +268,7 @@ func NewSyncAndAuthBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	)
 	RegisterSyncServiceServer(grpcServer, NewSyncServiceWithLimits(store, cfg.GRPCMaxStreamsPerUser, cfg.Metrics))
 	RegisterBlobSyncServiceServer(grpcServer, NewBlobSyncService(store, cfg))
+	RegisterSharingServiceServer(grpcServer, NewSharingService(store, cfg))
 	RegisterAuthServiceServer(grpcServer, pairingOnlyAuthServer{newAuthService(store, cfg)})
 	RegisterBlobServiceServer(grpcServer, newBlobService(store, cfg))
 	readLimit := cfg.GRPCReadLimitBytes

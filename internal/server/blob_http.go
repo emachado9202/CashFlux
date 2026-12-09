@@ -13,10 +13,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const blobWorkspaceHeader = "X-CashFlux-Workspace-ID"
 const storageWarningHeader = "X-CashFlux-Storage-Warning"
+
+// blobOwnerQueryParam addresses a shared workspace's owner on blob routes.
+const blobOwnerQueryParam = "owner"
 
 type BlobResponse struct {
 	Hash string `json:"hash"`
@@ -35,7 +41,7 @@ func handlePutBlob(cfg Config, store *Store) http.HandlerFunc {
 			writeErrorJSON(w, ErrorReasonInvalidArgument, "invalid blob hash")
 			return
 		}
-		workspaceID, ok := authorizedBlobWorkspace(w, r, store, user, hash, false)
+		workspaceID, owner, ok := authorizedBlobWorkspace(w, r, cfg, store, user, hash, false)
 		if !ok {
 			return
 		}
@@ -57,12 +63,12 @@ func handlePutBlob(cfg Config, store *Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !withinStorageQuota(w, store, user.ID, hash, int64(len(data)), cfg) {
+		if !withinStorageQuota(w, store, owner, hash, int64(len(data)), cfg) {
 			return
 		}
 		ctx, cancel := blobIOContext(r.Context(), cfg)
 		defer cancel()
-		blob, err := store.PutLinkedBlobContext(ctx, blobRoot(cfg), data, mime, "", cfg.BlobMaxBytes, user.ID, workspaceID)
+		blob, err := store.PutLinkedBlobContext(ctx, blobRoot(cfg), data, mime, "", cfg.BlobMaxBytes, owner, workspaceID)
 		if err != nil {
 			writeErrorJSON(w, ErrorReasonInternal, "blob write failed")
 			return
@@ -132,7 +138,7 @@ func handleGetBlob(cfg Config, store *Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, ok := authorizedBlobWorkspace(w, r, store, user, r.PathValue("hash"), true); !ok {
+		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true); !ok {
 			return
 		}
 		blob, data, ok := readHTTPBlob(w, r, cfg, store)
@@ -154,7 +160,7 @@ func handleHeadBlob(cfg Config, store *Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, ok := authorizedBlobWorkspace(w, r, store, user, r.PathValue("hash"), true); !ok {
+		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true); !ok {
 			return
 		}
 		blob, _, ok := readHTTPBlob(w, r, cfg, store)
@@ -193,39 +199,55 @@ func authorizedBlobRequest(w http.ResponseWriter, r *http.Request, cfg Config, s
 	return user, true
 }
 
-func authorizedBlobWorkspace(w http.ResponseWriter, r *http.Request, store *Store, user AuthUser, hash string, requireLink bool) (string, bool) {
+// authorizedBlobWorkspace resolves the workspace a blob request addresses and
+// returns its id and effective owner. The optional "owner" query parameter
+// addresses a shared workspace; the caller must then be a member (editors may
+// write), and the owner's account holds the blob link and pays the quota.
+func authorizedBlobWorkspace(w http.ResponseWriter, r *http.Request, cfg Config, store *Store, user AuthUser, hash string, requireLink bool) (string, string, bool) {
 	workspaceID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
 	if workspaceID == "" {
 		workspaceID = strings.TrimSpace(r.Header.Get(blobWorkspaceHeader))
 	}
 	if workspaceID == "" {
 		writeErrorJSON(w, ErrorReasonInvalidArgument, "workspace id is required")
-		return "", false
+		return "", "", false
 	}
 	if !validBlobHash(hash) {
 		writeErrorJSON(w, ErrorReasonInvalidArgument, "invalid blob hash")
-		return "", false
+		return "", "", false
 	}
 	SetLogScope(r.Context(), LogScope{WorkspaceID: workspaceID})
-	if _, ok, err := store.GetWorkspace(user.ID, workspaceID); err != nil {
+	owner, err := resolveWorkspaceScope(r.Context(), cfg, store, user.ID, r.URL.Query().Get(blobOwnerQueryParam), workspaceID, !requireLink)
+	if err != nil {
+		switch status.Code(err) {
+		case codes.NotFound:
+			writeErrorJSON(w, ErrorReasonNotFound, "workspace not found")
+		case codes.PermissionDenied:
+			writeErrorJSON(w, ErrorReasonPermissionDenied, status.Convert(err).Message())
+		default:
+			writeErrorJSON(w, ErrorReasonInternal, "workspace access check failed")
+		}
+		return "", "", false
+	}
+	if _, ok, err := store.GetWorkspace(owner, workspaceID); err != nil {
 		writeErrorJSON(w, ErrorReasonInternal, "workspace lookup failed")
-		return "", false
+		return "", "", false
 	} else if !ok {
 		writeErrorJSON(w, ErrorReasonNotFound, "workspace not found")
-		return "", false
+		return "", "", false
 	}
 	if requireLink {
-		linked, err := store.UserWorkspaceBlob(user.ID, workspaceID, hash)
+		linked, err := store.UserWorkspaceBlob(owner, workspaceID, hash)
 		if err != nil {
 			writeErrorJSON(w, ErrorReasonInternal, "blob link lookup failed")
-			return "", false
+			return "", "", false
 		}
 		if !linked {
 			writeErrorJSON(w, ErrorReasonNotFound, "blob not found")
-			return "", false
+			return "", "", false
 		}
 	}
-	return workspaceID, true
+	return workspaceID, owner, true
 }
 
 func readHTTPBlob(w http.ResponseWriter, r *http.Request, cfg Config, store *Store) (Blob, []byte, bool) {

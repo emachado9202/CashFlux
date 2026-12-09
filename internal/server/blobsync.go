@@ -85,14 +85,17 @@ func (s *BlobSyncService) notifyWatchers(userID, workspaceID string, head int64)
 	s.watchMu.Unlock()
 }
 
-func (s *BlobSyncService) subscribeWatcher(userID, workspaceID string) (chan int64, func(), error) {
+// subscribeWatcher registers a head watcher on (ownerID, workspaceID) — the
+// effective owner, so every member of a shared workspace wakes together —
+// while counting the stream against callerID's concurrent-stream cap.
+func (s *BlobSyncService) subscribeWatcher(callerID, ownerID, workspaceID string) (chan int64, func(), error) {
 	maxStreams := s.cfg.GRPCMaxStreamsPerUser
 	if maxStreams <= 0 {
 		maxStreams = 8
 	}
 	s.watchMu.Lock()
 	defer s.watchMu.Unlock()
-	if s.streamsPerUser[userID] >= maxStreams {
+	if s.streamsPerUser[callerID] >= maxStreams {
 		return nil, nil, status.Error(codes.ResourceExhausted, "too many concurrent watch streams for this account")
 	}
 	if s.watchers == nil {
@@ -101,13 +104,13 @@ func (s *BlobSyncService) subscribeWatcher(userID, workspaceID string) (chan int
 	if s.streamsPerUser == nil {
 		s.streamsPerUser = make(map[string]int)
 	}
-	key := blobWatchKey{userID: userID, workspaceID: workspaceID}
+	key := blobWatchKey{userID: ownerID, workspaceID: workspaceID}
 	if s.watchers[key] == nil {
 		s.watchers[key] = make(map[chan int64]struct{})
 	}
 	ch := make(chan int64, 1)
 	s.watchers[key][ch] = struct{}{}
-	s.streamsPerUser[userID]++
+	s.streamsPerUser[callerID]++
 	cancel := func() {
 		s.watchMu.Lock()
 		defer s.watchMu.Unlock()
@@ -117,10 +120,10 @@ func (s *BlobSyncService) subscribeWatcher(userID, workspaceID string) (chan int
 				if len(subs) == 0 {
 					delete(s.watchers, key)
 				}
-				if s.streamsPerUser[userID] > 1 {
-					s.streamsPerUser[userID]--
+				if s.streamsPerUser[callerID] > 1 {
+					s.streamsPerUser[callerID]--
 				} else {
-					delete(s.streamsPerUser, userID)
+					delete(s.streamsPerUser, callerID)
 				}
 			}
 		}
@@ -228,6 +231,10 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 	if ws == "" || len(req.Changes) == 0 {
 		return backendrpc.AppendChangesResponse{}, status.Error(codes.InvalidArgument, "workspace and at least one change are required")
 	}
+	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, true)
+	if err != nil {
+		return backendrpc.AppendChangesResponse{}, err
+	}
 	max := s.cfg.BlobSyncChangeMaxBytes
 	if max <= 0 {
 		max = 1 << 20
@@ -246,12 +253,12 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 		}
 		batch[i] = storedChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Blob: c.Blob}
 	}
-	seqs, err := s.store.appendBlobChanges(ctx, u.ID, ws, batch, time.Now().UTC())
+	seqs, err := s.store.appendBlobChanges(ctx, owner, ws, u.ID, batch, time.Now().UTC())
 	if err != nil {
 		return backendrpc.AppendChangesResponse{}, mapBlobSyncError(err)
 	}
 	if len(seqs) > 0 {
-		s.notifyWatchers(u.ID, ws, seqs[len(seqs)-1])
+		s.notifyWatchers(owner, ws, seqs[len(seqs)-1])
 	}
 	return backendrpc.AppendChangesResponse{Seqs: seqs}, nil
 }
@@ -266,17 +273,21 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	if ws == "" || req.Since < 0 {
 		return backendrpc.ListChangesResponse{}, status.Error(codes.InvalidArgument, "workspace and non-negative cursor are required")
 	}
+	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, false)
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, err
+	}
 	limit := req.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 250
 	}
-	changes, head, err := s.store.listBlobChanges(ctx, u.ID, ws, req.Since, limit)
+	changes, head, err := s.store.listBlobChanges(ctx, owner, ws, req.Since, limit)
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, mapBlobSyncError(err)
 	}
 	out := make([]backendrpc.BlobChange, 0, len(changes))
 	for _, c := range changes {
-		out = append(out, backendrpc.BlobChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Seq: c.Seq, Blob: c.Blob})
+		out = append(out, backendrpc.BlobChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Seq: c.Seq, Blob: c.Blob, AuthorUserID: c.AuthorUserID})
 	}
 	return backendrpc.ListChangesResponse{Changes: out, Head: head}, nil
 }
@@ -300,11 +311,15 @@ func (s *BlobSyncService) PutSnapshot(ctx context.Context, req backendrpc.PutSna
 	if int64(len(req.Blob)) > max {
 		return backendrpc.PutSnapshotResponse{}, status.Error(codes.ResourceExhausted, "snapshot exceeds configured size limit")
 	}
+	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, strings.TrimSpace(req.Workspace), true)
+	if err != nil {
+		return backendrpc.PutSnapshotResponse{}, err
+	}
 	days := s.cfg.BlobSyncRetentionDays
 	if days <= 0 {
 		days = 30
 	}
-	ok, err := s.store.putBlobSnapshot(ctx, u.ID, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, time.Duration(days)*24*time.Hour, time.Now().UTC())
+	ok, err := s.store.putBlobSnapshot(ctx, owner, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, time.Duration(days)*24*time.Hour, time.Now().UTC())
 	if err != nil {
 		return backendrpc.PutSnapshotResponse{}, mapBlobSyncError(err)
 	}
@@ -321,13 +336,17 @@ func (s *BlobSyncService) GetSnapshot(ctx context.Context, req backendrpc.GetSna
 	if ws == "" {
 		return backendrpc.GetSnapshotResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
 	}
+	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, false)
+	if err != nil {
+		return backendrpc.GetSnapshotResponse{}, err
+	}
 	var deleted string
-	if scanErr := s.store.db.QueryRowContext(ctx, `SELECT deleted_at FROM ws_head WHERE user_id=? AND workspace_id=?`, u.ID, ws).Scan(&deleted); scanErr == nil && deleted != "" {
+	if scanErr := s.store.db.QueryRowContext(ctx, `SELECT deleted_at FROM ws_head WHERE user_id=? AND workspace_id=?`, owner, ws).Scan(&deleted); scanErr == nil && deleted != "" {
 		return backendrpc.GetSnapshotResponse{}, status.Error(codes.FailedPrecondition, "workspace has been deleted")
 	} else if scanErr != nil && scanErr != sql.ErrNoRows {
 		return backendrpc.GetSnapshotResponse{}, status.Error(codes.Internal, "workspace scope could not be checked")
 	}
-	seq, b, ok, err := s.store.getBlobSnapshot(ctx, u.ID, ws)
+	seq, b, ok, err := s.store.getBlobSnapshot(ctx, owner, ws)
 	if err != nil {
 		return backendrpc.GetSnapshotResponse{}, status.Error(codes.Internal, err.Error())
 	}
@@ -343,10 +362,14 @@ func (s *BlobSyncService) GetKeyring(ctx context.Context, req backendrpc.GetKeyr
 	if strings.TrimSpace(req.Workspace) == "" {
 		return backendrpc.GetKeyringResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
 	}
-	if err := s.requireLiveWorkspace(ctx, u.ID, strings.TrimSpace(req.Workspace)); err != nil {
+	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, strings.TrimSpace(req.Workspace), false)
+	if err != nil {
 		return backendrpc.GetKeyringResponse{}, err
 	}
-	v, b, ok, err := s.store.getBlobKeyring(ctx, u.ID, strings.TrimSpace(req.Workspace))
+	if err := s.requireLiveWorkspace(ctx, owner, strings.TrimSpace(req.Workspace)); err != nil {
+		return backendrpc.GetKeyringResponse{}, err
+	}
+	v, b, ok, err := s.store.getBlobKeyring(ctx, owner, strings.TrimSpace(req.Workspace))
 	if err != nil {
 		return backendrpc.GetKeyringResponse{}, status.Error(codes.Internal, err.Error())
 	}
@@ -364,6 +387,9 @@ func (s *BlobSyncService) PutKeyring(ctx context.Context, req backendrpc.PutKeyr
 	}
 	if strings.TrimSpace(req.Workspace) == "" || req.ExpectedVersion < 0 {
 		return backendrpc.PutKeyringResponse{}, status.Error(codes.InvalidArgument, "workspace and non-negative expected version are required")
+	}
+	if err := requireWorkspaceOwner(ctx, s.cfg, s.store, u.ID, req.Owner, strings.TrimSpace(req.Workspace), "change the workspace keyring"); err != nil {
+		return backendrpc.PutKeyringResponse{}, err
 	}
 	if err := s.requireLiveWorkspace(ctx, u.ID, strings.TrimSpace(req.Workspace)); err != nil {
 		return backendrpc.PutKeyringResponse{}, err
@@ -409,6 +435,9 @@ func (s *BlobSyncService) DeleteWorkspace(ctx context.Context, req backendrpc.Bl
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" {
 		return backendrpc.BlobSyncDeleteWorkspaceResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
+	}
+	if err := requireWorkspaceOwner(ctx, s.cfg, s.store, u.ID, req.Owner, ws, "delete the workspace"); err != nil {
+		return backendrpc.BlobSyncDeleteWorkspaceResponse{}, err
 	}
 	ok, err := s.store.deleteBlobWorkspace(ctx, u.ID, ws, time.Now())
 	if err != nil {
