@@ -13,6 +13,64 @@ import (
 	"github.com/monstercameron/CashFlux/internal/syncmerge"
 )
 
+// HistoryLost reports whether the server holds less than this device has
+// already synced: its head is behind the applied sequence (an emptied server,
+// head 0, or one restored to an earlier point). That takes one decision from
+// the person, not one per record.
+func HistoryLost(cursor WorkspaceCursor, page backendrpc.ListChangesResponse) bool {
+	return cursor.AppliedSeq > 0 && page.Head < cursor.AppliedSeq
+}
+
+// UploadAfterLostHistory is the "yes" to ServerHistoryLostQuestion: this
+// device's data becomes the server's again. The base is rebuilt from what the
+// server holds now, and every record this device holds differently is sent
+// through the normal path as a commit (all creates on an emptied server). A
+// record only the server holds is never deleted: it is held for a decision.
+// Earlier unsent commits and held decisions are folded in, since this device's
+// data already contains them. It does nothing unless sync is paused for this
+// decision.
+func (e *Engine) UploadAfterLostHistory(ctx context.Context) error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	cursor, err := e.loadCursor()
+	if err != nil {
+		return err
+	}
+	if !cursor.HistoryLost {
+		return nil
+	}
+	server, head, headChangeID, err := e.serverStateLocked(ctx)
+	if err != nil {
+		return err
+	}
+	actual, err := e.local.Records()
+	if err != nil {
+		return fmt.Errorf("read this device's data: %w", err)
+	}
+	w := e.newWorksetLocked(nil, nil, nil)
+	w.baseSeq, w.baseChangeID = head, headChangeID
+	have := make(map[RecordKey]json.RawMessage, len(actual))
+	for _, r := range actual {
+		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	w.takeServerAsBase(server, have)
+	n, err := w.captureUntracked(actual, true)
+	if err != nil {
+		return err
+	}
+	e.cfg.Logger.Warn("v2 uploading this device's data after the server lost its history",
+		"workspace", e.cfg.Scope.WorkspaceID, "head", head, "records", n)
+	cursor.HistoryLost = false
+	cursor.AppliedSeq, cursor.AppliedChangeID = head, headChangeID
+	cursor.SnapshotSeq, cursor.ChangesSinceSnapshot = 0, 0
+	cursor.Untracked, cursor.Replaced, cursor.AckedChangeIDs = false, false, nil
+	w.changedHeld = true
+	if err := e.commitWorksetLocked(w, &cursor, nil); err != nil {
+		return err
+	}
+	return e.syncOnceLocked(ctx)
+}
+
 // LogRolledBack reports whether the server's change log no longer contains
 // what this device last applied: its head is behind the applied sequence (an
 // emptied or restored server), or the change it holds at that sequence is a
@@ -66,16 +124,7 @@ func (w *workset) holdEveryDifference(server, actual []store.RecordRow) error {
 	for _, r := range actual {
 		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
 	}
-	for _, r := range server {
-		k := RecordKey{Table: r.Table, ID: r.ID}
-		shown := r.Value
-		if w.localize != nil {
-			if v, err := w.localize(k, r.Value, have[k]); err == nil {
-				shown = v
-			}
-		}
-		w.setBase(k, r.Value, shown)
-	}
+	w.takeServerAsBase(server, have)
 	keys := make(map[RecordKey]bool, len(have)+len(w.base))
 	for k := range have {
 		keys[k] = true
@@ -114,4 +163,19 @@ func (w *workset) holdEveryDifference(server, actual []store.RecordRow) error {
 		}
 	}
 	return nil
+}
+
+// takeServerAsBase makes the server's records the base copy, each shown the
+// way this device shows it (have holds this device's records).
+func (w *workset) takeServerAsBase(server []store.RecordRow, have map[RecordKey]json.RawMessage) {
+	for _, r := range server {
+		k := RecordKey{Table: r.Table, ID: r.ID}
+		shown := r.Value
+		if w.localize != nil {
+			if v, err := w.localize(k, r.Value, have[k]); err == nil {
+				shown = v
+			}
+		}
+		w.setBase(k, r.Value, shown)
+	}
 }

@@ -753,7 +753,53 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	return eng, true
 }
 
+// The "the server lost its history" question is asked once per page while
+// sync waits for it (historyLostPending), never twice at a time
+// (historyLostOpen), and again when the person opens the sync status.
+var historyLostAsked, historyLostOpen, historyLostPending atomic.Bool
+
+// askAboutLostHistory asks the one question a device needs answered after
+// the server lost the history it had synced. Yes uploads everything from this
+// device through the normal path; no keeps this device's data and leaves sync
+// paused, sending nothing. again asks even if it was answered before.
+func askAboutLostHistory(again bool) {
+	if !again && historyLostAsked.Load() {
+		return
+	}
+	if !historyLostOpen.CompareAndSwap(false, true) {
+		return
+	}
+	historyLostAsked.Store(true)
+	confirmModal(uistate.T("sync.historyLost.question"), false, func(yes bool) {
+		historyLostOpen.Store(false)
+		if !yes {
+			logSyncError("sync stays paused: the person kept this device's data after the server lost its history", syncengine.ErrServerHistoryLost)
+			return
+		}
+		eng, ok := ensureV2Engine()
+		if !ok {
+			historyLostAsked.Store(false)
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			if err := eng.UploadAfterLostHistory(ctx); err != nil {
+				// Asked again from the sync status, not on every retry.
+				logSyncError("uploading this device's data after the server lost its history failed", err)
+				return
+			}
+			// A later loss on this page is asked about again.
+			historyLostAsked.Store(false)
+		}()
+	})
+}
+
 func publishV2SyncStatus(snap syncengine.StatusSnapshot) {
+	historyLostPending.Store(snap.HistoryLost)
+	if snap.HistoryLost {
+		askAboutLostHistory(false)
+	}
 	cur := loadSyncStatus()
 	next := syncStatus{
 		State:     string(snap.Phase),
@@ -976,7 +1022,7 @@ func replaceSampleThroughEngine(eng *syncengine.Engine) {
 			return
 		}
 		noteBlobSyncAvailable()
-		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords) {
+		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords, probe.LostHistory) {
 		case syncstate.SampleClonesServer:
 			if err := eng.RequestSync(ctx); err != nil {
 				logSyncError("sample replacement clone failed", err)

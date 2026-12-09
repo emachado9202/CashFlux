@@ -97,6 +97,9 @@ func (s *SyncService) GetWorkspaceRPC(ctx context.Context, req backendrpc.GetWor
 
 func (s *SyncService) PutWorkspaceRPC(ctx context.Context, req backendrpc.PutWorkspaceRequest) (backendrpc.PutWorkspaceResponse, error) {
 	SetLogScope(ctx, LogScope{WorkspaceID: req.Workspace.ID, DeviceID: req.Workspace.DeviceID})
+	if err := s.refuseWholeCopyOverRecordSync(ctx, req); err != nil {
+		return backendrpc.PutWorkspaceResponse{}, err
+	}
 	clientUpdatedAt, err := parseOptionalRPCTime(req.ClientUpdatedAt)
 	if err != nil {
 		return backendrpc.PutWorkspaceResponse{}, err
@@ -404,4 +407,32 @@ func (s *SyncService) guardDestructiveWrite(ctx context.Context, workspaceID str
 	// caller may legitimately retry it with Force once a person has confirmed.
 	return status.Errorf(codes.FailedPrecondition,
 		"refusing a destructive sync: %s. Confirm in the app to replace it anyway.", verdict.Reason)
+}
+
+// errWholeCopyRefused refuses a current client's whole-copy push to a
+// workspace that syncs record by record.
+var errWholeCopyRefused = errors.New("whole-copy-refused: this workspace syncs record by record; a whole copy is never written over it")
+
+// refuseWholeCopyOverRecordSync keeps whole-copy (v1) pushes off a workspace
+// closed to older clients: one without the current-client marker is told to
+// update the app, and a marked one may change the workspace's details but
+// never write a dataset. Nothing is written before the refusal.
+func (s *SyncService) refuseWholeCopyOverRecordSync(ctx context.Context, req backendrpc.PutWorkspaceRequest) error {
+	user, err := syncUser(ctx)
+	if err != nil {
+		return err
+	}
+	closed, err := s.store.workspaceRequiresCurrentClient(ctx, user.ID, strings.TrimSpace(req.Workspace.ID))
+	if err != nil {
+		return err
+	}
+	switch {
+	case !closed:
+		return nil
+	case req.ClientProtocol < backendrpc.ClientProtocolRecordSync:
+		return status.Error(codes.FailedPrecondition, errClientUpgradeRequired.Error())
+	case len(req.Dataset) > 0:
+		return status.Error(codes.FailedPrecondition, errWholeCopyRefused.Error())
+	}
+	return nil
 }

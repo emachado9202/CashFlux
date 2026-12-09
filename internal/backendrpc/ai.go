@@ -181,6 +181,11 @@ type PutWorkspaceRequest struct {
 	// every push forever. A missing field selects the legacy timestamp rule for
 	// older clients; an explicit zero represents a create based on no workspace.
 	BaseVersion int64 `json:"baseVersion"`
+	// ClientProtocol is ClientProtocolRecordSync from a current client. A
+	// workspace closed to older clients accepts from a current client only a
+	// push without a dataset: a whole copy is never written over record-level
+	// history, by any client.
+	ClientProtocol int `json:"clientProtocol,omitempty"`
 	// BaseVersionSet distinguishes a modern explicit version zero (a create
 	// based on an empty server state) from an older peer that omitted the field.
 	BaseVersionSet bool `json:"-"`

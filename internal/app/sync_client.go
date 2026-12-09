@@ -1250,6 +1250,7 @@ func flushBackendSyncQueue() {
 			if meta := loadSyncMeta(item.WorkspaceID); strings.TrimSpace(meta.UpdatedAt) == "" && strings.TrimSpace(item.Name) != "" {
 				var ensured backendrpc.PutWorkspaceResponse
 				if err := invokeAuthed(ctx, pr, backendrpc.MethodSyncPutWorkspace, backendrpc.PutWorkspaceRequest{
+					ClientProtocol: backendrpc.ClientProtocolRecordSync,
 					Workspace: backendrpc.Workspace{
 						ID:       item.WorkspaceID,
 						Name:     item.Name,
@@ -2140,6 +2141,7 @@ var hostedPullWorkspaceRPC func(context.Context, prefs.Prefs, backendrpc.GetWork
 var hostedPushWorkspaceRPC func(context.Context, prefs.Prefs, backendrpc.PutWorkspaceRequest, *backendrpc.PutWorkspaceResponse) error
 
 func pushWorkspaceRPC(ctx context.Context, pr prefs.Prefs, req backendrpc.PutWorkspaceRequest, resp *backendrpc.PutWorkspaceResponse) error {
+	req.ClientProtocol = backendrpc.ClientProtocolRecordSync
 	if hostedPushWorkspaceRPC != nil {
 		return hostedPushWorkspaceRPC(ctx, pr, req, resp)
 	}

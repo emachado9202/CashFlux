@@ -263,7 +263,7 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 		}
 		batch[i] = storedChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Blob: c.Blob}
 	}
-	cond := headCondition{Enforce: req.RequireHead || req.ExpectedHead > 0, Expected: req.ExpectedHead}
+	cond := headCondition{Enforce: req.RequireHead || req.ExpectedHead > 0, Expected: req.ExpectedHead, Current: req.ClientProtocol >= backendrpc.ClientProtocolRecordSync}
 	seqs, err := s.store.appendBlobChanges(ctx, owner, ws, u.ID, batch, cond, time.Now().UTC())
 	if err != nil {
 		return backendrpc.AppendChangesResponse{}, mapBlobSyncError(err)
@@ -288,6 +288,18 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
+	// An older app reading a workspace closed to it would treat every other
+	// device's change as a conflict with its whole copy and churn (archives,
+	// a rewritten queue) on each read. It is told to update instead.
+	if req.ClientProtocol < backendrpc.ClientProtocolRecordSync {
+		closed, err := s.store.workspaceRequiresCurrentClient(ctx, owner, ws)
+		if err != nil {
+			return backendrpc.ListChangesResponse{}, mapBlobSyncError(err)
+		}
+		if closed {
+			return backendrpc.ListChangesResponse{}, status.Error(codes.FailedPrecondition, errClientUpgradeRequired.Error())
+		}
+	}
 	limit := req.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 250
@@ -306,7 +318,11 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	for _, c := range changes {
 		out = append(out, backendrpc.BlobChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Seq: c.Seq, Blob: c.Blob, AuthorUserID: c.AuthorUserID})
 	}
-	return backendrpc.ListChangesResponse{Changes: out, Head: head, SinceChangeID: sinceID}, nil
+	had, err := s.store.blobWorkspaceHadRecords(ctx, owner, ws)
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, mapBlobSyncError(err)
+	}
+	return backendrpc.ListChangesResponse{Changes: out, Head: head, SinceChangeID: sinceID, HadRecords: had}, nil
 }
 
 // PutSnapshot stores an advancing opaque snapshot and prunes eligible old log entries.
@@ -342,7 +358,8 @@ func (s *BlobSyncService) PutSnapshot(ctx context.Context, req backendrpc.PutSna
 	if days <= 0 {
 		days = 30
 	}
-	ok, err := s.store.putBlobSnapshot(ctx, owner, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, time.Duration(days)*24*time.Hour, time.Now().UTC())
+	current := req.ClientProtocol >= backendrpc.ClientProtocolRecordSync
+	ok, err := s.store.putBlobSnapshot(ctx, owner, strings.TrimSpace(req.Workspace), req.CoversSeq, req.Blob, current, time.Duration(days)*24*time.Hour, time.Now().UTC())
 	if err != nil {
 		return backendrpc.PutSnapshotResponse{}, mapBlobSyncError(err)
 	}

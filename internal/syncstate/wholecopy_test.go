@@ -46,6 +46,8 @@ func TestDecideHostedFirstOpen(t *testing.T) {
 	}{
 		{"older server", HostedFirstOpenProbe{Support: BlobSyncMissing, HasRecords: true, CanRead: true}, HostedOpenWholeCopy},
 		{"empty record log", HostedFirstOpenProbe{Support: BlobSyncAvailable}, HostedOpenLegacyCopy},
+		{"record log that lost its history", HostedFirstOpenProbe{Support: BlobSyncAvailable, LostHistory: true}, HostedOpenHistoryLost},
+		{"records after a loss", HostedFirstOpenProbe{Support: BlobSyncAvailable, HasRecords: true, LostHistory: true, CanRead: true}, HostedOpenThroughEngine},
 		{"records, passcode unknown", HostedFirstOpenProbe{Support: BlobSyncAvailable, HasRecords: true}, HostedOpenAskPasscode},
 		{"records, readable", HostedFirstOpenProbe{Support: BlobSyncAvailable, HasRecords: true, CanRead: true}, HostedOpenThroughEngine},
 	}
@@ -60,19 +62,21 @@ func TestDecideHostedFirstOpen(t *testing.T) {
 
 func TestSampleDeviceNeverUploadsTheSample(t *testing.T) {
 	cases := []struct {
-		name       string
-		appliedSeq int64
-		hasRecords bool
-		want       SampleDeviceRoute
+		name        string
+		appliedSeq  int64
+		hasRecords  bool
+		lostHistory bool
+		want        SampleDeviceRoute
 	}{
-		{"server has the household: clone it", 0, true, SampleClonesServer},
-		{"record log empty: take the older copy once", 0, false, SampleTakesLegacyCopy},
-		{"already synced: the sample stays", 4, true, SampleStays},
-		{"already synced, server empty: the sample stays", 4, false, SampleStays},
+		{"server has the household: clone it", 0, true, false, SampleClonesServer},
+		{"record log empty: take the older copy once", 0, false, false, SampleTakesLegacyCopy},
+		{"record log lost its history: never seed it", 0, false, true, SampleStays},
+		{"already synced: the sample stays", 4, true, false, SampleStays},
+		{"already synced, server empty: the sample stays", 4, false, false, SampleStays},
 	}
 	for _, tc := range cases {
-		if got := DecideSampleDevice(tc.appliedSeq, tc.hasRecords); got != tc.want {
-			t.Errorf("%s: DecideSampleDevice(%d, %v) = %v, want %v", tc.name, tc.appliedSeq, tc.hasRecords, got, tc.want)
+		if got := DecideSampleDevice(tc.appliedSeq, tc.hasRecords, tc.lostHistory); got != tc.want {
+			t.Errorf("%s: DecideSampleDevice(%d, %v, %v) = %v, want %v", tc.name, tc.appliedSeq, tc.hasRecords, tc.lostHistory, got, tc.want)
 		}
 	}
 }

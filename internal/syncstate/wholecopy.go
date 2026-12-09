@@ -61,6 +61,10 @@ const (
 	HostedOpenLegacyCopy
 	// HostedOpenWholeCopy is the older server path (no record-level sync).
 	HostedOpenWholeCopy
+	// HostedOpenHistoryLost loads and sends nothing: the record log once had
+	// records and has none now, so the older whole copy may be stale. The
+	// person opens the household on a device that has it instead.
+	HostedOpenHistoryLost
 )
 
 // HostedFirstOpenProbe is what a cipher-free look at the server found.
@@ -69,6 +73,10 @@ type HostedFirstOpenProbe struct {
 	Support BlobSyncSupport
 	// HasRecords is true when the record-level log or snapshot holds anything.
 	HasRecords bool
+	// LostHistory is true when the record-level log once held records (its
+	// head is past 0, or the server says it had records) though it holds
+	// none now.
+	LostHistory bool
 	// CanRead is true when this device holds the passcode the household is
 	// sealed with.
 	CanRead bool
@@ -79,6 +87,8 @@ func DecideHostedFirstOpen(p HostedFirstOpenProbe) HostedFirstOpenRoute {
 	switch {
 	case p.Support == BlobSyncMissing:
 		return HostedOpenWholeCopy
+	case !p.HasRecords && p.LostHistory:
+		return HostedOpenHistoryLost
 	case !p.HasRecords:
 		return HostedOpenLegacyCopy
 	case !p.CanRead:
@@ -105,13 +115,16 @@ const (
 // DecideSampleDevice picks the route for a device showing the sample. The
 // sample is never uploaded: a device that has already synced record by record
 // (appliedSeq > 0) and somehow shows the sample again stays as it is, since
-// syncing it would send the sample's records as edits.
-func DecideSampleDevice(appliedSeq int64, serverHasRecords bool) SampleDeviceRoute {
+// syncing it would send the sample's records as edits. A record log that lost
+// its history is never seeded from the older whole copy either.
+func DecideSampleDevice(appliedSeq int64, serverHasRecords, lostHistory bool) SampleDeviceRoute {
 	switch {
 	case appliedSeq > 0:
 		return SampleStays
 	case serverHasRecords:
 		return SampleClonesServer
+	case lostHistory:
+		return SampleStays
 	default:
 		return SampleTakesLegacyCopy
 	}

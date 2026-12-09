@@ -484,12 +484,14 @@ const (
 	// serverStateGuarded is exact, but refuses a copy that would remove most
 	// of the workspace. Used for a compacted snapshot.
 	serverStateGuarded
-	// serverStateHoldDeletes applies the copy's creates and edits, and holds
-	// every record it lacks as a conflict for the user to decide. Used for a
-	// whole copy in the change log: an older app version uploads its entire
-	// view of the household, so a missing record says only that the device
-	// had not seen it (or had an older copy), not that anyone deleted it.
-	serverStateHoldDeletes
+	// serverStateHoldDifferences applies only the copy's new records, and
+	// holds every other difference for the user to decide: a record it lacks
+	// (a delete) and a record it holds differently (an edit). Used for a whole
+	// copy in the change log: an older app version uploads its entire view of
+	// the household without knowing what is on the server, so a missing record
+	// says only that the device had not seen it, and a different value may be
+	// an older one overwriting newer work.
+	serverStateHoldDifferences
 )
 
 // applyServerState treats a whole server copy (a snapshot batch or a
@@ -518,13 +520,19 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, mode
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	for _, k := range keys {
 		theirs, present := next[k]
-		if !present && mode == serverStateHoldDeletes {
+		if !present && mode == serverStateHoldDifferences {
 			if err := w.holdIncomingDelete(k, meta); err != nil {
 				return err
 			}
 			continue
 		}
 		if syncmerge.Equal(theirs, w.base[k]) {
+			continue
+		}
+		if mode == serverStateHoldDifferences {
+			if err := w.holdIncomingEdit(k, theirs, meta); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := w.applyRemote(k, theirs, meta); err != nil {
@@ -561,6 +569,61 @@ func (w *workset) holdIncomingDelete(k RecordKey, meta remoteMeta) error {
 	}
 	w.changedHeld = true
 	return w.autoResolveHeld(w.held[k])
+}
+
+// holdIncomingEdit takes a whole copy's different value for an existing
+// record into the base copy without changing this device's record: it becomes
+// a held edit-edit conflict naming the fields that differ. A record the copy
+// adds (one the base lacks) arrives as usual, and a record this device is
+// itself changing, or that already waits for a decision, goes through the
+// normal merge.
+func (w *workset) holdIncomingEdit(k RecordKey, theirs json.RawMessage, meta remoteMeta) error {
+	_, held := w.held[k]
+	_, _, _, pending := w.pending(k)
+	before := w.local(k)
+	if held || pending || before == nil || w.base[k] == nil {
+		return w.applyRemote(k, theirs, meta)
+	}
+	if err := w.applyRemote(k, theirs, meta); err != nil {
+		return err
+	}
+	shown := w.serverView(k)
+	if syncmerge.Equal(shown, before) {
+		return nil
+	}
+	w.held[k] = &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditEdit,
+		Base: before, Ours: before, Theirs: shown, AutoMerged: before,
+		ConflictingFields: differingFields(before, shown),
+		TheirsChangedAt:   meta.At, TheirsSeq: meta.Seq,
+		TheirsDevice: meta.DeviceID, TheirsAuthorID: meta.AuthorID,
+	}
+	w.changedHeld = true
+	return w.autoResolveHeld(w.held[k])
+}
+
+// differingFields lists, sorted, the top-level fields whose values differ
+// between two records (nil when either is not a JSON object).
+func differingFields(a, b json.RawMessage) []string {
+	var am, bm map[string]json.RawMessage
+	if json.Unmarshal(a, &am) != nil || json.Unmarshal(b, &bm) != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range []map[string]json.RawMessage{am, bm} {
+		for f := range m {
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			if !syncmerge.Equal(am[f], bm[f]) {
+				out = append(out, f)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // checkRowLoss refuses a whole server copy that would delete a large share of

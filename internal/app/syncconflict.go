@@ -17,6 +17,11 @@ var syncConflictHandle interface {
 
 // openSyncConflict opens review without choosing or replacing either copy.
 func openSyncConflict() {
+	// Sync waits for one answer, not a record-by-record review.
+	if historyLostPending.Load() {
+		askAboutLostHistory(true)
+		return
+	}
 	if syncConflictHandle != nil {
 		syncConflictHandle.Set(true)
 	}

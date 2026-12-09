@@ -3,11 +3,14 @@
 package syncengine
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/syncconflict"
+	"github.com/monstercameron/CashFlux/internal/syncstate"
 )
 
 // rollbackTo restores the server's log to how it was at seq, as a backup
@@ -64,35 +67,62 @@ func TestLogRolledBack(t *testing.T) {
 	}
 }
 
-// TestEmptiedServerIsNotReseededSilently pins M4: a server that comes back
-// empty under a device that had synced is a rollback, not a first device.
-// The device uploads nothing and holds its household for a decision.
-func TestEmptiedServerIsNotReseededSilently(t *testing.T) {
-	server, _, b := twoDevices(t)
-	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-unsent", "Not sent yet") })
-	server.rollbackTo(testScope.WorkspaceID, 0)
-	b.sync()
-	if ids := server.logIDs(testScope.WorkspaceID); len(ids) != 0 {
-		t.Fatalf("B reseeded the emptied server with %d batches", len(ids))
-	}
-	if len(b.outbox()) != 0 {
-		t.Fatal("commits based on the lost history are still waiting to be sent")
-	}
-	if !b.has("categories", "cat-unsent") || !b.has("accounts", "acc-1") {
-		t.Fatal("B's data was removed")
-	}
-	heldIDs := map[string]syncconflict.Kind{}
-	for _, h := range b.held() {
-		heldIDs[h.ID] = h.Kind
-	}
-	for _, id := range []string{"acc-1", "cat-1", "tx-1", "cat-unsent"} {
-		if heldIDs[id] != syncconflict.KindEditDelete {
-			t.Fatalf("%s held as %q, want an add-this decision; held=%v", id, heldIDs[id], heldIDs)
-		}
-	}
-	b.sync()
-	if ids := server.logIDs(testScope.WorkspaceID); len(ids) != 0 {
-		t.Fatal("a second cycle uploaded what is waiting for a decision")
+// TestServerThatLostItsHistoryAsksOneQuestion pins M4 and the follow-up: a
+// server that comes back holding less than a device synced (emptied, or
+// restored to an earlier point with nothing written since) is one decision,
+// not one per record. Until the person answers, nothing is sent and nothing
+// on the device changes; "yes" sends everything through the normal path.
+func TestServerThatLostItsHistoryAsksOneQuestion(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		to   func(server *memBlobSyncServer) int64
+	}{
+		{name: "emptied server", to: func(*memBlobSyncServer) int64 { return 0 }},
+		{name: "server restored to an earlier point", to: func(s *memBlobSyncServer) int64 { return 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, a, b := twoDevices(t)
+			a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed before the loss") })
+			a.sync()
+			b.sync()
+			b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-unsent", "Not sent yet") })
+			restored := tc.to(server)
+			server.rollbackTo(testScope.WorkspaceID, restored)
+			logBefore := len(server.logIDs(testScope.WorkspaceID))
+			for i := 0; i < 2; i++ {
+				err := b.engine.SyncOnce(context.Background())
+				if !errors.Is(err, ErrServerHistoryLost) {
+					t.Fatalf("cycle %d: err = %v, want ErrServerHistoryLost", i, err)
+				}
+			}
+			st := b.engine.Status()
+			if !st.HistoryLost || st.Message != ServerHistoryLostQuestion {
+				t.Fatalf("status = %+v, want the one question", st)
+			}
+			if got := len(server.logIDs(testScope.WorkspaceID)); got != logBefore {
+				t.Fatalf("B sent %d batches before the person answered", got-logBefore)
+			}
+			if len(b.held()) != 0 {
+				t.Fatalf("B held %d records instead of asking once", len(b.held()))
+			}
+			if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Renamed before the loss" || !b.has("categories", "cat-unsent") {
+				t.Fatal("B's data changed before the person answered")
+			}
+			if err := b.engine.UploadAfterLostHistory(context.Background()); err != nil {
+				t.Fatalf("UploadAfterLostHistory: %v", err)
+			}
+			if st := b.engine.Status(); st.HistoryLost || st.Phase != syncstate.PhaseSynced {
+				t.Fatalf("after yes, status = %+v", st)
+			}
+			if len(b.held()) != 0 || len(b.outbox()) != 0 {
+				t.Fatalf("after yes: held %d, unsent %d", len(b.held()), len(b.outbox()))
+			}
+			d := newDevice(t, server, "D", fresh)
+			d.sync()
+			if acc, _, _ := d.local.db.GetAccount("acc-1"); acc.Name != "Renamed before the loss" || !d.has("categories", "cat-unsent") || !d.has("transactions", "tx-1") {
+				t.Fatal("a new device did not get everything B uploaded")
+			}
+		})
 	}
 }
 
@@ -152,4 +182,39 @@ func keysOf(m map[string]*HeldConflict) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// After "yes", a record only the restored server holds (this device deleted
+// it, unsent, before the loss) is held for a decision, never deleted.
+func TestUploadAfterLostHistoryHoldsWhatOnlyTheServerHas(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed before the loss") })
+	a.sync()
+	b.sync()
+	b.edit(func(db *store.SQLiteStore) error {
+		_, err := db.DeleteCategory("cat-1")
+		return err
+	})
+	server.rollbackTo(testScope.WorkspaceID, 1)
+	if err := b.engine.SyncOnce(context.Background()); !errors.Is(err, ErrServerHistoryLost) {
+		t.Fatalf("err = %v, want ErrServerHistoryLost", err)
+	}
+	deletesBefore := len(deletesFrom(t, server, "B"))
+	if err := b.engine.UploadAfterLostHistory(context.Background()); err != nil {
+		t.Fatalf("UploadAfterLostHistory: %v", err)
+	}
+	if got := len(deletesFrom(t, server, "B")); got != deletesBefore {
+		t.Fatalf("B sent %d deletions after the loss", got-deletesBefore)
+	}
+	if held := b.held(); len(held) != 1 || held[0].ID != "cat-1" {
+		t.Fatalf("held = %+v, want cat-1 held for a decision", held)
+	}
+	d := newDevice(t, server, "d", fresh)
+	d.sync()
+	if !d.has("categories", "cat-1") {
+		t.Fatal("the server lost cat-1")
+	}
+	if acc, _, _ := d.local.db.GetAccount("acc-1"); acc.Name != "Renamed before the loss" {
+		t.Fatalf("B's edit was not uploaded: %q", acc.Name)
+	}
 }

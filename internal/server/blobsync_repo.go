@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/monstercameron/CashFlux/internal/backendrpc"
 )
 
 // formatSortableTime formats UTC timestamps with fixed-width nanoseconds so
@@ -37,6 +39,8 @@ type headCondition struct {
 	// Expected is the head (last assigned seq, 0 for an empty log) the
 	// caller based its batch on.
 	Expected int64
+	// Current is true for a request marked ClientProtocolRecordSync.
+	Current bool
 }
 
 // errHeadMoved reports that a conditional append found the workspace head
@@ -49,15 +53,20 @@ func (e errHeadMoved) Error() string {
 	return fmt.Sprintf("head-moved: head=%d", e.Head)
 }
 
-// errClientUpgradeRequired refuses an unconditional append to a workspace
-// that a git-like client has already written to. Such an append comes from
-// an older app version, which uploads its whole copy without knowing what is
+// errClientUpgradeRequired refuses a write from an older app version (a
+// request without the ClientProtocolRecordSync marker) to a workspace flagged
+// head_checked. Such a client uploads its whole copy without knowing what is
 // on the server: exactly how a stale device erased other devices' work.
 var errClientUpgradeRequired = errors.New("client-upgrade-required: this workspace is synced by a newer CashFlux; update the app on this device")
 
-// migrateTo24 adds ws_head.head_checked, set once a client appends with a
-// head check. Existing workspaces start at 0, so older clients keep working
-// until a newer one has written to the workspace.
+// migrateTo24 adds ws_head.head_checked and flags EVERY existing workspace,
+// including one that so far exists only as a whole-copy (v1) workspace: from
+// this version on only current clients may write to them, and an older app
+// is told to update. A workspace created later starts flagged when a current
+// client creates it. ws_snapshot.client_protocol records which snapshots a
+// current client wrote, so log pruning never trusts an older client's one.
+// ws_head.had_records, never cleared, records that the log ever held a
+// change, so a log that is empty now can be told apart from a new one.
 func (s *Store) migrateTo24() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -71,6 +80,33 @@ func (s *Store) migrateTo24() error {
 	if present == 0 {
 		if _, err := tx.Exec(`ALTER TABLE ws_head ADD COLUMN head_checked INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("server store: migrate v24 add head_checked: %w", err)
+		}
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ws_snapshot') WHERE name='client_protocol'`).Scan(&present); err != nil {
+		return fmt.Errorf("server store: migrate v24 inspect ws_snapshot: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE ws_snapshot ADD COLUMN client_protocol INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("server store: migrate v24 add client_protocol: %w", err)
+		}
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ws_head') WHERE name='had_records'`).Scan(&present); err != nil {
+		return fmt.Errorf("server store: migrate v24 inspect had_records: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE ws_head ADD COLUMN had_records INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("server store: migrate v24 add had_records: %w", err)
+		}
+	}
+	for _, stmt := range []string{
+		`UPDATE ws_head SET head_checked = 1`,
+		`UPDATE ws_head SET had_records = 1 WHERE next_seq > 1`,
+		`INSERT INTO ws_head(user_id, workspace_id, next_seq, head_checked)
+		 SELECT w.user_id, w.id, 1, 1 FROM workspaces w
+		 WHERE w.deleted = 0 AND NOT EXISTS (SELECT 1 FROM ws_head h WHERE h.user_id = w.user_id AND h.workspace_id = w.id)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("server store: migrate v24 flag workspaces: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -113,7 +149,12 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		return nil, errWorkspaceDeleted
 	}
 	if err == sql.ErrNoRows {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO ws_head(user_id,workspace_id,next_seq) VALUES(?,?,1)`, userID, workspaceID); err != nil {
+		// A current client's new workspace is flagged from its first write.
+		created := 0
+		if cond.Current || cond.Enforce {
+			created = 1
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO ws_head(user_id,workspace_id,next_seq,head_checked) VALUES(?,?,1,?)`, userID, workspaceID, created); err != nil {
 			return nil, fmt.Errorf("blob sync: create workspace head: %w", err)
 		}
 	}
@@ -137,7 +178,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		fresh[i] = true
 		anyFresh = true
 	}
-	if anyFresh && !cond.Enforce && headChecked != 0 {
+	if anyFresh && !cond.Current && headChecked != 0 {
 		return nil, errClientUpgradeRequired
 	}
 	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
@@ -158,10 +199,10 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 	}
 	if advanced {
 		checked := headChecked
-		if cond.Enforce {
+		if cond.Enforce || cond.Current {
 			checked = 1
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=? WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
+		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=?, had_records=1 WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
 			return nil, fmt.Errorf("blob sync: advance sequence: %w", err)
 		}
 	}
@@ -220,7 +261,40 @@ func (s *Store) blobChangeIDAt(ctx context.Context, userID, workspaceID string, 
 	return id, nil
 }
 
-func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string, covers int64, blob []byte, retention time.Duration, now time.Time) (bool, error) {
+// blobWorkspaceHadRecords reports whether userID's workspace log has ever
+// held a change.
+func (s *Store) blobWorkspaceHadRecords(ctx context.Context, userID, workspaceID string) (bool, error) {
+	var had int
+	err := s.db.QueryRowContext(ctx, `SELECT had_records FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&had)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("blob sync: read record history: %w", err)
+	}
+	return had != 0, nil
+}
+
+// workspaceRequiresCurrentClient reports whether userID's workspace is closed
+// to older clients (head_checked); a workspace with no record log is not.
+func (s *Store) workspaceRequiresCurrentClient(ctx context.Context, userID, workspaceID string) (bool, error) {
+	var checked int
+	err := s.db.QueryRowContext(ctx, `SELECT head_checked FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&checked)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("blob sync: read upgrade flag: %w", err)
+	}
+	return checked != 0, nil
+}
+
+// putBlobSnapshot stores a snapshot and prunes old log entries. A snapshot
+// without the current-client marker is refused on a workspace closed to
+// older clients. Pruning never drops a log entry above the newest snapshot a
+// current client wrote, so an older client's snapshot (accepted only on a
+// workspace still open to it) can never stand in for the log.
+func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string, covers int64, blob []byte, current bool, retention time.Duration, now time.Time) (bool, error) {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return false, fmt.Errorf("blob sync: acquire snapshot connection: %w", err)
@@ -235,9 +309,9 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
 		}
 	}()
-	var head int64
+	var head, headChecked int64
 	var deleted string
-	err = conn.QueryRowContext(ctx, `SELECT next_seq-1,deleted_at FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&head, &deleted)
+	err = conn.QueryRowContext(ctx, `SELECT next_seq-1,deleted_at,head_checked FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&head, &deleted, &headChecked)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -247,6 +321,9 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 	if deleted != "" {
 		return false, errWorkspaceDeleted
 	}
+	if headChecked != 0 && !current {
+		return false, errClientUpgradeRequired
+	}
 	var max int64
 	err = conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(covers_seq),0) FROM ws_snapshot WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&max)
 	if err != nil {
@@ -255,15 +332,23 @@ func (s *Store) putBlobSnapshot(ctx context.Context, userID, workspaceID string,
 	if covers <= max || covers > head {
 		return false, nil
 	}
-	if _, err := conn.ExecContext(ctx, `INSERT INTO ws_snapshot(user_id,workspace_id,covers_seq,created_at,blob) VALUES(?,?,?,?,?)`, userID, workspaceID, covers, formatSortableTime(now), blob); err != nil {
+	protocol := 0
+	if current {
+		protocol = backendrpc.ClientProtocolRecordSync
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO ws_snapshot(user_id,workspace_id,covers_seq,created_at,blob,client_protocol) VALUES(?,?,?,?,?,?)`, userID, workspaceID, covers, formatSortableTime(now), blob, protocol); err != nil {
 		return false, fmt.Errorf("blob sync: put snapshot: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, `DELETE FROM ws_snapshot WHERE user_id=? AND workspace_id=? AND covers_seq NOT IN (SELECT covers_seq FROM ws_snapshot WHERE user_id=? AND workspace_id=? ORDER BY covers_seq DESC LIMIT 3)`, userID, workspaceID, userID, workspaceID); err != nil {
 		return false, fmt.Errorf("blob sync: prune snapshots: %w", err)
 	}
-	if retention > 0 {
+	var trusted int64
+	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(covers_seq),0) FROM ws_snapshot WHERE user_id=? AND workspace_id=? AND client_protocol>=?`, userID, workspaceID, backendrpc.ClientProtocolRecordSync).Scan(&trusted); err != nil {
+		return false, fmt.Errorf("blob sync: read trusted snapshot: %w", err)
+	}
+	if retention > 0 && trusted > 0 {
 		cutoff := formatSortableTime(now.Add(-retention))
-		if _, err := conn.ExecContext(ctx, `DELETE FROM change_log WHERE user_id=? AND workspace_id=? AND seq<=? AND created_at<?`, userID, workspaceID, covers, cutoff); err != nil {
+		if _, err := conn.ExecContext(ctx, `DELETE FROM change_log WHERE user_id=? AND workspace_id=? AND seq<=? AND created_at<?`, userID, workspaceID, min(covers, trusted), cutoff); err != nil {
 			return false, fmt.Errorf("blob sync: prune changes: %w", err)
 		}
 	}

@@ -32,6 +32,11 @@ var (
 	// ErrHeadMoved means the server refused an append because another device
 	// appended first; the device pulls, rebases and tries again.
 	ErrHeadMoved = errors.New("syncengine: head-moved")
+	// ErrServerHistoryLost means the server holds less than this device
+	// already synced (it was emptied, or restored to an earlier point). Sync
+	// stays paused, sending and changing nothing, until the person answers
+	// ServerHistoryLostQuestion; yes is UploadAfterLostHistory.
+	ErrServerHistoryLost = errors.New("syncengine: the server lost this workspace's history")
 	// ErrNoSuchConflict means a resolution named a record that is not waiting
 	// for a decision.
 	ErrNoSuchConflict = errors.New("syncengine: that record is not waiting for a decision")
@@ -50,7 +55,14 @@ type StatusSnapshot struct {
 	LastSyncedAt time.Time           `json:"lastSyncedAt,omitempty"`
 	Message      string              `json:"message,omitempty"`
 	NextRetryAt  time.Time           `json:"nextRetryAt,omitempty"`
+	// HistoryLost is true while sync waits for the answer to
+	// ServerHistoryLostQuestion.
+	HistoryLost bool `json:"historyLost,omitempty"`
 }
+
+// ServerHistoryLostQuestion is the one decision a device asks for when the
+// server lost the history it had synced.
+const ServerHistoryLostQuestion = "The server lost its history. Upload everything from this device?"
 
 // Transport abstracts the cashflux.v2.BlobSync RPC surface.
 type Transport interface {
@@ -233,7 +245,7 @@ func New(cfg Config, transport Transport, cipher Cipher, local LocalDataset, sta
 	}
 	return &Engine{
 		cfg:       cfg,
-		transport: transport,
+		transport: currentClientTransport{transport},
 		cipher:    cipher,
 		local:     local,
 		state:     state,
@@ -499,6 +511,10 @@ func (e *Engine) syncOnceLocked(ctx context.Context) error {
 		e.setStatus(StatusSnapshot{Phase: syncstate.PhaseOffline, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, false)
 		return ErrOffline
 	}
+	if cursor.HistoryLost {
+		// Paused until the person answers; nothing is read or sent.
+		return e.recordFailureLocked(cursor, ErrServerHistoryLost)
+	}
 	// Records still waiting for a decision keep saying so while a cycle runs.
 	e.setStatus(StatusSnapshot{Phase: syncstate.PhaseSyncing, Pending: pending, Conflicts: len(held), AppliedSeq: cursor.AppliedSeq, Message: ConflictsMessage(len(held))}, true)
 
@@ -625,14 +641,18 @@ func (e *Engine) recordFailureLocked(cursor WorkspaceCursor, err error) error {
 		e.runMu.Unlock()
 		nextRetry = e.cfg.Now().Add(delay)
 	}
-	e.setStatus(StatusSnapshot{
+	status := StatusSnapshot{
 		Phase:       phase,
 		Pending:     pendingCount(OutboxForScope(outbox, e.cfg.Scope)),
 		Conflicts:   len(held),
 		AppliedSeq:  cursor.AppliedSeq,
 		Message:     err.Error(),
 		NextRetryAt: nextRetry,
-	}, true)
+	}
+	if errors.Is(err, ErrServerHistoryLost) {
+		status.Message, status.HistoryLost = ServerHistoryLostQuestion, true
+	}
+	e.setStatus(status, true)
 	return err
 }
 
@@ -661,6 +681,8 @@ func classifySyncError(err error) syncstate.SyncPhase {
 		return syncstate.PhaseIdentityUnknown
 	case errors.Is(err, ErrOffline):
 		return syncstate.PhaseOffline
+	case errors.Is(err, ErrServerHistoryLost):
+		return syncstate.PhaseConflict
 	default:
 		return syncstate.PhaseError
 	}
@@ -802,6 +824,15 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 	if err != nil {
 		return 0, fmt.Errorf("list v2 changes: %w", err)
 	}
+	if HistoryLost(*cursor, firstPage) {
+		e.cfg.Logger.Warn("v2 server holds less than this device synced; pausing for the person's decision",
+			"workspace", e.cfg.Scope.WorkspaceID, "appliedSeq", cursor.AppliedSeq, "head", firstPage.Head)
+		cursor.HistoryLost = true
+		if err := e.state.SaveCursor(*cursor); err != nil {
+			return 0, err
+		}
+		return 0, ErrServerHistoryLost
+	}
 	if LogRolledBack(*cursor, firstPage) {
 		return e.recloneAfterRollbackLocked(ctx, cursor)
 	}
@@ -911,13 +942,14 @@ func (e *Engine) decryptSnapshotRows(ctx context.Context, blob []byte) ([]store.
 
 // rebasePagesLocked walks the log from page onward, in order, folding this
 // device's own accepted commits and rebasing everyone else's. With
-// holdWholeCopyDeletes a whole copy in the log never deletes a record: what
-// it lacks is held for the user to decide (the shape of a stale device, or an
-// older app version, publishing its entire copy).
-func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopyDeletes bool) (int, int64, error) {
+// holdWholeCopies a whole copy in the log never deletes or overwrites a
+// record: what it lacks or holds differently waits for the user to decide
+// (the shape of a stale device, or an older app version, publishing its
+// entire copy); only the records it adds arrive.
+func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopies bool) (int, int64, error) {
 	wholeCopyMode := serverStateExact
-	if holdWholeCopyDeletes {
-		wholeCopyMode = serverStateHoldDeletes
+	if holdWholeCopies {
+		wholeCopyMode = serverStateHoldDifferences
 	}
 	head := page.Head
 	pos := w.baseSeq
