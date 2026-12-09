@@ -41,13 +41,13 @@ async function editPayee(page, id, value) {
 }
 
 // savedConflictCopies downloads every conflict copy saved on this device.
-async function savedConflictCopies(page) {
+async function savedConflictCopies(page, name = "Download local copy") {
   await nav(page, "/settings");
   await page.locator(".settings-page .set-tab-strip button", { hasText: "Data" }).first().click();
   const archives = page.getByTestId("sync-conflict-archives");
   if (!(await archives.isVisible({ timeout: 5_000 }).catch(() => false))) return [];
   const copies = [];
-  const buttons = archives.getByRole("button", { name: "Download local copy" });
+  const buttons = archives.getByRole("button", { name });
   for (let i = 0; i < await buttons.count(); i++) {
     const [download] = await Promise.all([page.waitForEvent("download"), buttons.nth(i).click()]);
     copies.push(JSON.parse((await readFile(await download.path())).toString("utf8")));
@@ -210,10 +210,11 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     }, { timeout: 180_000, intervals: [1000, 2000] }).toBe(true);
     const settled = await payeeOn(guestPage);
     console.log("shared: member and owner settled on the", settled, "edit");
-    if (settled === "owner") {
-      const copies = await savedConflictCopies(guestPage);
-      expect(copies.some(copy => (copy.transactions || []).some(t => t.id === sharedID && t.payee === `Guest edit ${suffix}`)), "the member's edit is kept in a saved copy").toBe(true);
-    }
+    // Whichever edit won, the member's device kept the other one: its own
+    // edit in a saved local copy, or the owner's in a saved server copy.
+    const [lostPayee, button] = settled === "owner" ? [`Guest edit ${suffix}`, "Download local copy"] : [`Owner edit ${suffix}`, "Download server preview"];
+    const copies = await savedConflictCopies(guestPage, button);
+    expect(copies.some(copy => (copy.transactions || []).some(t => t.id === sharedID && t.payee === lostPayee)), `the losing edit "${lostPayee}" is kept in a saved copy on the member's device`).toBe(true);
 
     // The owner removes the guest: the key rotates and the guest loses access.
     await openCloudSettings(app);

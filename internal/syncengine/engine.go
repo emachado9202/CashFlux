@@ -506,6 +506,14 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 	if e.cfg.LocalRevision != nil {
 		localRevision = e.cfg.LocalRevision()
 	}
+	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
+	// A joined device that has not taken a server copy yet publishes the
+	// server copy with its edits replayed over it (see Config.JoinedWorkspace),
+	// so that merged copy is what the destructive-write guard must check.
+	joinedFirstCopy := e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace() && cursor.AppliedSeq == 0 && cursor.LastSyncedHash == ""
 	localJSON, err := e.local.ExportRedactedJSON()
 	if err == nil {
 		_, err = store.Import(localJSON)
@@ -513,8 +521,13 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 	if err == nil {
 		_, err = store.Import(conflict.ServerJSON)
 	}
+	resolved := localJSON
+	var merge MergeSummary
+	if err == nil && joinedFirstCopy {
+		resolved, merge, err = MergeDatasets(localJSON, conflict.ServerJSON, conflict.PendingChanges, conflict.CollidingKeys, PreferLocal)
+	}
 	if err == nil {
-		err = CheckDestructiveGuard(conflict.ServerJSON, localJSON, false)
+		err = CheckDestructiveGuard(conflict.ServerJSON, resolved, false)
 	}
 	if err == nil {
 		err = e.cfg.PreserveConflict(ctx, conflict, localJSON)
@@ -530,10 +543,6 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 		e.setStatus(status, true)
 		return err
 	}
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
 	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
 	if cursor.LastAuthorityHash == HashBytes(localJSON) && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow {
 		conflict.LocalJSON = append(json.RawMessage(nil), localJSON...)
@@ -547,36 +556,20 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 		e.setStatus(status, true)
 		return nil
 	}
-	resolved := localJSON
-	if e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace() && cursor.AppliedSeq == 0 && cursor.LastSyncedHash == "" {
-		resolved, err = e.mergeFirstCopyLocked(conflict, localJSON)
-		if err != nil {
+	if joinedFirstCopy {
+		if err := e.local.ApplyRemoteSnapshot(resolved); err != nil {
 			status := e.Status()
 			status.Phase, status.ConflictID = syncstate.PhaseConflict, conflict.Checkpoint.ID
 			status.Message = "Your changes could not be added to the shared household yet: " + err.Error()
 			e.setStatus(status, true)
-			return err
+			return fmt.Errorf("apply the shared household with this device's edits: %w", err)
 		}
+		e.cfg.Logger.Info("added a joined device's first edits to the shared household",
+			"workspace", e.cfg.Scope.WorkspaceID, "edits", merge.LocalApplied, "collisions", merge.Collisions)
 	}
 	e.resolvingClient = true
 	defer func() { e.resolvingClient = false }()
 	return e.commitResolvedDatasetLocked(ctx, resolved, conflict.ServerHeadSeq, true)
-}
-
-// mergeFirstCopyLocked replays the edits a joined device made before its
-// first server copy onto that copy, keeps the device's version of any record
-// both sides changed, and applies the result here.
-func (e *Engine) mergeFirstCopyLocked(conflict StoredConflict, localJSON []byte) ([]byte, error) {
-	merged, summary, err := MergeDatasets(localJSON, conflict.ServerJSON, conflict.PendingChanges, conflict.CollidingKeys, PreferLocal)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.local.ApplyRemoteSnapshot(merged); err != nil {
-		return nil, fmt.Errorf("apply the shared household with this device's edits: %w", err)
-	}
-	e.cfg.Logger.Info("added a joined device's first edits to the shared household",
-		"workspace", e.cfg.Scope.WorkspaceID, "edits", summary.LocalApplied, "collisions", summary.Collisions)
-	return merged, nil
 }
 
 // Preserve the last known pending count when protected sync state cannot be

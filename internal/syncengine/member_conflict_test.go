@@ -4,6 +4,7 @@ package syncengine
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
@@ -17,11 +18,22 @@ import (
 // settles, and both people end up with the household plus the member's edit
 // (publishing the member's copy as it was would delete the household).
 func TestMemberEditBeforeFirstCopyKeepsSyncing(t *testing.T) {
-	const joined = true
+	t.Run("joined workspace merges", func(t *testing.T) { testMemberEditBeforeFirstCopy(t, true) })
+	t.Run("without the joined flag the guard still refuses", func(t *testing.T) { testMemberEditBeforeFirstCopy(t, false) })
+}
+
+func testMemberEditBeforeFirstCopy(t *testing.T, joined bool) {
 	scope := conflictcheckpoint.Scope{ServerID: "server", AccountID: "member", WorkspaceID: "workspace"}
 	server := newMemBlobSyncServer()
 	owner := newSQLiteLocalAdapter(t)
 	seedHousehold(t, owner.db)
+	// Enough records that publishing the member's copy as it was would trip
+	// the destructive-write guard.
+	for i := 0; i < 40; i++ {
+		if err := owner.db.PutTransaction(domain.Transaction{ID: fmt.Sprintf("owner-%d", i), AccountID: "acc-1", CategoryID: "cat-1", Desc: "Owner's"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ownerEngine, err := New(Config{Scope: conflictcheckpoint.Scope{ServerID: "server", AccountID: "owner", WorkspaceID: "workspace"}, DeviceID: "owner"}, server, &fakeCipher{}, owner, newMemStateStore())
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +67,20 @@ func TestMemberEditBeforeFirstCopyKeepsSyncing(t *testing.T) {
 	for i := 0; i < 3 && engine.Status().Phase != syncstate.PhaseSynced; i++ {
 		_ = engine.SyncOnce(context.Background())
 	}
+	if !joined {
+		// Publishing the member's copy as it was would delete the household:
+		// the destructive-write guard keeps the conflict open instead.
+		if phase := engine.Status().Phase; phase != syncstate.PhaseConflict {
+			t.Fatalf("phase = %q, want conflict", phase)
+		}
+		if err := ownerEngine.SyncOnce(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := owner.db.GetTransaction("owner-0"); !ok {
+			t.Fatal("the owner's household was replaced")
+		}
+		return
+	}
 	if phase := engine.Status().Phase; phase != syncstate.PhaseSynced {
 		t.Fatalf("member sync phase = %q (%s), want synced", phase, engine.Status().Message)
 	}
@@ -67,8 +93,10 @@ func TestMemberEditBeforeFirstCopyKeepsSyncing(t *testing.T) {
 	if err := ownerEngine.SyncOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := owner.db.GetTransaction("tx-1"); !ok {
-		t.Fatal("the owner's household was replaced by the member's nearly empty copy")
+	for _, id := range []string{"tx-1", "owner-39"} {
+		if _, ok, _ := owner.db.GetTransaction(id); !ok {
+			t.Fatalf("the owner's %s was lost to the member's nearly empty copy", id)
+		}
 	}
 	if _, ok, _ := owner.db.GetTransaction("member-edit"); !ok {
 		t.Fatal("the member's edit did not reach the owner")
