@@ -511,3 +511,109 @@ func TestPutAccountKeysKeepsReplacedVersions(t *testing.T) {
 		t.Fatalf("history rows after account deletion = %d, %v", n, err)
 	}
 }
+
+func TestBillingStreamsAndSuspensionForSharedWorkspaces(t *testing.T) {
+	b := newBilledFixture(t)
+	blobs := newBlobService(b.store, b.cfg)
+	for _, ws := range []struct{ owner, id string }{{b.owner, sharingTestWorkspace}, {b.editor, "mine"}} {
+		if err := b.store.PutWorkspace(Workspace{ID: ws.id, UserID: ws.owner, Name: ws.id, UpdatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := []byte("receipt")
+	streamCall := func(userID, owner, workspace, method string) error {
+		interceptor := CloudEntitlementStreamInterceptor(b.cfg, b.store)
+		if method == backendrpc.MethodBlobUploadBlob {
+			msgs := chunkedUpload(hashOf(data), workspace, int64(len(data)), "application/octet-stream", data, 8)
+			msgs[0].Header.Owner = owner
+			return interceptor(blobs, &fakeUploadStream{ctx: uploadCtx(userID), in: msgs}, &grpc.StreamServerInfo{FullMethod: method}, func(_ any, s grpc.ServerStream) error { return blobs.UploadBlob(s) })
+		}
+		stream := &downloadRecvStream{fakeDownloadStream: fakeDownloadStream{ctx: uploadCtx(userID)}, req: backendrpc.DownloadBlobRequest{Hash: hashOf(data), WorkspaceID: workspace, Owner: owner}}
+		return interceptor(blobs, stream, &grpc.StreamServerInfo{FullMethod: method}, blobDownloadBlobHandler)
+	}
+
+	// An unentitled caller's own workspace keeps the rich billing rejection.
+	wantCode(t, "unentitled upload to own workspace", streamCall(b.editor, "", "mine", backendrpc.MethodBlobUploadBlob), codes.PermissionDenied)
+	wantCode(t, "unentitled download from own workspace", streamCall(b.editor, "", "mine", backendrpc.MethodBlobDownloadBlob), codes.PermissionDenied)
+	if err := streamCall(b.editor, b.owner, sharingTestWorkspace, backendrpc.MethodBlobUploadBlob); err != nil {
+		t.Fatalf("unentitled member upload to the owner's workspace: %v", err)
+	}
+	if err := streamCall(b.editor, b.owner, sharingTestWorkspace, backendrpc.MethodBlobDownloadBlob); err != nil {
+		t.Fatalf("unentitled member download from the owner's workspace: %v", err)
+	}
+
+	// A suspended member is refused even though the owner pays.
+	if err := b.store.SetUserSuspended(b.editor, true, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := unary(b, b.editor, backendrpc.MethodBlobSyncListChanges, backendrpc.ListChangesRequest{Owner: b.owner, Workspace: sharingTestWorkspace}, b.sync.ListChanges)
+	wantCode(t, "suspended member ListChanges", err, codes.PermissionDenied)
+	wantCode(t, "suspended member upload", streamCall(b.editor, b.owner, sharingTestWorkspace, backendrpc.MethodBlobUploadBlob), codes.PermissionDenied)
+	wantCode(t, "suspended member download", streamCall(b.editor, b.owner, sharingTestWorkspace, backendrpc.MethodBlobDownloadBlob), codes.PermissionDenied)
+}
+
+// downloadRecvStream feeds one DownloadBlobRequest to a server stream.
+type downloadRecvStream struct {
+	fakeDownloadStream
+	req  backendrpc.DownloadBlobRequest
+	sent bool
+}
+
+func (s *downloadRecvStream) RecvMsg(m any) error {
+	if s.sent {
+		return fmt.Errorf("no more messages")
+	}
+	s.sent = true
+	*(m.(*backendrpc.DownloadBlobRequest)) = s.req
+	return nil
+}
+
+func TestBlobHTTPBillingOwnerPays(t *testing.T) {
+	store := openTestStore(t)
+	editor := authUserFromToken("editor-token")
+	now := time.Now().UTC()
+	seedSyncUser(t, store, editor.ID, now)
+	seedSyncUser(t, store, "owner-1", now)
+	seedSyncUser(t, store, "owner-2", now)
+	for _, ws := range []struct{ owner, id string }{{"owner-1", "w1"}, {"owner-2", "w1"}, {editor.ID, "mine"}} {
+		if err := store.PutWorkspace(Workspace{ID: ws.id, UserID: ws.owner, Name: ws.id, UpdatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, owner := range []string{"owner-1", "owner-2"} {
+		if err := store.PutSubscription(Subscription{UserID: owner, ProviderCustomer: "cus-" + owner, ProviderSubscription: "sub-" + owner, Status: "active", Plan: "cloud"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.db.Exec(`INSERT INTO workspace_members(owner_user_id,workspace_id,member_user_id,role,added_by,created_at) VALUES('owner-1','w1',?,'editor','owner-1','')`, editor.ID); err != nil {
+		t.Fatal(err)
+	}
+	h := NewMux(Config{AuthMode: "token", Token: "editor-token", Billing: true, DataDir: t.TempDir(), BlobMaxBytes: 1024}, store)
+	data := []byte("shared receipt")
+	do := func(method, query string) int {
+		t.Helper()
+		var body *strings.Reader
+		if method == http.MethodPut {
+			body = strings.NewReader(string(data))
+		} else {
+			body = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, "/v1/blobs/"+blobHash(data)+"?"+query, body)
+		req.Header.Set("Authorization", "Bearer editor-token")
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	if code := do(http.MethodPut, "workspaceId=w1&owner=owner-1"); code != http.StatusOK {
+		t.Fatalf("unentitled member PUT to an entitled owner's workspace = %d, want 200", code)
+	}
+	if code := do(http.MethodGet, "workspaceId=w1&owner=owner-1"); code != http.StatusOK {
+		t.Fatalf("unentitled member GET from an entitled owner's workspace = %d, want 200", code)
+	}
+	if code := do(http.MethodPut, "workspaceId=mine"); code != http.StatusForbidden {
+		t.Fatalf("unentitled caller PUT to own workspace = %d, want 403", code)
+	}
+	if code := do(http.MethodPut, "workspaceId=w1&owner=owner-2"); code != http.StatusNotFound {
+		t.Fatalf("non-member PUT with owner= = %d, want 404", code)
+	}
+}
