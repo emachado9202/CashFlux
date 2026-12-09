@@ -107,6 +107,9 @@ var sharingKeys = Catalog{
 	"join.otherServer":       "The invitation is on %s, but this browser is connected to %s. Joining signs this browser in to %s instead, and your current connection stops syncing here.",
 	"join.otherServerUse":    "Switch to %s and join",
 	"join.otherServerCancel": "Cancel",
+	"join.connectSlow":       "Turning on sync is taking longer than usual. CashFlux keeps trying; if nothing changes, reload this page.",
+	"join.connectOtherTab":   "CashFlux could not turn on sync because this household was changed in another tab. Close any other CashFlux tabs, then reload this page.",
+	"join.reload":            "Reload this page",
 	// A member whose access ended (the owner removed them).
 	"sync.accessEndedLabel":  "No longer shared with you",
 	"sync.accessEnded":       "You no longer have access to %s. Ask %s to invite you again.",

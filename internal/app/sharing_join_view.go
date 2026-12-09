@@ -6,7 +6,9 @@ package app
 
 import (
 	"context"
+	"strconv"
 	"strings"
+	"syscall/js"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
@@ -40,10 +42,12 @@ func JoinScreen() uic.Node {
 			if ctx.Err() != nil {
 				return
 			}
-			current.Set(next)
 			if next.Phase == joinConnect {
-				enableSyncForJoin(prefsAtom)
+				next.Message = connectForJoin(prefsAtom)
+			} else {
+				endJoinConnect(next.Phase)
 			}
+			current.Set(next)
 		}()
 		return cancel
 	}, rev.Get())
@@ -88,7 +92,11 @@ func JoinScreen() uic.Node {
 				OnClick: func() { showAppLockSetup(bump) }}),
 		)
 	case joinConnect:
-		body = P(css.Class(tw.FontMD, tw.TextDim), Attr("role", "status"), uistate.T("join.connecting"))
+		body = Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap3),
+			P(css.Class(tw.FontMD, tw.TextDim), Attr("role", "status"), uistate.T("join.connecting")),
+			If(st.Message != "", uiw.Callout(uiw.CalloutProps{Tone: uiw.CalloutWarn, Live: uiw.CalloutLiveStatus, Body: Span(Attr("data-testid", "join-connect-message"), st.Message),
+				Action: uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("join.reload"), TestID: "join-reload", OnClick: reloadJoinPage})})),
+		)
 	case joinOwnInvite:
 		body = P(css.Class(tw.FontMD), uistate.T("join.ownInvite"))
 	case joinOtherServer:
@@ -137,17 +145,99 @@ func joinDecision(record func() error, refresh func()) {
 	refresh()
 }
 
-// enableSyncForJoin turns sync on once the invitee is signed in and has a
-// passcode, the same step "Start encrypted sync" performs in Cloud settings.
-func enableSyncForJoin(atom state.Atom[prefs.Prefs]) {
-	p := atom.Get()
-	if !p.BackendDisabled && backendSessionReady() && signedInUserID() != "" {
+// joinConnectChecks counts this page's connect checks; it restarts when
+// the flow leaves the connect step.
+var joinConnectChecks int
+
+// joinReloadsKey counts, for this browser tab, the reloads the connect step
+// made to pick up a newer saved household (sessionStorage survives them).
+const joinReloadsKey = "cashflux:join:reloads"
+
+// connectForJoin runs one connect check (see nextJoinConnect): it turns sync
+// on, or reloads a page whose household is out of date, and returns the
+// plain-English message to show ("" for none).
+func connectForJoin(atom state.Atom[prefs.Prefs]) string {
+	p := atom.Get().Normalize()
+	plan := nextJoinConnect(joinConnectFacts{
+		SyncOn:  !p.BackendDisabled && strings.TrimSpace(p.ServerURL) != "" && effectiveServerToken(p) != "",
+		Stale:   tabSuperseded(),
+		Reloads: joinReloads(),
+		Checks:  joinConnectChecks,
+	})
+	joinConnectChecks++
+	switch plan.Action {
+	case joinConnectReload:
+		sharingLog().Info("this page's household is out of date; reloading to turn sync on for joining")
+		setJoinReloads(joinReloads() + 1)
+		reloadPage()
+	case joinConnectEnable:
+		enableSyncForJoin(atom, p)
+	case joinConnectWait:
+		if joinConnectChecks%5 == 0 && !backendConnectionActive(p) {
+			restartBackendSync()
+		}
+	}
+	if plan.Message == "" {
+		return ""
+	}
+	return uistate.T(plan.Message)
+}
+
+// endJoinConnect forgets the connect step's counters once the flow has
+// moved past it.
+func endJoinConnect(phase joinPhase) {
+	if phase == joinChecking || phase == joinAccepting {
+		return
+	}
+	joinConnectChecks = 0
+	if joinReloads() != 0 {
+		setJoinReloads(0)
+	}
+}
+
+func joinReloads() int {
+	store := js.Global().Get("sessionStorage")
+	if !store.Truthy() {
+		return 0
+	}
+	raw := store.Call("getItem", joinReloadsKey)
+	if raw.Type() != js.TypeString {
+		return 0
+	}
+	n, _ := strconv.Atoi(raw.String())
+	return n
+}
+
+func setJoinReloads(n int) {
+	store := js.Global().Get("sessionStorage")
+	if !store.Truthy() {
+		return
+	}
+	if n == 0 {
+		store.Call("removeItem", joinReloadsKey)
+		return
+	}
+	store.Call("setItem", joinReloadsKey, strconv.Itoa(n))
+}
+
+// reloadJoinPage is the person's own "reload" on the connect step: it
+// starts the bounded automatic reloads over.
+func reloadJoinPage() {
+	setJoinReloads(0)
+	reloadPage()
+}
+
+// enableSyncForJoin turns sync on for the invitee. A failed attempt is
+// logged and tried again on the next check.
+func enableSyncForJoin(atom state.Atom[prefs.Prefs], p prefs.Prefs) {
+	if !p.BackendDisabled {
+		restartBackendSync()
 		return
 	}
 	p.BackendDisabled = false
 	cloudCommitPreferences(atom, p, func(err error) {
 		if err != nil {
-			sharingLog().Warn("sync could not be turned on for joining", "err", err)
+			sharingLog().Warn("sync could not be turned on for joining; will try again", "err", err)
 			return
 		}
 		restartBackendSync()
