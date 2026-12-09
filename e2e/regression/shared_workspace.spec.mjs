@@ -233,7 +233,9 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     await expect(detail).toContainText(`Owner edit ${suffix}`);
     await detail.getByTestId("sync-conflict-keep-theirs").click();
     await expect(badge).toBeHidden({ timeout: 60_000 });
-    await nav(guestPage, "/transactions");
+    // Back to the ledger the way a person goes, by the sidebar link.
+    await guestPage.getByRole("link", { name: /^Transactions/ }).first().click();
+    await expect(guestPage.locator('#main[data-route="/transactions"]').first()).toBeVisible({ timeout: 30_000 });
     let lastSettled = "";
     await expect.poll(async () => {
       await unlockGuest(guestPage);
