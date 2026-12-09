@@ -262,8 +262,22 @@ func TestIncidentReplayWithUnknownStaleDeviceUploadsNoDeletes(t *testing.T) {
 	}
 	a.sync()
 	assertIncidentDataPresent(t, a, b)
+	// With no record of what B last synced, its record the server lacks may
+	// be new or a deletion it missed: it waits for B's decision ("add this?").
+	if a.has("categories", "cat-from-b") {
+		t.Fatal("a record of unknown origin was sent without a decision")
+	}
+	held := b.held()
+	if len(held) != 1 || held[0].ID != "cat-from-b" || held[0].Kind != syncconflict.KindEditDelete || held[0].Base != nil || held[0].Theirs != nil {
+		t.Fatalf("held = %+v, want cat-from-b as an add-this decision", held)
+	}
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{{Table: "categories", ID: "cat-from-b", Choice: syncconflict.ChoiceOurs}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
 	if !a.has("categories", "cat-from-b") {
-		t.Fatal("B's own new record did not reach A")
+		t.Fatal("B's record did not reach A once B chose to add it")
 	}
 	assertConverged(t, a, b)
 }

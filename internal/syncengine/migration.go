@@ -9,6 +9,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
 	"github.com/monstercameron/CashFlux/internal/syncmerge"
 )
 
@@ -316,6 +317,18 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		ancestor, queued := anc[k]
 		if mode == adoptQueuedOnly && !queued {
 			// Not this device's work: the record becomes the server's.
+			continue
+		}
+		if !queued && theirs == nil && ours != nil && !deviceStateTables[k.Table] {
+			// A household record only this device holds, with nothing to say
+			// whether it is new here or was deleted elsewhere since: sending
+			// it would bring a deletion back. The person decides ("add this?").
+			h := &HeldConflict{
+				Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditDelete,
+				Ours: ours, OursChangedAt: w.now(), TheirsChangedAt: w.now(),
+			}
+			w.held[k] = h
+			w.changedHeld = true
 			continue
 		}
 		r := syncmerge.Merge(ancestor, ours, theirs)

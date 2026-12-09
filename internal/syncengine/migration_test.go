@@ -80,14 +80,16 @@ func TestUnknownUpgradeMergesWithoutDeletingOrOverwriting(t *testing.T) {
 	}
 	// With no trusted ancestor, every record both sides hold differently
 	// waits for a decision (B's stale copy of acc-1 included); nothing is
-	// overwritten silently in either direction.
+	// overwritten silently in either direction. A record only B holds may be
+	// new or a deletion B missed, so it waits too ("add this?").
 	held := b.held()
-	if len(held) != 2 || held[0].ID != "acc-1" || held[1].ID != "cat-1" || held[0].Kind != syncconflict.KindCreateCreate {
+	if len(held) != 3 || held[0].ID != "acc-1" || held[1].ID != "acc-b" || held[2].ID != "cat-1" ||
+		held[0].Kind != syncconflict.KindCreateCreate || held[1].Kind != syncconflict.KindEditDelete || held[1].Theirs != nil {
 		t.Fatalf("held = %+v", held)
 	}
 	a.sync()
-	if !a.has("accounts", "acc-b") || !b.has("accounts", "acc-a") {
-		t.Fatal("records only one side had did not reach the other")
+	if a.has("accounts", "acc-b") || !b.has("accounts", "acc-a") {
+		t.Fatal("B's undecided record was sent, or A's new record did not reach B")
 	}
 	if c, _, _ := a.local.db.GetCategory("cat-1"); c.Name != "Groceries" {
 		t.Fatalf("B's undecided version reached A: %q", c.Name)
@@ -98,6 +100,7 @@ func TestUnknownUpgradeMergesWithoutDeletingOrOverwriting(t *testing.T) {
 	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{
 		{Table: "accounts", ID: "acc-1", Choice: syncconflict.ChoiceTheirs},
 		{Table: "categories", ID: "cat-1", Choice: syncconflict.ChoiceOurs},
+		{Table: "accounts", ID: "acc-b", Choice: syncconflict.ChoiceOurs},
 	}); err != nil {
 		t.Fatal(err)
 	}
