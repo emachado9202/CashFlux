@@ -1,6 +1,6 @@
 # Shared workspaces — specification (fork-only)
 
-Status: **draft for owner review**. No feature code lands before this is agreed.
+Status: **approved by the owner (2026-12-09)**. All four phases ship together in one deploy.
 
 ## Goal
 
@@ -185,3 +185,121 @@ Each phase is its own branch, tests and deploy.
   `fix/sync-apply-remote-on-clean-client`; two people behave like two devices.
 - **Divergence from upstream.** This is a large fork-only change, so future upstream merges will
   conflict in the sync, crypto and server layers.
+
+## Revision 1 — design corrections (2026-12-09)
+
+1. **Reuse upstream's key system.** The workspace key is the keyring package's random 256-bit
+   Workspace Data Key (`internal/keyring`, "WDK"); there is no separate "WSK". Sync payloads are
+   sealed with its HKDF subkeys and authenticated data. The server's existing per-workspace
+   `keyring` table and its `GetKeyring`/`PutKeyring` RPCs keep storing the owner's own authenticated
+   keyring blob.
+2. **Authenticate both directions of the invitation.** The design above protected only the
+   invitee's public key. A malicious server could still hand the invitee a key it knows. Now:
+   - Every account has an **Ed25519 signing key** as well as an **X25519 KEM key**.
+   - The invite link secret authenticates the owner's public keys to the invitee:
+     `owner_proof = HMAC(secret, …)`, published with the invite.
+   - The invitee pins the owner's signing key when joining.
+   - Every member wrap is HPKE-sealed to the member's KEM key **and signed by the owner**. The
+     member's device verifies the signature against the pinned key before opening the wrap.
+   - Rotations are signed by the same pinned owner key.
+   - Devices of the same account share the account's private keys through a bundle that the
+     server stores encrypted under the account passcode. The server cannot forge it.
+
+## Contract (frozen for parallel work)
+
+### Pure-Go package `internal/sharing` (no `syscall/js`)
+
+- `GenerateAccountKeys() (*AccountKeys, error)`. `AccountKeys` holds the Ed25519 and X25519
+  private keys. `Public() PublicKeys` returns `{SignPublic, KEMPublic []byte}`, and
+  `Fingerprint()` gives a short display form.
+- `(*AccountKeys).MarshalPrivate() []byte` and `UnmarshalAccountKeys([]byte)`. The client then
+  encrypts these bytes with the existing passcode cryptobox, so the package does no PBKDF2.
+- `WrapContext{ServerID, OwnerUserID, WorkspaceID, MemberUserID string; KeyVersion uint32}`,
+  canonically encoded and bound into both the HPKE info and the signature.
+- `SealMemberWrap(owner *AccountKeys, member PublicKeys, wk *keyring.WorkspaceKey, ctx WrapContext) ([]byte, error)`.
+- `OpenMemberWrap(member *AccountKeys, ownerSign []byte, wrapped []byte, ctx WrapContext) (*keyring.WorkspaceKey, error)`.
+  It verifies the signature before it opens anything.
+- `NewInviteSecret() (token, secret string)`, `InviteLink(origin, token, secret) string` and
+  `ParseInviteFragment(fragment) (token, secret string, err)`.
+- `OwnerProof(secret, ownerPub PublicKeys, ownerUserID, workspaceID string) []byte` and
+  `InviteeProof(secret, inviteePub PublicKeys, token string) []byte`, both HMAC-SHA256 with
+  domain separation, plus constant-time `VerifyOwnerProof` and `VerifyInviteeProof`.
+- `SealPayload(wk *keyring.WorkspaceKey, scope PayloadScope, plain []byte) ([]byte, error)` and
+  `OpenPayload(keys func(version uint32) (*keyring.WorkspaceKey, error), scope PayloadScope, sealed []byte) ([]byte, error)`.
+  - The envelope begins with the marker `"\x00cf2\x00"`.
+  - `PayloadScope{ServerID, OwnerUserID, WorkspaceID, Purpose}` is bound as authenticated data.
+    `Purpose` is "batch", "snapshot" or "blob".
+  - `IsSharedEnvelope([]byte) bool` distinguishes it from the existing `cf1` passcode envelopes,
+    which stay readable.
+  - Blobs keep content-addressed deduplication within one workspace: the nonce is derived from
+    the plaintext under a blob subkey.
+
+### Server
+
+**Schema v23.** All new tables are additive:
+
+```sql
+account_keys(user_id TEXT PRIMARY KEY, sign_public BLOB NOT NULL, kem_public BLOB NOT NULL,
+  private_bundle BLOB NOT NULL, version INTEGER NOT NULL, updated_at TEXT NOT NULL)
+workspace_members(owner_user_id TEXT, workspace_id TEXT, member_user_id TEXT,
+  role TEXT NOT NULL CHECK(role IN ('owner','editor')), added_by TEXT, created_at TEXT,
+  PRIMARY KEY(owner_user_id, workspace_id, member_user_id))      -- index on member_user_id
+workspace_invites(token_hash TEXT PRIMARY KEY, owner_user_id TEXT, workspace_id TEXT,
+  created_by TEXT, created_at TEXT, expires_at TEXT, owner_proof BLOB,
+  accepted_user_id TEXT, accepted_at TEXT, invitee_sign_public BLOB, invitee_kem_public BLOB,
+  invitee_proof BLOB, completed_at TEXT, revoked_at TEXT)
+workspace_key_wraps(owner_user_id TEXT, workspace_id TEXT, member_user_id TEXT,
+  key_version INTEGER, wrapped BLOB NOT NULL, wrapped_by TEXT, created_at TEXT,
+  PRIMARY KEY(owner_user_id, workspace_id, member_user_id, key_version))
+ALTER TABLE change_log ADD COLUMN author_user_id TEXT
+```
+
+- **Choke point.** `ResolveWorkspaceAccess(ctx, callerID, ownerID, workspaceID string, write bool) (effectiveOwnerID, role string, err)`.
+  - An empty `ownerID` means the caller.
+  - Otherwise the caller must be a member, and the effective owner is `ownerID`.
+  - Every v2 BlobSync handler and both blob authorizers (gRPC and HTTP) use the effective owner
+    for storage, quota, entitlement and the watch key.
+  - The caller is still used for authentication, rate limits, AI usage and `author_user_id`.
+  - v1 SyncService is unchanged: shared workspaces are v2-only.
+- **Wire change.** Every BlobSync request (`AppendChanges`, `ListChanges`, `PutSnapshot`,
+  `GetSnapshot`, `GetKeyring`, `PutKeyring`, `DeleteWorkspace`, `Watch`) and the blob
+  upload/download requests gain `Owner string \`json:"owner,omitempty"\``.
+  - `BlobChange` gains `AuthorUserID string \`json:"authorUserId,omitempty"\`` in `ListChanges`
+    responses. The server always sets it from the caller and ignores client input.
+  - `PutKeyring` and `DeleteWorkspace` on a shared workspace are owner-only.
+- **New service `cashflux.v2.Sharing`.** All its RPCs are authenticated unless marked otherwise:
+  - `PutAccountKeys{SignPublic, KEMPublic, PrivateBundle, ExpectedVersion}` →
+    `{Version, Updated}`. This is compare-and-swap on the caller's own row.
+  - `GetAccountKeys{UserID}` → `{Found, UserID, Username, SignPublic, KEMPublic, PrivateBundle, Version}`.
+    An empty `UserID` means self, and only self receives `PrivateBundle`. Another user's
+    public keys are returned only to someone who shares a workspace or invite with them.
+  - `CreateInvite{Workspace, Token, OwnerProof, TTLSeconds}` → `{ExpiresAt}`. Owner only; the
+    caller is the owner. The server stores `sha256(token)`. The TTL is capped at 7 days.
+  - `GetInvite{Token}` → `{OwnerUserID, OwnerUsername, Workspace, OwnerSignPublic, OwnerKEMPublic, OwnerProof, ExpiresAt, Status}`.
+    **Pre-auth** and rate limited. `Status` is one of pending, accepted, completed, expired or
+    revoked.
+  - `AcceptInvite{Token, InviteeSignPublic, InviteeKEMPublic, InviteeProof}` → `{OwnerUserID, Workspace}`.
+    The invitee's account keys must already be published and match. It records acceptance and
+    creates the membership with role `editor`. It is single use, and the owner cannot accept their
+    own invite.
+  - `ListPendingAcceptances{Workspace}` → `{Items[{TokenHash, MemberUserID, MemberUsername, InviteeSignPublic, InviteeKEMPublic, InviteeProof}]}`.
+    Owner only.
+  - `PutKeyWraps{Workspace, Wraps[{MemberUserID, KeyVersion, Wrapped}], CompleteTokenHash}` → `{}`.
+    Owner only. Every `MemberUserID` must be a member. `CompleteTokenHash` marks that invite
+    completed.
+  - `GetMyKeyWraps{Owner, Workspace}` → `{Wraps[{KeyVersion, Wrapped, WrappedBy}], OwnerSignPublic}`.
+  - `ListMembers{Owner, Workspace}` → `{Members[{UserID, Username, Role, HasCurrentWrap}]}`.
+    Any member may call it.
+  - `RemoveMember{Workspace, MemberUserID}` → `{}`. Owner only. It deletes the membership and
+    the member's wraps, and cannot remove the owner.
+  - `RevokeInvite{Workspace, TokenHash}` → `{}`. Owner only.
+  - `ListSharedWorkspaces{}` → `{Items[{OwnerUserID, OwnerUsername, Workspace, Role}]}`. These
+    are the workspaces the caller is a member of but does not own.
+- **AuthService: `RegisterWithInvite{Token, Username, Password, DeviceLabel}`.** It is
+  **pre-auth**, works even when `REGISTRATION_OPEN=false`, and needs a pending, unexpired invite.
+  It creates the local account with role `member` and returns exactly what `Register` returns. It
+  does not consume the invite; `AcceptInvite` does. It uses the same password policy and rate
+  limits as `Register`.
+- **Account deletion.** Deleting a member removes their memberships, wraps and pending
+  acceptances. Deleting an owner removes the members' access to the owner's workspaces, which
+  the existing per-user delete already does for the data.
