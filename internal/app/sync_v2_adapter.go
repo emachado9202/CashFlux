@@ -733,6 +733,7 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		ArchiveLegacyConflict: func(ctx context.Context, c syncengine.StoredConflict) error {
 			return preserveV2Conflict(ctx, c, c.LocalJSON)
 		},
+		AppBookkeeping: sharedws.AppBookkeeping,
 		KeepLocalCopy: func(ctx context.Context, local, server []byte, kept syncengine.KeptCopy) error {
 			return keepV2LocalCopy(ctx, scope, local, server, kept)
 		},

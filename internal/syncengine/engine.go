@@ -153,6 +153,11 @@ type Config struct {
 	// record was cleared) clones it. Nothing is uploaded. kept says what the
 	// copy holds, so the person can be told plainly.
 	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte, kept KeptCopy) error
+	// AppBookkeeping reports the rows the app keeps for itself that no
+	// person would judge (a "last seen" marker, say). A clash on one takes
+	// the incoming value without asking. Nil means none: every clash
+	// outside the activity log waits for the person.
+	AppBookkeeping func(table, id string) bool
 }
 
 // KeptCopy describes a device's earlier data saved before a clone.
@@ -684,7 +689,9 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 			return e.cfg.LocalizeRecord(k.Table, k.ID, incoming, local)
 		}
 	}
-	w.autoResolve = autoResolvePolicy
+	w.autoResolve = func(h HeldConflict) (syncconflict.Choice, bool) {
+		return autoResolvePolicy(h, e.cfg.AppBookkeeping)
+	}
 	return w
 }
 
@@ -692,19 +699,20 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 // by itself, which no person could judge:
 //   - Activity rows are this device's own history, so a same-ID clash keeps
 //     both and anything else takes the incoming row;
-//   - app bookkeeping (appkv) and stored preferences (settingskv) already
-//     merge field by field, so only a same-field clash gets here, and it
-//     takes the incoming value, as whole-copy sync always did.
+//   - rows bookkeeping says are pure app bookkeeping (a "last seen" marker,
+//     say) take the incoming value.
 //
-// Everything else, household settings included, waits for the person.
-func autoResolvePolicy(h HeldConflict) (syncconflict.Choice, bool) {
-	switch h.Table {
-	case "audit_log":
+// Everything else waits for the person: household records, household
+// settings, and every stored preference or per-person setting, whose loss
+// someone would notice.
+func autoResolvePolicy(h HeldConflict, bookkeeping func(table, id string) bool) (syncconflict.Choice, bool) {
+	if h.Table == "audit_log" {
 		if h.Kind == syncconflict.KindCreateCreate {
 			return syncconflict.ChoiceBoth, true
 		}
 		return syncconflict.ChoiceTheirs, true
-	case "appkv", "settingskv":
+	}
+	if bookkeeping != nil && bookkeeping(h.Table, h.ID) {
 		return syncconflict.ChoiceTheirs, true
 	}
 	return "", false

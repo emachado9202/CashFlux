@@ -701,22 +701,48 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func TestAppBookkeepingClashTakesTheIncomingValue(t *testing.T) {
-	_, a, b := twoDevices(t)
-	put := func(v string) func(db *store.SQLiteStore) error {
-		return func(db *store.SQLiteStore) error {
-			return db.ReplayChanges([]store.RecordChange{{Table: "appkv", ID: "cashflux:last-screen", After: json.RawMessage(fmt.Sprintf("%q", v))}})
-		}
+func TestOnlyAppBookkeepingClashesSettleWithoutAsking(t *testing.T) {
+	bookkeeping := func(c *Config) {
+		c.AppBookkeeping = func(table, id string) bool { return table == "appkv" && id == "cashflux:notify:lastSeen" }
 	}
-	a.edit(put("budgets"))
-	a.sync()
-	b.edit(put("goals"))
-	b.sync()
-	if len(b.held()) != 0 {
-		t.Fatalf("app bookkeeping was held for a decision: %+v", b.held())
+	tests := []struct {
+		name     string
+		table    string
+		id       string
+		wantHeld bool
+	}{
+		{name: "a last-seen marker takes the incoming value", table: "appkv", id: "cashflux:notify:lastSeen"},
+		{name: "a stored preference waits for the person", table: "settingskv", id: "cashflux:prefs", wantHeld: true},
+		{name: "a person's saved app data waits for the person", table: "appkv", id: "cashflux:subs:confirmed", wantHeld: true},
 	}
-	a.sync()
-	assertConverged(t, a, b)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newMemBlobSyncServer()
+			a := newDevice(t, server, "A", bookkeeping)
+			seedHousehold(t, a.local.db)
+			a.sync()
+			b := newDevice(t, server, "B", fresh, bookkeeping)
+			b.sync()
+			put := func(v string) func(db *store.SQLiteStore) error {
+				return func(db *store.SQLiteStore) error {
+					raw, _ := json.Marshal(fmt.Sprintf(`{"value":%q}`, v))
+					return db.ReplayChanges([]store.RecordChange{{Table: tc.table, ID: tc.id, After: raw}})
+				}
+			}
+			a.edit(put("from A"))
+			a.sync()
+			b.edit(put("from B"))
+			b.sync()
+			if got := len(b.held()) == 1; got != tc.wantHeld {
+				t.Fatalf("held = %+v, want held %v", b.held(), tc.wantHeld)
+			}
+			if tc.wantHeld {
+				return
+			}
+			a.sync()
+			assertConverged(t, a, b)
+		})
+	}
 }
 
 // A device that never synced this workspace but already holds data of its
