@@ -890,13 +890,19 @@ func requestV2Sync() {
 		defer cancel()
 		if err := eng.RequestSync(ctx); err != nil {
 			if rpcprotocol.IsCode(err, "Unimplemented") && !activeWorkspaceIsMemberShared() {
-				// Fallback gracefully if pointed at an older v1-only server.
-				flushBackendSyncQueue()
-				pullActiveWorkspaceFromBackend(true)
+				// The only door to whole-copy sync: an older server without
+				// record-level sync. Refused for a workspace already synced
+				// record by record (see noteBlobSyncMissing).
+				if noteBlobSyncMissing() {
+					flushBackendSyncQueue()
+					pullActiveWorkspaceFromBackend(true)
+				}
 				return
 			}
 			logSyncError("v2 sync cycle failed", err)
+			return
 		}
+		noteBlobSyncAvailable()
 	}()
 }
 

@@ -98,6 +98,7 @@ func migrationWait(t *testing.T, condition func() bool) {
 }
 
 func TestLegacyMigrationLoadsPromptsEncryptsAndRefusesDowngrade(t *testing.T) {
+	useWholeCopyServer(t)
 	data := migrationFixture(t)
 	pushes := make(chan backendrpc.PutWorkspaceRequest, 2)
 	hostedPushWorkspaceRPC = func(_ context.Context, pr prefs.Prefs, req backendrpc.PutWorkspaceRequest, out *backendrpc.PutWorkspaceResponse) error {
@@ -186,6 +187,7 @@ func TestLegacyMigrationLoadsPromptsEncryptsAndRefusesDowngrade(t *testing.T) {
 }
 
 func TestLegacyMigrationUploadFailureKeepsEncryptedRetry(t *testing.T) {
+	useWholeCopyServer(t)
 	migrationFixture(t)
 	pullActiveWorkspaceFromBackend(false)
 	hostgateWaitPull(t)
@@ -226,6 +228,7 @@ func TestLegacyMigrationBannerNamesTheRequiredAction(t *testing.T) {
 }
 
 func TestLegacyMigrationRetainedLocalEditsStillPromptWithoutRebasing(t *testing.T) {
+	useWholeCopyServer(t)
 	migrationFixture(t)
 	hadLocalDataset = true
 	saveSyncMeta(activeWorkspaceID(), syncMeta{Owner: signedInUserID(), Version: 4, UpdatedAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})

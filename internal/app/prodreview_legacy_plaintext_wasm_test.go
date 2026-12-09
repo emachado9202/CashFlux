@@ -19,6 +19,7 @@ import (
 // TestPRODREVIEWAppLockRejectsLegacyPlaintextSnapshotBeforeImport records that
 // App Lock rejects an unprotected hosted snapshot before it can be imported.
 func TestPRODREVIEWAppLockRejectsLegacyPlaintextSnapshotBeforeImport(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	app := fixpullImportApp(t)
 	// Pulling may persist the already selected local connection preferences.

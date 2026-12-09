@@ -53,6 +53,7 @@ func hostgateWaitPull(t *testing.T) {
 }
 
 func TestHOSTGATEPullUpdatesMountedLoadingGate(t *testing.T) {
+	useWholeCopyServer(t)
 	for _, tc := range []struct {
 		name  string
 		phase hostedHydrationPhase
@@ -189,6 +190,7 @@ func TestHOSTGATEPullPreconditionsShowError(t *testing.T) {
 }
 
 func TestHOSTGATEReconnectWaitsForWorkspaceList(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	oldMerging, oldRPC := mergingRemoteWorkspaces, hostedPullWorkspaceRPC
 	t.Cleanup(func() { mergingRemoteWorkspaces, hostedPullWorkspaceRPC = oldMerging, oldRPC })

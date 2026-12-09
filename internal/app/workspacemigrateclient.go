@@ -50,6 +50,9 @@ type remoteComparison struct {
 // merging into it would do.
 func compareWithRemote(workspaceID string, policy datasetmerge.Policy) (remoteComparison, error) {
 	out := remoteComparison{WorkspaceID: workspaceID}
+	if !wholeCopySyncAllowed() {
+		return out, errWholeCopyOff
+	}
 	if activeWorkspaceID() != workspaceID {
 		return out, fmt.Errorf("open the workspace being recovered before comparing it")
 	}
@@ -98,6 +101,9 @@ func compareWithRemote(workspaceID string, policy datasetmerge.Policy) (remoteCo
 // reasoning, and the same mechanism, as resolving an LWW conflict with "keep my
 // changes". The caller exports a backup first.
 func replaceRemoteWithLocal(workspaceID string) error {
+	if !wholeCopySyncAllowed() {
+		return errWholeCopyOff
+	}
 	syncPushMu.Lock()
 	defer syncPushMu.Unlock()
 	if activeWorkspaceID() != workspaceID {
@@ -123,6 +129,9 @@ func replaceRemoteWithLocal(workspaceID string) error {
 // out of date about its own merge.
 func mergeWithRemote(workspaceID string, policy datasetmerge.Policy) (datasetmerge.Report, error) {
 	var report datasetmerge.Report
+	if !wholeCopySyncAllowed() {
+		return report, errWholeCopyOff
+	}
 	syncPushMu.Lock()
 	defer syncPushMu.Unlock()
 	if activeWorkspaceID() != workspaceID {
@@ -170,6 +179,9 @@ func mergeWithRemote(workspaceID string, policy datasetmerge.Policy) (datasetmer
 
 // pushDatasetToWorkspace sends a dataset as the workspace's authoritative copy.
 func pushDatasetToWorkspace(workspaceID string, dataset []byte, baseVersion int64, force bool) error {
+	if !wholeCopySyncAllowed() {
+		return errWholeCopyOff
+	}
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {
 		return fmt.Errorf("no workspace to write to")

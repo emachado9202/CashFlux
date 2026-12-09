@@ -118,6 +118,7 @@ func fixpullWait(t *testing.T, condition func() bool) {
 }
 
 func TestFIXPULLHostedDeviceWithoutAppLockPullsEncryptedSnapshot(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	oldRPC := hostedPullWorkspaceRPC
 	t.Cleanup(func() { hostedPullWorkspaceRPC = oldRPC })
@@ -154,6 +155,7 @@ func TestFIXPULLHostedDeviceWithoutAppLockPullsEncryptedSnapshot(t *testing.T) {
 // snapshot. A device without App Lock must be able to open it (refusing it locked
 // the owner out in 1.19.3); a device with App Lock still refuses any plaintext.
 func TestFIXPULLLegacyPlaintextLoadsWithoutAppLockOnly(t *testing.T) {
+	useWholeCopyServer(t)
 	dataset := store.SampleDataset()
 	dataset.Transactions, dataset.Artifacts = nil, nil
 	plaintext, err := store.Export(dataset)
@@ -247,6 +249,7 @@ func TestFIXPULLLegacyPlaintextLoadsWithoutAppLockOnly(t *testing.T) {
 }
 
 func TestFIXPULLAppLockKeepsExistingEncryptedPullHandling(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	activePasscode = "known-app-lock"
 	saveAppLock(applock.Config{}.WithPasscode(activePasscode, "fixpull-test-salt", 0, ""))
@@ -275,6 +278,7 @@ func TestFIXPULLAppLockKeepsExistingEncryptedPullHandling(t *testing.T) {
 }
 
 func TestFIXPULLPushGuardStillRejectsUnencryptedDataset(t *testing.T) {
+	useWholeCopyServer(t)
 	fixpullFixture(t)
 	saveSyncQueue([]queuedSyncMutation{{
 		WorkspaceID: "fixpull-workspace", Dataset: `{"secret":"plaintext"}`, Hash: "fixpull-plaintext",

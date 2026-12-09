@@ -37,6 +37,9 @@ func competingLegacyAuthority(meta syncMeta, hash string, now time.Time) bool {
 // remote dataset to this device and never sends Force: the final write uses the
 // exact server version whose copy was preserved.
 func reconcileLegacyClientConflict(ctx context.Context, pr prefs.Prefs, item queuedSyncMutation) error {
+	if !wholeCopySyncAllowed() {
+		return nil
+	}
 	scope, ok := currentV2Scope()
 	app := appstate.Default
 	if !ok || app == nil || scope.WorkspaceID != item.WorkspaceID || !syncstate.PushableEntry(scopedEntry(item), scope.AccountID) || tabSuperseded() {
