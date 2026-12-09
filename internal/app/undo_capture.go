@@ -233,10 +233,12 @@ func publishDurableUndo(through uint64) {
 // add an Activity entry and an undo step for work nobody did here, and that new
 // audit row would make this copy differ from the copy it just took, so the next
 // sync would treat it as a local edit and republish the whole copy over the
-// other device. Sync applies only onto a copy whose edits are already saved,
-// and saving captures them, so no edit made here is folded into the baseline.
-// Nothing is captured before apply: an audit row written while sync applies is
-// never queued for upload, and a whole-copy import would discard it anyway.
+// other device. Saving captures each local edit, and sync applies a whole copy
+// only onto a clean client, so normally nothing made here is folded into the
+// baseline; an edit still unsaved when record changes are merged in keeps its
+// data but loses its own undo step and Activity entry. Nothing is captured
+// before apply: an audit row written while sync applies is never queued for
+// upload, and a whole-copy import would discard it anyway.
 func withoutCapturingRemoteApply(apply func() error) error {
 	err := apply()
 	rebaseUndoBaseline()
