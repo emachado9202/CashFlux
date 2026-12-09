@@ -8,10 +8,10 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"syscall/js"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/prefs"
 	"github.com/monstercameron/CashFlux/internal/sharedws"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
@@ -149,8 +149,8 @@ func joinDecision(record func() error, refresh func()) {
 // the flow leaves the connect step.
 var joinConnectChecks int
 
-// joinReloadsKey counts, for this browser tab, the reloads the connect step
-// made to pick up a newer saved household (sessionStorage survives them).
+// joinReloadsKey counts the reloads the connect step made to pick up a newer
+// saved household.
 const joinReloadsKey = "cashflux:join:reloads"
 
 // connectForJoin runs one connect check (see nextJoinConnect): it turns sync
@@ -198,28 +198,19 @@ func endJoinConnect(phase joinPhase) {
 }
 
 func joinReloads() int {
-	store := js.Global().Get("sessionStorage")
-	if !store.Truthy() {
-		return 0
-	}
-	raw := store.Call("getItem", joinReloadsKey)
-	if raw.Type() != js.TypeString {
-		return 0
-	}
-	n, _ := strconv.Atoi(raw.String())
+	n, _ := strconv.Atoi(browserstore.GetString(joinReloadsKey))
 	return n
 }
 
+// setJoinReloads keeps the count in browserstore, which survives the reloads
+// it counts. It is a plain counter, nothing personal, and it is cleared as
+// soon as the flow leaves the connect step.
 func setJoinReloads(n int) {
-	store := js.Global().Get("sessionStorage")
-	if !store.Truthy() {
-		return
-	}
 	if n == 0 {
-		store.Call("removeItem", joinReloadsKey)
+		browserstore.Remove(joinReloadsKey)
 		return
 	}
-	store.Call("setItem", joinReloadsKey, strconv.Itoa(n))
+	browserstore.Set(joinReloadsKey, strconv.Itoa(n))
 }
 
 // reloadJoinPage is the person's own "reload" on the connect step: it
