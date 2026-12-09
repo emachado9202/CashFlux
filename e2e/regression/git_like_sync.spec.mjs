@@ -2,7 +2,7 @@
 // A device pulls, rebases its own edits on top, holds a real conflict for the
 // person to decide, and pushes only its own changes.
 import { test, expect, boot, nav, openVia } from "./fixtures.mjs";
-import { startServer, createPasswordAccount, configureRemote, login, waitForSync, startWithAccount, addUniqueTransaction } from "./sv0_helpers.mjs";
+import { startServer, createPasswordAccount, configureRemote, login, waitForSync, startWithAccount, addUniqueTransaction, reloadReady } from "./sv0_helpers.mjs";
 
 let server;
 test.beforeAll(async () => { server = await startServer(); });
@@ -71,9 +71,9 @@ async function twoBrowsers(app, browser, request, label) {
   return { suffix, transactionID, other, otherContext };
 }
 
+// Reloads (unlocking App Lock when it asks) and opens the ledger.
 async function reloadOnTransactions(page) {
-  await page.reload();
-  await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-app-ready") === "true"), { timeout: 30000 }).toBe(true);
+  await reloadReady(page);
   await nav(page, "/transactions");
 }
 
@@ -154,7 +154,10 @@ test.fixme("keeping this device's version on the conflicts screen reaches the ot
     await app.getByTestId("sync-conflicts-badge").click();
     const row = app.getByTestId(`sync-conflict-row-transactions-${transactionID}`);
     await expect(row).toBeVisible({ timeout: 30000 });
-    await row.getByTestId("sync-conflict-keep-ours").click();
+    await row.click();
+    const detail = app.getByTestId("sync-conflict-detail");
+    await expect(detail).toBeVisible({ timeout: 30000 });
+    await detail.getByTestId("sync-conflict-keep-ours").click();
     await expect(app.getByTestId("sync-conflicts-badge")).toBeHidden({ timeout: 60000 });
     await waitForSync(app);
     await reloadOnTransactions(other);
