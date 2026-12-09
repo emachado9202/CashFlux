@@ -250,13 +250,32 @@ func (s *Store) putBlobKeyring(ctx context.Context, userID, workspaceID string, 
 	return next, true, nil
 }
 
+// deleteBlobWorkspace tombstones (userID, workspaceID) and removes its
+// sharing rows in one transaction. It reports whether a live head was
+// tombstoned.
 func (s *Store) deleteBlobWorkspace(ctx context.Context, userID, workspaceID string, now time.Time) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE ws_head SET deleted_at=? WHERE user_id=? AND workspace_id=? AND deleted_at=''`, formatSortableTime(now), userID, workspaceID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("blob sync: begin delete workspace: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE ws_head SET deleted_at=? WHERE user_id=? AND workspace_id=? AND deleted_at=''`, formatSortableTime(now), userID, workspaceID)
 	if err != nil {
 		return false, fmt.Errorf("blob sync: tombstone workspace: %w", err)
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil {
+		return false, fmt.Errorf("blob sync: tombstone workspace result: %w", err)
+	}
+	// A deleted workspace keeps no members, invites or key wraps: nobody can
+	// join it, and a later workspace with the same id starts unshared.
+	if err := deleteWorkspaceSharingTx(ctx, tx, userID, workspaceID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("blob sync: commit delete workspace: %w", err)
+	}
+	return n > 0, nil
 }
 
 func (s *Store) sweepPairingRelay(ctx context.Context, now time.Time) error {

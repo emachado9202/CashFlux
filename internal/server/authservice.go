@@ -147,6 +147,14 @@ type authServer struct {
 	registerGlobalLimiter *fixedWindowLimiter
 	recoveryGlobalLimiter *fixedWindowLimiter
 
+	// inviteRegisterIPLimiter/inviteRegisterTokenLimiter guard
+	// RegisterWithInvite, which stays open when self-signup is closed. They
+	// key on the connection's client address (rpcClientIP) and on the invite
+	// token's hash — never on the caller-chosen DeviceLabel — and
+	// registerGlobalLimiter still backstops both.
+	inviteRegisterIPLimiter    *fixedWindowLimiter
+	inviteRegisterTokenLimiter *fixedWindowLimiter
+
 	// devicePairingLimiter/devicePairingGlobalLimiter guard
 	// RequestDevicePairing the same shape as pairingLimiter/
 	// pairingGlobalLimiter guard RedeemPairingCode, but against a different
@@ -235,6 +243,11 @@ const (
 	registerGlobalLimitPerMinute = 30
 	recoveryGlobalLimitPerMinute = 30
 
+	// inviteRegisterIPLimitPerMinute/inviteRegisterTokenLimitPerMinute cap
+	// RegisterWithInvite attempts per client address and per invite token.
+	inviteRegisterIPLimitPerMinute    = 10
+	inviteRegisterTokenLimitPerMinute = 5
+
 	// loginGlobalLimitPerMinute caps total Login attempts across EVERY caller
 	// server-wide. Set well above the per-username cap and above any plausible
 	// household's real sign-in traffic — a person logs in a handful of times a
@@ -279,6 +292,8 @@ func newAuthService(store *Store, cfg Config) *authServer {
 		pairingGlobalLimiter:             newFixedWindowLimiter(pairingGlobalLimitPerMinute),
 		registerGlobalLimiter:            newFixedWindowLimiter(registerGlobalLimitPerMinute),
 		recoveryGlobalLimiter:            newFixedWindowLimiter(recoveryGlobalLimitPerMinute),
+		inviteRegisterIPLimiter:          newFixedWindowLimiter(inviteRegisterIPLimitPerMinute),
+		inviteRegisterTokenLimiter:       newFixedWindowLimiter(inviteRegisterTokenLimitPerMinute),
 		devicePairingLimiter:             newFixedWindowLimiter(devicePairingLimitPerMinute),
 		devicePairingGlobalLimiter:       newFixedWindowLimiter(devicePairingGlobalLimitPerMinute),
 		watchPairingStatusLimiter:        newFixedWindowLimiter(watchPairingStatusLimitPerMinute),
@@ -410,38 +425,86 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 // exactly this once (see TODOS.md C422 note on the deferred email-based
 // ResetPassword path).
 func (s *authServer) Register(ctx context.Context, req backendrpc.RegisterRequest) (backendrpc.TokenPairResponse, error) {
-	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, "auth.register", nil)
+	deviceKey := strings.TrimSpace(req.DeviceLabel)
+	if deviceKey == "" {
+		deviceKey = "unlabeled-device"
+	}
+	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, localRegistration{
+		auditAction: "auth.register",
+		allow:       func(now time.Time) bool { return s.registerLimiter.allow(deviceKey, now) },
+		create: func(username, passwordHash, recoveryHash string, now time.Time) (User, error) {
+			return s.store.CreateLocalUser(username, passwordHash, recoveryHash, now)
+		},
+	})
 }
 
 // RegisterWithInvite creates a username/password account admitted by a
 // pending, unexpired shared-workspace invite. It is available even when open
 // registration is closed (pairingOnlyAuthServer passes it through), applies
-// exactly Register's password policy and rate limits, and returns exactly
-// what Register returns. It does not consume the invite: AcceptInvite does,
-// once the new account has published its keys.
+// Register's password policy, and returns exactly what Register returns.
+//
+// One invite admits one account: the account is created and the invite
+// bound to it (workspace_invites.registered_user_id) in a single
+// transaction, a second registration with the same token is refused, and
+// only the bound account can later AcceptInvite. Attempts are rate limited
+// per client address and per token, not per caller-chosen DeviceLabel.
 func (s *authServer) RegisterWithInvite(ctx context.Context, req backendrpc.RegisterWithInviteRequest) (backendrpc.TokenPairResponse, error) {
 	token := strings.TrimSpace(req.Token)
 	if token == "" {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "an invite token is required")
 	}
-	admit := func(now time.Time) error {
-		pending, err := s.store.pendingInviteExists(ctx, token, now)
-		if err != nil {
-			return status.Error(codes.Internal, "invite lookup failed")
-		}
-		if !pending {
-			return status.Error(codes.FailedPrecondition, "this invite is not valid — it may have expired, been revoked, or already been used")
-		}
-		return nil
+	if len(token) > maxInviteTokenLength {
+		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "invite token is too long")
 	}
-	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, "auth.register.invite", admit)
+	tokenHash := inviteTokenHash(token)
+	ip := rpcClientIP(ctx)
+	unavailable := status.Error(codes.FailedPrecondition, "this invite is not valid — it may have expired, been revoked, or already been used")
+	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, localRegistration{
+		auditAction: "auth.register.invite",
+		allow: func(now time.Time) bool {
+			ipOK := s.inviteRegisterIPLimiter.allow(ip, now)
+			tokenOK := s.inviteRegisterTokenLimiter.allow(tokenHash, now)
+			return ipOK && tokenOK
+		},
+		admit: func(now time.Time) error {
+			ok, err := s.store.registrableInviteExists(ctx, token, now)
+			if err != nil {
+				return status.Error(codes.Internal, "invite lookup failed")
+			}
+			if !ok {
+				return unavailable
+			}
+			return nil
+		},
+		create: func(username, passwordHash, recoveryHash string, now time.Time) (User, error) {
+			user, err := s.store.CreateLocalUserForInvite(username, passwordHash, recoveryHash, tokenHash, now)
+			if errors.Is(err, ErrInviteUnavailable) {
+				return User{}, unavailable
+			}
+			return user, err
+		},
+	})
+}
+
+// localRegistration is what differs between Register and RegisterWithInvite.
+type localRegistration struct {
+	// auditAction names the audit event recorded on success.
+	auditAction string
+	// allow applies the door's own rate limit; registerGlobalLimiter is
+	// always applied as well.
+	allow func(now time.Time) bool
+	// admit, when set, runs after the rate limit and password policy and
+	// before any hashing; a non-nil error refuses the registration.
+	admit func(now time.Time) error
+	// create stores the account. An error that is already a gRPC status is
+	// returned to the caller unchanged.
+	create func(username, passwordHash, recoveryHash string, now time.Time) (User, error)
 }
 
 // registerLocalAccount is the single implementation behind Register and
-// RegisterWithInvite, so their validation, rate limits and password policy
-// cannot drift. admit, when set, runs after the rate limit and password
-// policy and before any hashing; a non-nil error refuses the registration.
-func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, password, deviceLabel, auditAction string, admit func(time.Time) error) (backendrpc.TokenPairResponse, error) {
+// RegisterWithInvite, so their validation, password policy and session issue
+// cannot drift.
+func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, password, deviceLabel string, reg localRegistration) (backendrpc.TokenPairResponse, error) {
 	if s == nil || s.store == nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.FailedPrecondition, "store is not configured")
 	}
@@ -459,19 +522,15 @@ func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, pass
 	if len(username) > maxUsernameLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "username must be at most %d characters", maxUsernameLength)
 	}
-	deviceKey := strings.TrimSpace(req.DeviceLabel)
-	if deviceKey == "" {
-		deviceKey = "unlabeled-device"
-	}
 	now := time.Now().UTC()
-	if !s.registerLimiter.allow(deviceKey, now) || !s.registerGlobalLimiter.allow(registerGlobalLimiterKey, now) {
+	if !reg.allow(now) || !s.registerGlobalLimiter.allow(registerGlobalLimiterKey, now) {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.ResourceExhausted, "too many registration attempts — try again in a minute")
 	}
 	if len(req.Password) < minLocalPasswordLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "password must be at least %d characters", minLocalPasswordLength)
 	}
-	if admit != nil {
-		if err := admit(now); err != nil {
+	if reg.admit != nil {
+		if err := reg.admit(now); err != nil {
 			return backendrpc.TokenPairResponse{}, err
 		}
 	}
@@ -487,10 +546,13 @@ func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, pass
 	if err != nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "recovery code hashing failed")
 	}
-	user, err := s.store.CreateLocalUser(username, string(passwordHash), string(recoveryHash), now)
+	user, err := reg.create(username, string(passwordHash), string(recoveryHash), now)
 	if err != nil {
 		if errors.Is(err, ErrUsernameTaken) {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.AlreadyExists, "username is already registered")
+		}
+		if _, isStatus := status.FromError(err); isStatus {
+			return backendrpc.TokenPairResponse{}, err
 		}
 		return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "account creation failed")
 	}
@@ -498,7 +560,7 @@ func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, pass
 	if err != nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "session issue failed")
 	}
-	s.auditActor(ctx, user.ID, auditAction, "user", user.ID)
+	s.auditActor(ctx, user.ID, reg.auditAction, "user", user.ID)
 	return backendrpc.TokenPairResponse{
 		AccessToken:      access,
 		RefreshToken:     refresh,

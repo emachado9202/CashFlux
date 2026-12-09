@@ -259,6 +259,7 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		// The id is derived from the username, so a re-registered name must not
 		// inherit any of these.
 		`DELETE FROM account_keys WHERE user_id = ?`,
+		`DELETE FROM account_keys_history WHERE user_id = ?`,
 		`DELETE FROM workspace_members WHERE member_user_id = ?`,
 		`DELETE FROM workspace_members WHERE owner_user_id = ?`,
 		`DELETE FROM workspace_key_wraps WHERE member_user_id = ?`,
@@ -266,6 +267,9 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		`DELETE FROM workspace_invites WHERE accepted_user_id = ?`,
 		`DELETE FROM workspace_invites WHERE owner_user_id = ?`,
 		`DELETE FROM workspace_invites WHERE created_by = ?`,
+		// An invite spent on creating this account stays spent: a later
+		// account under the same name (same derived id) must not inherit it.
+		`DELETE FROM workspace_invites WHERE registered_user_id = ?`,
 	}
 	for _, stmt := range childDeletes {
 		if _, err := tx.Exec(stmt, userID); err != nil {

@@ -115,14 +115,14 @@ func NewGRPCBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	if readLimit <= 0 {
 		readLimit = int64(maxMsg)
 	}
-	return grpctunnel.Wrap(grpcServer,
+	return withRPCClientIP(cfg, grpctunnel.Wrap(grpcServer,
 		grpctunnel.WithOriginCheck(func(r *http.Request) bool { return grpcBridgeOriginAllowed(r, cfg) }),
 		grpctunnel.WithReadLimitBytes(readLimit),
 		grpctunnel.WithKeepalive(cfg.GRPCKeepaliveInterval, cfg.GRPCIdleTimeout),
 		grpctunnel.WithMaxActiveConnections(cfg.GRPCMaxActiveConnections),
 		grpctunnel.WithMaxConnectionsPerClient(cfg.GRPCMaxConnectionsPerClient),
 		grpctunnel.WithMaxUpgradesPerClientPerMinute(cfg.GRPCMaxUpgradesPerClientPerMinute),
-	)
+	))
 }
 
 // NewSyncBridgeHandler builds a GoGRPCBridge WebSocket handler that exposes ONLY the data-sync
@@ -176,7 +176,7 @@ func NewSyncBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	// will connect. /v1/me supplies the authenticated identity required to scope sync writes. Billing
 	// stays disabled on this bridge, with no portal/OAuth/blob HTTP surface.
 	mux := http.NewServeMux()
-	mux.Handle("/grpc", tunnel)
+	mux.Handle("/grpc", withRPCClientIP(cfg, tunnel))
 	mux.HandleFunc("OPTIONS /v1/version", handleCORSPreflight(cfg))
 	mux.HandleFunc("OPTIONS /v1/me", handleCORSPreflight(cfg))
 	mux.HandleFunc("GET /v1/me", handleBridgeMe(cfg, store))
@@ -288,7 +288,7 @@ func NewSyncAndAuthBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	// before connecting, and /v1/me so it can bind queued writes to the
 	// authenticated account. Billing is disabled on this bridge.
 	mux := http.NewServeMux()
-	mux.Handle("/grpc", tunnel)
+	mux.Handle("/grpc", withRPCClientIP(cfg, tunnel))
 	mux.HandleFunc("OPTIONS /v1/version", handleCORSPreflight(cfg))
 	mux.HandleFunc("OPTIONS /v1/me", handleCORSPreflight(cfg))
 	mux.HandleFunc("GET /v1/me", handleBridgeMe(cfg, store))

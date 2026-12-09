@@ -41,7 +41,7 @@ func handlePutBlob(cfg Config, store *Store) http.HandlerFunc {
 			writeErrorJSON(w, ErrorReasonInvalidArgument, "invalid blob hash")
 			return
 		}
-		workspaceID, owner, ok := authorizedBlobWorkspace(w, r, cfg, store, user, hash, false)
+		workspaceID, owner, ok := authorizedBlobWorkspace(w, r, cfg, store, user, hash, false, true)
 		if !ok {
 			return
 		}
@@ -138,7 +138,7 @@ func handleGetBlob(cfg Config, store *Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true); !ok {
+		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true, false); !ok {
 			return
 		}
 		blob, data, ok := readHTTPBlob(w, r, cfg, store)
@@ -160,7 +160,7 @@ func handleHeadBlob(cfg Config, store *Store) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true); !ok {
+		if _, _, ok := authorizedBlobWorkspace(w, r, cfg, store, user, r.PathValue("hash"), true, false); !ok {
 			return
 		}
 		blob, _, ok := readHTTPBlob(w, r, cfg, store)
@@ -186,14 +186,29 @@ func authorizedBlobRequest(w http.ResponseWriter, r *http.Request, cfg Config, s
 		writeErrorJSON(w, ErrorReasonUnauthenticated, "missing bearer token")
 		return AuthUser{}, false
 	}
-	active, err := IsCloudActive(r.Context(), cfg, store, user)
-	if err != nil {
-		writeErrorJSON(w, ErrorReasonInternal, "entitlement lookup failed")
-		return AuthUser{}, false
-	}
-	if !active {
-		writeErrorJSON(w, ErrorReasonPermissionDenied, "cloud entitlement is inactive")
-		return AuthUser{}, false
+	// A shared workspace is paid for by its owner, whose entitlement
+	// authorizedBlobWorkspace checks through resolveWorkspaceScope; the
+	// caller then only has to not be suspended.
+	if owner := strings.TrimSpace(r.URL.Query().Get(blobOwnerQueryParam)); owner != "" && owner != strings.TrimSpace(user.ID) {
+		suspended, err := store.IsUserSuspended(user.ID)
+		if err != nil {
+			writeErrorJSON(w, ErrorReasonInternal, "account status lookup failed")
+			return AuthUser{}, false
+		}
+		if suspended {
+			writeErrorJSON(w, ErrorReasonPermissionDenied, "account is suspended")
+			return AuthUser{}, false
+		}
+	} else {
+		active, err := IsCloudActive(r.Context(), cfg, store, user)
+		if err != nil {
+			writeErrorJSON(w, ErrorReasonInternal, "entitlement lookup failed")
+			return AuthUser{}, false
+		}
+		if !active {
+			writeErrorJSON(w, ErrorReasonPermissionDenied, "cloud entitlement is inactive")
+			return AuthUser{}, false
+		}
 	}
 	SetLogScope(r.Context(), LogScope{UserID: user.ID})
 	return user, true
@@ -203,7 +218,7 @@ func authorizedBlobRequest(w http.ResponseWriter, r *http.Request, cfg Config, s
 // returns its id and effective owner. The optional "owner" query parameter
 // addresses a shared workspace; the caller must then be a member (editors may
 // write), and the owner's account holds the blob link and pays the quota.
-func authorizedBlobWorkspace(w http.ResponseWriter, r *http.Request, cfg Config, store *Store, user AuthUser, hash string, requireLink bool) (string, string, bool) {
+func authorizedBlobWorkspace(w http.ResponseWriter, r *http.Request, cfg Config, store *Store, user AuthUser, hash string, requireLink, write bool) (string, string, bool) {
 	workspaceID := strings.TrimSpace(r.URL.Query().Get("workspaceId"))
 	if workspaceID == "" {
 		workspaceID = strings.TrimSpace(r.Header.Get(blobWorkspaceHeader))
@@ -217,7 +232,7 @@ func authorizedBlobWorkspace(w http.ResponseWriter, r *http.Request, cfg Config,
 		return "", "", false
 	}
 	SetLogScope(r.Context(), LogScope{WorkspaceID: workspaceID})
-	owner, err := resolveWorkspaceScope(r.Context(), cfg, store, user.ID, r.URL.Query().Get(blobOwnerQueryParam), workspaceID, !requireLink)
+	owner, err := resolveWorkspaceScope(r.Context(), cfg, store, user.ID, r.URL.Query().Get(blobOwnerQueryParam), workspaceID, write)
 	if err != nil {
 		switch status.Code(err) {
 		case codes.NotFound:

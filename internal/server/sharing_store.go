@@ -40,10 +40,25 @@ var (
 	ErrNotWorkspaceMember = errors.New("account is not a member of this workspace")
 	// ErrInviteAlreadyExists means the token hash is already in use.
 	ErrInviteAlreadyExists = errors.New("invite token is already in use")
+	// ErrTooManyPendingInvites means the owner already has the maximum
+	// number of outstanding invites.
+	ErrTooManyPendingInvites = errors.New("too many outstanding invites")
+	// ErrAccountKeysHistoryFull means the account has replaced its keys so
+	// many times that keeping the previous version would exceed the cap.
+	ErrAccountKeysHistoryFull = errors.New("account keys history is full")
 )
 
-// maxInviteTTL caps how long an invite stays usable.
-const maxInviteTTL = 7 * 24 * time.Hour
+const (
+	// maxInviteTTL caps how long an invite stays usable.
+	maxInviteTTL = 7 * 24 * time.Hour
+	// maxPendingInvitesPerOwner caps an owner's outstanding (pending,
+	// unexpired) invites across all their workspaces.
+	maxPendingInvitesPerOwner = 20
+	// maxAccountKeysHistory caps how many replaced key versions are kept per
+	// account. Past it, further replacements are refused rather than the
+	// oldest dropped, so a stolen session cannot flush the genuine bundle.
+	maxAccountKeysHistory = 32
+)
 
 // migrateTo23 adds shared-workspace membership: account keys, members,
 // invites, per-member key wraps, and change attribution. Every change is
@@ -67,7 +82,7 @@ func (s *Store) migrateTo23() error {
   token_hash TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
   created_by TEXT, created_at TEXT, expires_at TEXT NOT NULL, owner_proof BLOB,
   accepted_user_id TEXT, accepted_at TEXT, invitee_sign_public BLOB, invitee_kem_public BLOB,
-  invitee_proof BLOB, completed_at TEXT, revoked_at TEXT)`,
+  invitee_proof BLOB, completed_at TEXT, revoked_at TEXT, registered_user_id TEXT)`,
 		`CREATE INDEX IF NOT EXISTS workspace_invites_owner ON workspace_invites(owner_user_id, workspace_id)`,
 		`CREATE INDEX IF NOT EXISTS workspace_invites_accepted ON workspace_invites(accepted_user_id)`,
 		`CREATE TABLE IF NOT EXISTS workspace_key_wraps (
@@ -75,6 +90,10 @@ func (s *Store) migrateTo23() error {
   key_version INTEGER NOT NULL, wrapped BLOB NOT NULL, wrapped_by TEXT, created_at TEXT,
   PRIMARY KEY(owner_user_id, workspace_id, member_user_id, key_version))`,
 		`CREATE INDEX IF NOT EXISTS workspace_key_wraps_member ON workspace_key_wraps(member_user_id)`,
+		`CREATE TABLE IF NOT EXISTS account_keys_history (
+  user_id TEXT NOT NULL, version INTEGER NOT NULL, sign_public BLOB NOT NULL, kem_public BLOB NOT NULL,
+  private_bundle BLOB NOT NULL, updated_at TEXT NOT NULL, replaced_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, version))`,
 	} {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("server store: migrate v23 schema: %w", err)
@@ -87,6 +106,17 @@ func (s *Store) migrateTo23() error {
 	if !hasAuthor {
 		if _, err := tx.Exec(`ALTER TABLE change_log ADD COLUMN author_user_id TEXT`); err != nil {
 			return fmt.Errorf("server store: migrate v23 add author: %w", err)
+		}
+	}
+	// registered_user_id binds an invite to the account RegisterWithInvite
+	// created with it. Databases created by an earlier v23 build lack it.
+	hasRegistered, err := tableHasColumn(tx, "workspace_invites", "registered_user_id")
+	if err != nil {
+		return fmt.Errorf("server store: migrate v23 inspect workspace_invites: %w", err)
+	}
+	if !hasRegistered {
+		if _, err := tx.Exec(`ALTER TABLE workspace_invites ADD COLUMN registered_user_id TEXT`); err != nil {
+			return fmt.Errorf("server store: migrate v23 add registered user: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO schema_meta(id, version) VALUES(1, 23) ON CONFLICT(id) DO UPDATE SET version = excluded.version`); err != nil {
@@ -185,7 +215,11 @@ type accountKeys struct {
 }
 
 // putAccountKeys replaces the caller's keys with compare-and-swap on version.
-// It returns the stored version and whether it advanced.
+// It returns the stored version and whether it advanced. A replaced version
+// is first copied to account_keys_history, so a stolen session cannot
+// silently destroy the account's private bundle; once the history holds
+// maxAccountKeysHistory versions, further replacements fail with
+// ErrAccountKeysHistoryFull until an operator intervenes.
 func (s *Store) putAccountKeys(ctx context.Context, userID string, signPublic, kemPublic, bundle []byte, expected int64, now time.Time) (int64, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -201,13 +235,37 @@ func (s *Store) putAccountKeys(ctx context.Context, userID string, signPublic, k
 		return current, false, nil
 	}
 	next := current + 1
+	stamp := formatSortableTime(now)
+	var res sql.Result
 	if current == 0 {
-		_, err = tx.ExecContext(ctx, `INSERT INTO account_keys(user_id,sign_public,kem_public,private_bundle,version,updated_at) VALUES(?,?,?,?,?,?)`, userID, signPublic, kemPublic, bundle, next, formatSortableTime(now))
+		res, err = tx.ExecContext(ctx, `INSERT INTO account_keys(user_id,sign_public,kem_public,private_bundle,version,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id) DO NOTHING`, userID, signPublic, kemPublic, bundle, next, stamp)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE account_keys SET sign_public=?,kem_public=?,private_bundle=?,version=?,updated_at=? WHERE user_id=? AND version=?`, signPublic, kemPublic, bundle, next, formatSortableTime(now), userID, current)
+		var kept int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_keys_history WHERE user_id=?`, userID).Scan(&kept); err != nil {
+			return 0, false, fmt.Errorf("server store: count account keys history: %w", err)
+		}
+		if kept >= maxAccountKeysHistory {
+			return current, false, ErrAccountKeysHistoryFull
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO account_keys_history(user_id,version,sign_public,kem_public,private_bundle,updated_at,replaced_at)
+SELECT user_id, version, sign_public, kem_public, private_bundle, updated_at, ? FROM account_keys WHERE user_id=? AND version=?`, stamp, userID, current); err != nil {
+			return 0, false, fmt.Errorf("server store: keep previous account keys: %w", err)
+		}
+		res, err = tx.ExecContext(ctx, `UPDATE account_keys SET sign_public=?,kem_public=?,private_bundle=?,version=?,updated_at=? WHERE user_id=? AND version=?`, signPublic, kemPublic, bundle, next, stamp, userID, current)
 	}
 	if err != nil {
 		return 0, false, fmt.Errorf("server store: write account keys: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, false, fmt.Errorf("server store: write account keys result: %w", err)
+	} else if n != 1 {
+		// Another writer got there first (for example a concurrent first
+		// publish): report the version that won, exactly like a CAS miss.
+		var won int64
+		if err := tx.QueryRowContext(ctx, `SELECT version FROM account_keys WHERE user_id=?`, userID).Scan(&won); err != nil {
+			return 0, false, fmt.Errorf("server store: reread account keys version: %w", err)
+		}
+		return won, false, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, fmt.Errorf("server store: commit account keys: %w", err)
@@ -231,7 +289,9 @@ FROM account_keys k LEFT JOIN users u ON u.id = k.user_id WHERE k.user_id=?`, us
 
 // usersShareWorkspaceOrInvite reports whether a and b are related through a
 // shared workspace (either owns one the other belongs to, or both belong to
-// the same one) or through an invite one created and the other accepted.
+// the same one) or through an unrevoked invite one created and the other
+// accepted. RemoveMember revokes the removed member's accepted invites, so a
+// removed member stops being related through them.
 func (s *Store) usersShareWorkspaceOrInvite(ctx context.Context, a, b string) (bool, error) {
 	var one int
 	err := s.db.QueryRowContext(ctx, `
@@ -268,6 +328,7 @@ type workspaceInvite struct {
 	InviteeProof      []byte
 	CompletedAt       string
 	RevokedAt         string
+	RegisteredUserID  string
 }
 
 // status reports the invite's state at now. Precedence: revoked, completed,
@@ -290,7 +351,7 @@ func (i workspaceInvite) status(now time.Time) string {
 
 const workspaceInviteColumns = `i.token_hash, i.owner_user_id, COALESCE(u.username,''), i.workspace_id, i.expires_at,
  i.owner_proof, COALESCE(i.accepted_user_id,''), i.invitee_sign_public, i.invitee_kem_public, i.invitee_proof,
- COALESCE(i.completed_at,''), COALESCE(i.revoked_at,'')`
+ COALESCE(i.completed_at,''), COALESCE(i.revoked_at,''), COALESCE(i.registered_user_id,'')`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -298,14 +359,22 @@ type rowScanner interface {
 
 func scanWorkspaceInvite(row rowScanner) (workspaceInvite, error) {
 	var i workspaceInvite
-	err := row.Scan(&i.TokenHash, &i.OwnerUserID, &i.OwnerUsername, &i.WorkspaceID, &i.ExpiresAt, &i.OwnerProof, &i.AcceptedUserID, &i.InviteeSignPublic, &i.InviteeKEMPublic, &i.InviteeProof, &i.CompletedAt, &i.RevokedAt)
+	err := row.Scan(&i.TokenHash, &i.OwnerUserID, &i.OwnerUsername, &i.WorkspaceID, &i.ExpiresAt, &i.OwnerProof, &i.AcceptedUserID, &i.InviteeSignPublic, &i.InviteeKEMPublic, &i.InviteeProof, &i.CompletedAt, &i.RevokedAt, &i.RegisteredUserID)
 	return i, err
 }
 
-// createWorkspaceInvite stores a new invite keyed by its token hash.
+// createWorkspaceInvite stores a new invite keyed by its token hash. It
+// fails with ErrInviteAlreadyExists when the hash is taken and with
+// ErrTooManyPendingInvites when the owner already has
+// maxPendingInvitesPerOwner pending invites; the count and the insert are
+// one statement, so concurrent creates cannot overshoot the cap.
 func (s *Store) createWorkspaceInvite(ctx context.Context, ownerID, workspaceID, tokenHash string, ownerProof []byte, now, expires time.Time) error {
-	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO workspace_invites(token_hash,owner_user_id,workspace_id,created_by,created_at,expires_at,owner_proof) VALUES(?,?,?,?,?,?,?)`,
-		tokenHash, ownerID, workspaceID, ownerID, formatSortableTime(now), formatSortableTime(expires), ownerProof)
+	stamp := formatSortableTime(now)
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO workspace_invites(token_hash,owner_user_id,workspace_id,created_by,created_at,expires_at,owner_proof)
+SELECT ?,?,?,?,?,?,?
+WHERE (SELECT COUNT(*) FROM workspace_invites WHERE owner_user_id=? AND accepted_user_id IS NULL AND revoked_at IS NULL AND completed_at IS NULL AND expires_at > ?) < ?`,
+		tokenHash, ownerID, workspaceID, ownerID, stamp, formatSortableTime(expires), ownerProof,
+		ownerID, stamp, maxPendingInvitesPerOwner)
 	if err != nil {
 		return fmt.Errorf("server store: create invite: %w", err)
 	}
@@ -313,10 +382,18 @@ func (s *Store) createWorkspaceInvite(ctx context.Context, ownerID, workspaceID,
 	if err != nil {
 		return fmt.Errorf("server store: create invite result: %w", err)
 	}
-	if n == 0 {
-		return ErrInviteAlreadyExists
+	if n == 1 {
+		return nil
 	}
-	return nil
+	var one int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM workspace_invites WHERE token_hash=?`, tokenHash).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTooManyPendingInvites
+	}
+	if err != nil {
+		return fmt.Errorf("server store: check invite token: %w", err)
+	}
+	return ErrInviteAlreadyExists
 }
 
 // getWorkspaceInvite returns the invite with tokenHash.
@@ -367,6 +444,10 @@ func (s *Store) acceptWorkspaceInvite(ctx context.Context, tokenHash, userID str
 	if inv.status(now) != backendrpc.InviteStatusPending {
 		return workspaceInvite{}, ErrInviteUnavailable
 	}
+	// An invite used to create an account belongs to that account alone.
+	if inv.RegisteredUserID != "" && inv.RegisteredUserID != userID {
+		return workspaceInvite{}, ErrInviteUnavailable
+	}
 	var storedSign, storedKEM []byte
 	err = tx.QueryRowContext(ctx, `SELECT sign_public, kem_public FROM account_keys WHERE user_id=?`, userID).Scan(&storedSign, &storedKEM)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -380,8 +461,9 @@ func (s *Store) acceptWorkspaceInvite(ctx context.Context, tokenHash, userID str
 	}
 	stamp := formatSortableTime(now)
 	res, err := tx.ExecContext(ctx, `UPDATE workspace_invites SET accepted_user_id=?, accepted_at=?, invitee_sign_public=?, invitee_kem_public=?, invitee_proof=?
-WHERE token_hash=? AND accepted_user_id IS NULL AND revoked_at IS NULL AND completed_at IS NULL AND expires_at > ?`,
-		userID, stamp, signPublic, kemPublic, proof, tokenHash, stamp)
+WHERE token_hash=? AND accepted_user_id IS NULL AND revoked_at IS NULL AND completed_at IS NULL AND expires_at > ?
+  AND (registered_user_id IS NULL OR registered_user_id = ?)`,
+		userID, stamp, signPublic, kemPublic, proof, tokenHash, stamp, userID)
 	if err != nil {
 		return workspaceInvite{}, fmt.Errorf("server store: accept invite: %w", err)
 	}
@@ -542,8 +624,10 @@ ORDER BY p.ord, p.created_at, p.user_id`, ownerID, workspaceID)
 }
 
 // removeWorkspaceMember deletes memberID's membership and wraps in
-// (ownerID, workspaceID). It reports whether a membership existed.
-func (s *Store) removeWorkspaceMember(ctx context.Context, ownerID, workspaceID, memberID string) (bool, error) {
+// (ownerID, workspaceID) and revokes the invites they accepted there, so the
+// removed member is no longer related to the owner through them. It reports
+// whether a membership existed.
+func (s *Store) removeWorkspaceMember(ctx context.Context, ownerID, workspaceID, memberID string, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("server store: begin remove member: %w", err)
@@ -559,6 +643,9 @@ func (s *Store) removeWorkspaceMember(ctx context.Context, ownerID, workspaceID,
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_key_wraps WHERE owner_user_id=? AND workspace_id=? AND member_user_id=?`, ownerID, workspaceID, memberID); err != nil {
 		return false, fmt.Errorf("server store: remove member wraps: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workspace_invites SET revoked_at=? WHERE owner_user_id=? AND workspace_id=? AND accepted_user_id=? AND revoked_at IS NULL`, formatSortableTime(now), ownerID, workspaceID, memberID); err != nil {
+		return false, fmt.Errorf("server store: revoke removed member invites: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("server store: commit remove member: %w", err)
@@ -621,12 +708,50 @@ ORDER BY m.created_at, m.owner_user_id, m.workspace_id`, memberID)
 	return out, nil
 }
 
-// pendingInviteExists reports whether token names an invite that is pending
-// (not accepted, revoked, completed or expired) at now.
-func (s *Store) pendingInviteExists(ctx context.Context, token string, now time.Time) (bool, error) {
+// registrableInviteExists reports whether token names an invite that is
+// pending (not accepted, revoked, completed or expired) at now and has not
+// already been used to create an account. It is RegisterWithInvite's cheap
+// pre-check; bindInviteRegistrationTx is the authoritative one.
+func (s *Store) registrableInviteExists(ctx context.Context, token string, now time.Time) (bool, error) {
 	inv, ok, err := s.getWorkspaceInvite(ctx, inviteTokenHash(token))
 	if err != nil || !ok {
 		return false, err
 	}
-	return inv.status(now) == backendrpc.InviteStatusPending, nil
+	return inv.status(now) == backendrpc.InviteStatusPending && inv.RegisteredUserID == "", nil
+}
+
+// bindInviteRegistrationTx binds the pending, unregistered invite with
+// tokenHash to userID inside tx. It fails with ErrInviteUnavailable when the
+// invite is not pending or was already used to create an account, so the
+// caller's transaction (which creates userID) must roll back.
+func bindInviteRegistrationTx(tx *sql.Tx, tokenHash, userID string, now time.Time) error {
+	res, err := tx.Exec(`UPDATE workspace_invites SET registered_user_id=?
+WHERE token_hash=? AND registered_user_id IS NULL AND accepted_user_id IS NULL AND revoked_at IS NULL AND completed_at IS NULL AND expires_at > ?`,
+		userID, tokenHash, formatSortableTime(now))
+	if err != nil {
+		return fmt.Errorf("server store: bind invite registration: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("server store: bind invite registration result: %w", err)
+	}
+	if n != 1 {
+		return ErrInviteUnavailable
+	}
+	return nil
+}
+
+// deleteWorkspaceSharingTx removes every membership, invite and key wrap of
+// (ownerID, workspaceID) inside tx.
+func deleteWorkspaceSharingTx(ctx context.Context, tx *sql.Tx, ownerID, workspaceID string) error {
+	for _, stmt := range []string{
+		`DELETE FROM workspace_members WHERE owner_user_id=? AND workspace_id=?`,
+		`DELETE FROM workspace_invites WHERE owner_user_id=? AND workspace_id=?`,
+		`DELETE FROM workspace_key_wraps WHERE owner_user_id=? AND workspace_id=?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, ownerID, workspaceID); err != nil {
+			return fmt.Errorf("server store: delete workspace sharing rows: %w", err)
+		}
+	}
+	return nil
 }

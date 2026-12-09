@@ -353,23 +353,27 @@ func (s *BlobSyncService) GetSnapshot(ctx context.Context, req backendrpc.GetSna
 	return backendrpc.GetSnapshotResponse{Found: ok, CoversSeq: seq, Blob: b}, nil
 }
 
-// GetKeyring returns the caller's opaque wrapped workspace keys.
+// GetKeyring returns the caller's opaque wrapped workspace keys. It is
+// owner-only: the keyring is the owner's own authenticated blob, and members
+// receive the workspace key through their per-member wraps
+// (Sharing.GetMyKeyWraps). A member gets PermissionDenied and anyone else
+// the same NotFound as a missing workspace.
 func (s *BlobSyncService) GetKeyring(ctx context.Context, req backendrpc.GetKeyringRequest) (backendrpc.GetKeyringResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
 		return backendrpc.GetKeyringResponse{}, err
 	}
-	if strings.TrimSpace(req.Workspace) == "" {
+	ws := strings.TrimSpace(req.Workspace)
+	if ws == "" {
 		return backendrpc.GetKeyringResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
 	}
-	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, strings.TrimSpace(req.Workspace), false)
-	if err != nil {
+	if err := requireWorkspaceOwner(ctx, s.cfg, s.store, u.ID, req.Owner, ws, "read the workspace keyring"); err != nil {
 		return backendrpc.GetKeyringResponse{}, err
 	}
-	if err := s.requireLiveWorkspace(ctx, owner, strings.TrimSpace(req.Workspace)); err != nil {
+	if err := s.requireLiveWorkspace(ctx, u.ID, ws); err != nil {
 		return backendrpc.GetKeyringResponse{}, err
 	}
-	v, b, ok, err := s.store.getBlobKeyring(ctx, owner, strings.TrimSpace(req.Workspace))
+	v, b, ok, err := s.store.getBlobKeyring(ctx, u.ID, ws)
 	if err != nil {
 		return backendrpc.GetKeyringResponse{}, status.Error(codes.Internal, err.Error())
 	}

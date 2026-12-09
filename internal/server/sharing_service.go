@@ -27,8 +27,14 @@ const (
 	maxInviteTokenLength      = 256
 	sharingCallsPerMinute     = 120
 	getInvitePerTokenPerMin   = 20
-	getInviteGlobalPerMin     = 120
+	getInvitePerIPPerMin      = 30
+	getInviteGlobalPerMin     = 600
 	getInviteGlobalLimiterKey = "sharing-get-invite:global"
+
+	// minInviteTokenLength is the shortest token CreateInvite accepts: 22
+	// characters of unpadded URL-safe base64 carry 128 bits, which is what
+	// sharing.NewInviteSecret produces.
+	minInviteTokenLength = 22
 )
 
 // SharingService implements cashflux.v2.Sharing: account keys, invitations,
@@ -42,6 +48,7 @@ type SharingService struct {
 
 	callerLimiter          *fixedWindowLimiter
 	getInviteLimiter       *fixedWindowLimiter
+	getInviteIPLimiter     *fixedWindowLimiter
 	getInviteGlobalLimiter *fixedWindowLimiter
 }
 
@@ -53,6 +60,7 @@ func NewSharingService(store *Store, cfg Config) *SharingService {
 		now:                    func() time.Time { return time.Now().UTC() },
 		callerLimiter:          newFixedWindowLimiter(sharingCallsPerMinute),
 		getInviteLimiter:       newFixedWindowLimiter(getInvitePerTokenPerMin),
+		getInviteIPLimiter:     newFixedWindowLimiter(getInvitePerIPPerMin),
 		getInviteGlobalLimiter: newFixedWindowLimiter(getInviteGlobalPerMin),
 	}
 }
@@ -80,6 +88,39 @@ func (s *SharingService) caller(ctx context.Context) (AuthUser, error) {
 		return AuthUser{}, status.Error(codes.ResourceExhausted, "too many sharing requests — try again in a minute")
 	}
 	return u, nil
+}
+
+// requireCallerEntitled enforces the caller's own cloud entitlement. The
+// gRPC entitlement interceptor leaves Sharing to its handlers (see
+// handlerEntitlementMethods) because the plan that pays is the workspace
+// owner's: owner-only actions check the caller, who is the owner; member
+// actions check the owner through resolveWorkspaceScope; and the account-key
+// directory and revocations need no plan at all.
+func (s *SharingService) requireCallerEntitled(ctx context.Context, u AuthUser) error {
+	active, err := IsCloudActive(ctx, s.cfg, s.store, u)
+	if err != nil {
+		return status.Error(codes.Internal, "entitlement check failed")
+	}
+	if !active {
+		return richEntitlementRejection(ctx, s.store, u)
+	}
+	return nil
+}
+
+// workspaceScope resolves (owner, workspace) for a member-or-owner action
+// and enforces the paying account's entitlement: the owner's for a shared
+// workspace (inside resolveWorkspaceScope), the caller's for their own.
+func (s *SharingService) workspaceScope(ctx context.Context, u AuthUser, owner, workspaceID string) (string, error) {
+	effective, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, owner, workspaceID, false)
+	if err != nil {
+		return "", err
+	}
+	if effective == u.ID {
+		if err := s.requireCallerEntitled(ctx, u); err != nil {
+			return "", err
+		}
+	}
+	return effective, nil
 }
 
 // ownedLiveWorkspace checks that workspaceID is one of the caller's own live
@@ -117,6 +158,22 @@ func validInviteToken(token string) bool {
 	return token != "" && len(token) <= maxInviteTokenLength
 }
 
+// validNewInviteToken is CreateInvite's stricter check: at least
+// minInviteTokenLength characters, all from the URL-safe base64 alphabet.
+func validNewInviteToken(token string) bool {
+	if len(token) < minInviteTokenLength || len(token) > maxInviteTokenLength {
+		return false
+	}
+	for _, c := range token {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func validTokenHash(hash string) bool {
 	return validBlobHash(strings.ToLower(strings.TrimSpace(hash)))
 }
@@ -132,6 +189,9 @@ func (s *SharingService) PutAccountKeys(ctx context.Context, req backendrpc.PutA
 		return backendrpc.PutAccountKeysResponse{}, status.Error(codes.InvalidArgument, "public keys, a private bundle and a non-negative expected version are required")
 	}
 	v, ok, err := s.store.putAccountKeys(ctx, u.ID, req.SignPublic, req.KEMPublic, req.PrivateBundle, req.ExpectedVersion, s.now())
+	if errors.Is(err, ErrAccountKeysHistoryFull) {
+		return backendrpc.PutAccountKeysResponse{}, status.Error(codes.ResourceExhausted, "your account keys have been replaced too many times — contact the server operator")
+	}
 	if err != nil {
 		return backendrpc.PutAccountKeysResponse{}, status.Error(codes.Internal, "account keys could not be stored")
 	}
@@ -181,15 +241,20 @@ func (s *SharingService) GetAccountKeys(ctx context.Context, req backendrpc.GetA
 }
 
 // CreateInvite creates a single-use invite to one of the caller's own live
-// workspaces. Only sha256(token) is stored. The TTL is capped at 7 days.
+// workspaces. Only sha256(token) is stored. The TTL is capped at 7 days, the
+// token must carry at least 128 bits, and an owner may have at most
+// maxPendingInvitesPerOwner pending invites.
 func (s *SharingService) CreateInvite(ctx context.Context, req backendrpc.CreateInviteRequest) (backendrpc.CreateInviteResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
 		return backendrpc.CreateInviteResponse{}, err
 	}
+	if err := s.requireCallerEntitled(ctx, u); err != nil {
+		return backendrpc.CreateInviteResponse{}, err
+	}
 	ws := strings.TrimSpace(req.Workspace)
-	if !validInviteToken(req.Token) || !validKeyBytes(req.OwnerProof, maxSharingProofBytes) {
-		return backendrpc.CreateInviteResponse{}, status.Error(codes.InvalidArgument, "an invite token and owner proof are required")
+	if !validNewInviteToken(strings.TrimSpace(req.Token)) || !validKeyBytes(req.OwnerProof, maxSharingProofBytes) {
+		return backendrpc.CreateInviteResponse{}, status.Error(codes.InvalidArgument, "an invite token of at least 22 URL-safe characters and an owner proof are required")
 	}
 	if err := s.ownedLiveWorkspace(ctx, u.ID, ws); err != nil {
 		return backendrpc.CreateInviteResponse{}, err
@@ -204,6 +269,9 @@ func (s *SharingService) CreateInvite(ctx context.Context, req backendrpc.Create
 		if errors.Is(err, ErrInviteAlreadyExists) {
 			return backendrpc.CreateInviteResponse{}, status.Error(codes.AlreadyExists, "invite token is already in use")
 		}
+		if errors.Is(err, ErrTooManyPendingInvites) {
+			return backendrpc.CreateInviteResponse{}, status.Error(codes.ResourceExhausted, "you have too many open invites — revoke some or wait for them to expire")
+		}
 		return backendrpc.CreateInviteResponse{}, status.Error(codes.Internal, "invite could not be stored")
 	}
 	s.audit(ctx, u.ID, "sharing.invite.create", ws)
@@ -211,7 +279,8 @@ func (s *SharingService) CreateInvite(ctx context.Context, req backendrpc.Create
 }
 
 // GetInvite describes an invite by token. It runs before sign-in, so it is
-// rate limited per token and server-wide, and an unknown token is NotFound.
+// rate limited per client address, per token and server-wide, and an
+// unknown token is NotFound.
 func (s *SharingService) GetInvite(ctx context.Context, req backendrpc.GetInviteRequest) (backendrpc.GetInviteResponse, error) {
 	if s == nil || s.store == nil {
 		return backendrpc.GetInviteResponse{}, status.Error(codes.FailedPrecondition, "sharing store is not configured")
@@ -221,7 +290,9 @@ func (s *SharingService) GetInvite(ctx context.Context, req backendrpc.GetInvite
 	}
 	hash := inviteTokenHash(req.Token)
 	now := s.now()
-	if !s.getInviteLimiter.allow(hash, now) || !s.getInviteGlobalLimiter.allow(getInviteGlobalLimiterKey, now) {
+	ipOK := s.getInviteIPLimiter.allow(rpcClientIP(ctx), now)
+	tokenOK := s.getInviteLimiter.allow(hash, now)
+	if !ipOK || !tokenOK || !s.getInviteGlobalLimiter.allow(getInviteGlobalLimiterKey, now) {
 		return backendrpc.GetInviteResponse{}, status.Error(codes.ResourceExhausted, "too many invite lookups — try again in a minute")
 	}
 	inv, ok, err := s.store.getWorkspaceInvite(ctx, hash)
@@ -248,7 +319,9 @@ func (s *SharingService) GetInvite(ctx context.Context, req backendrpc.GetInvite
 }
 
 // AcceptInvite records the caller's acceptance and makes them an editor.
-// The caller's published account keys must match the presented keys.
+// The caller's published account keys must match the presented keys, an
+// invite used to register an account can only be accepted by that account,
+// and the invite owner's cloud entitlement (not the caller's) must be active.
 func (s *SharingService) AcceptInvite(ctx context.Context, req backendrpc.AcceptInviteRequest) (backendrpc.AcceptInviteResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
@@ -256,6 +329,17 @@ func (s *SharingService) AcceptInvite(ctx context.Context, req backendrpc.Accept
 	}
 	if !validInviteToken(req.Token) || !validKeyBytes(req.InviteeSignPublic, maxSharingPublicKeyBytes) || !validKeyBytes(req.InviteeKEMPublic, maxSharingPublicKeyBytes) || !validKeyBytes(req.InviteeProof, maxSharingProofBytes) {
 		return backendrpc.AcceptInviteResponse{}, status.Error(codes.InvalidArgument, "invite token, public keys and proof are required")
+	}
+	if pending, found, err := s.store.getWorkspaceInvite(ctx, inviteTokenHash(req.Token)); err != nil {
+		return backendrpc.AcceptInviteResponse{}, status.Error(codes.Internal, "invite lookup failed")
+	} else if found && pending.OwnerUserID != u.ID {
+		active, err := IsCloudActive(ctx, s.cfg, s.store, AuthUser{ID: pending.OwnerUserID})
+		if err != nil {
+			return backendrpc.AcceptInviteResponse{}, status.Error(codes.Internal, "workspace owner entitlement check failed")
+		}
+		if !active {
+			return backendrpc.AcceptInviteResponse{}, status.Error(codes.PermissionDenied, "the workspace owner's cloud access is not active")
+		}
 	}
 	inv, err := s.store.acceptWorkspaceInvite(ctx, inviteTokenHash(req.Token), u.ID, req.InviteeSignPublic, req.InviteeKEMPublic, req.InviteeProof, s.now())
 	switch {
@@ -281,6 +365,9 @@ func (s *SharingService) ListPendingAcceptances(ctx context.Context, req backend
 	if err != nil {
 		return backendrpc.ListPendingAcceptancesResponse{}, err
 	}
+	if err := s.requireCallerEntitled(ctx, u); err != nil {
+		return backendrpc.ListPendingAcceptancesResponse{}, err
+	}
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" {
 		return backendrpc.ListPendingAcceptancesResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
@@ -297,6 +384,9 @@ func (s *SharingService) ListPendingAcceptances(ctx context.Context, req backend
 func (s *SharingService) PutKeyWraps(ctx context.Context, req backendrpc.PutKeyWrapsRequest) (backendrpc.PutKeyWrapsResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
+		return backendrpc.PutKeyWrapsResponse{}, err
+	}
+	if err := s.requireCallerEntitled(ctx, u); err != nil {
 		return backendrpc.PutKeyWrapsResponse{}, err
 	}
 	ws := strings.TrimSpace(req.Workspace)
@@ -345,9 +435,9 @@ func (s *SharingService) GetMyKeyWraps(ctx context.Context, req backendrpc.GetMy
 	if ws == "" {
 		return backendrpc.GetMyKeyWrapsResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
 	}
-	owner, _, err := s.store.ResolveWorkspaceAccess(ctx, u.ID, req.Owner, ws, false)
+	owner, err := s.workspaceScope(ctx, u, req.Owner, ws)
 	if err != nil {
-		return backendrpc.GetMyKeyWrapsResponse{}, workspaceAccessStatus(err)
+		return backendrpc.GetMyKeyWrapsResponse{}, err
 	}
 	wraps, err := s.store.getMemberKeyWraps(ctx, owner, ws, u.ID)
 	if err != nil {
@@ -372,9 +462,9 @@ func (s *SharingService) ListMembers(ctx context.Context, req backendrpc.ListMem
 	if ws == "" {
 		return backendrpc.ListMembersResponse{}, status.Error(codes.InvalidArgument, "workspace is required")
 	}
-	owner, _, err := s.store.ResolveWorkspaceAccess(ctx, u.ID, req.Owner, ws, false)
+	owner, err := s.workspaceScope(ctx, u, req.Owner, ws)
 	if err != nil {
-		return backendrpc.ListMembersResponse{}, workspaceAccessStatus(err)
+		return backendrpc.ListMembersResponse{}, err
 	}
 	members, err := s.store.listWorkspaceMembers(ctx, owner, ws)
 	if err != nil {
@@ -384,7 +474,9 @@ func (s *SharingService) ListMembers(ctx context.Context, req backendrpc.ListMem
 }
 
 // RemoveMember removes a member and their wraps from the caller's
-// workspace. The owner cannot be removed.
+// workspace and revokes the invites they accepted there. The owner cannot be
+// removed. Like RevokeInvite it needs no active plan: withdrawing access
+// must always work.
 func (s *SharingService) RemoveMember(ctx context.Context, req backendrpc.RemoveMemberRequest) (backendrpc.RemoveMemberResponse, error) {
 	u, err := s.caller(ctx)
 	if err != nil {
@@ -398,7 +490,7 @@ func (s *SharingService) RemoveMember(ctx context.Context, req backendrpc.Remove
 	if member == u.ID {
 		return backendrpc.RemoveMemberResponse{}, status.Error(codes.InvalidArgument, "the owner cannot be removed")
 	}
-	removed, err := s.store.removeWorkspaceMember(ctx, u.ID, ws, member)
+	removed, err := s.store.removeWorkspaceMember(ctx, u.ID, ws, member, s.now())
 	if err != nil {
 		return backendrpc.RemoveMemberResponse{}, status.Error(codes.Internal, "member could not be removed")
 	}
