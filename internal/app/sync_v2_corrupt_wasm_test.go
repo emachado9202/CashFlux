@@ -99,7 +99,9 @@ func TestV2UnreadableStateStopsSync(t *testing.T) {
 	}{
 		{"cursor", v2ScopeKey(v2CursorKeyPrefix, scope), func() error { _, err := state.LoadCursor(scope); return err }},
 		{"outbox", v2OutboxStoreKey, func() error { _, err := state.LoadOutbox(); return err }},
-		{"conflict", v2ScopeKey(v2ConflictKeyPrefix, scope), func() error { _, err := state.LoadConflict(scope); return err }},
+		{"legacy conflict", v2ScopeKey(v2ConflictKeyPrefix, scope), func() error { _, err := state.LoadLegacyConflict(scope); return err }},
+		{"base copy", v2ScopeKey(v2BaseKeyPrefix, scope), func() error { _, err := state.LoadBase(scope); return err }},
+		{"held records", v2ScopeKey(v2HeldKeyPrefix, scope), func() error { _, err := state.LoadConflicts(scope); return err }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,11 +121,12 @@ func TestV2UnreadableStateStopsSync(t *testing.T) {
 }
 
 func TestV2StateWritesWaitForDurableReceipt(t *testing.T) {
-	oldWrite, oldRemove := v2SecureWrite, v2SecureRemove
-	defer func() { v2SecureWrite, v2SecureRemove = oldWrite, oldRemove }()
+	oldWrite, oldRemove, oldBatch := v2SecureWrite, v2SecureRemove, v2SecureBatchWrite
+	defer func() { v2SecureWrite, v2SecureRemove, v2SecureBatchWrite = oldWrite, oldRemove, oldBatch }()
 	wantErr := errors.New("commit failed")
 	v2SecureWrite = func(_, _ string, done func(error)) { done(wantErr) }
 	v2SecureRemove = func(_ string, done func(error)) { done(wantErr) }
+	v2SecureBatchWrite = func(_, _ map[string]string, done func(error)) { done(wantErr) }
 	scope := conflictcheckpoint.Scope{ServerID: "server", AccountID: "account", WorkspaceID: "workspace"}
 	state := v2BrowserStateStore{}
 	if err := state.SaveCursor(syncengine.WorkspaceCursor{ServerID: scope.ServerID, AccountID: scope.AccountID, WorkspaceID: scope.WorkspaceID}); !errors.Is(err, wantErr) {
@@ -135,10 +138,11 @@ func TestV2StateWritesWaitForDurableReceipt(t *testing.T) {
 	if err := state.SaveOutbox(nil); !errors.Is(err, wantErr) {
 		t.Fatalf("queue removal = %v", err)
 	}
-	if err := state.SaveConflict(syncengine.StoredConflict{Checkpoint: conflictcheckpoint.Checkpoint{ID: "conflict", Scope: scope}}); !errors.Is(err, wantErr) {
-		t.Fatalf("conflict write = %v", err)
+	cursor := syncengine.WorkspaceCursor{ServerID: scope.ServerID, AccountID: scope.AccountID, WorkspaceID: scope.WorkspaceID}
+	if err := state.SaveSyncState(scope, syncengine.SyncState{Cursor: cursor, Base: &syncengine.BaseCopy{ServerID: scope.ServerID, AccountID: scope.AccountID, WorkspaceID: scope.WorkspaceID}}); !errors.Is(err, wantErr) {
+		t.Fatalf("sync state write = %v", err)
 	}
-	if err := state.ClearConflict(scope); !errors.Is(err, wantErr) {
-		t.Fatalf("conflict removal = %v", err)
+	if err := state.ClearLegacyConflict(scope); !errors.Is(err, wantErr) {
+		t.Fatalf("legacy conflict removal = %v", err)
 	}
 }

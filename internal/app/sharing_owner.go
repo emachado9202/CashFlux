@@ -11,9 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
-	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 	"github.com/monstercameron/CashFlux/internal/sharedws"
 	"github.com/monstercameron/CashFlux/internal/sharing"
@@ -40,24 +38,14 @@ func activeOwnerBinding(ident sharedws.Identity) (sharedws.Binding, error) {
 	return ownerBinding(ident, localID), nil
 }
 
-// publishSharedSnapshot appends a full snapshot of the active workspace and
-// publishes a compacted snapshot at the new head, both sealed with the
-// workspace key, so a member can start from it without any older history.
+// publishSharedSnapshot syncs, then appends the synced server state (the base
+// copy, never this device's unsent or undecided work) and publishes a
+// compacted snapshot at the new head, both sealed with the workspace key, so
+// a member can start from it without any older history.
 func publishSharedSnapshot(ctx context.Context) error {
 	eng, ok := ensureV2Engine()
 	if !ok {
 		return errSharingSyncFirst
-	}
-	app := appstate.Default
-	if app == nil {
-		return errors.New("app state unavailable")
-	}
-	full, err := app.ExportJSONRedacted()
-	if err != nil {
-		return fmt.Errorf("export workspace: %w", err)
-	}
-	if err := eng.EnqueueSnapshot(id.New(), full); err != nil {
-		return fmt.Errorf("queue workspace snapshot: %w", err)
 	}
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -102,9 +90,6 @@ func shareActiveWorkspace(ctx context.Context, progress func(string)) error {
 	progress(uistate.T("share.progressSync"))
 	if err := eng.SyncOnce(ctx); err != nil {
 		return fmt.Errorf("%w: %v", errSharingSyncFirst, err)
-	}
-	if activeV2Conflict() != nil {
-		return errors.New("resolve the sync conflict first, then share")
 	}
 	progress(uistate.T("share.progressKey"))
 	chain, created, err := sharedws.EnsureOwnerKey(ctx, sharingRPC{}, account.Keys, b)

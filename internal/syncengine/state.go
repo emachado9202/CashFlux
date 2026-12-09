@@ -12,6 +12,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
 )
 
 // DefaultSnapshotInterval is the number of applied v2 log entries after which
@@ -26,16 +27,21 @@ const maxAckedChangeIDs = 256
 // browser storage. Every field is scoped to an exact (ServerID, AccountID,
 // WorkspaceID) triple so account or server switches can never cross-contaminate.
 type WorkspaceCursor struct {
-	ServerID             string    `json:"serverId"`
-	AccountID            string    `json:"accountId"`
-	WorkspaceID          string    `json:"workspaceId"`
-	AppliedSeq           int64     `json:"appliedSeq"`
-	SnapshotSeq          int64     `json:"snapshotSeq"`
-	ChangesSinceSnapshot int       `json:"changesSinceSnapshot"`
-	LastSyncedHash       string    `json:"lastSyncedHash,omitempty"`
-	LastAuthorityHash    string    `json:"lastAuthorityHash,omitempty"`
-	LastAuthorityAt      time.Time `json:"lastAuthorityAt,omitempty"`
-	AckedChangeIDs       []string  `json:"ackedChangeIds,omitempty"`
+	ServerID             string `json:"serverId"`
+	AccountID            string `json:"accountId"`
+	WorkspaceID          string `json:"workspaceId"`
+	AppliedSeq           int64  `json:"appliedSeq"`
+	SnapshotSeq          int64  `json:"snapshotSeq"`
+	ChangesSinceSnapshot int    `json:"changesSinceSnapshot"`
+	// LastSyncedHash is the hash of the dataset export this device last held
+	// in step with the server. The git-like engine reads it only once, to
+	// decide whether a device upgrading from whole-copy sync is clean.
+	LastSyncedHash string `json:"lastSyncedHash,omitempty"`
+	// Untracked records that the local dataset changed without the change
+	// reaching the outbox (an import, or an edit while sync could not queue
+	// it). The next cycle turns the difference into record commits.
+	Untracked      bool     `json:"untracked,omitempty"`
+	AckedChangeIDs []string `json:"ackedChangeIds,omitempty"`
 }
 
 // Scope returns the conflictcheckpoint.Scope corresponding to this cursor.
@@ -57,38 +63,42 @@ func (c WorkspaceCursor) HasAcked(changeID string) bool {
 	return false
 }
 
-// RecordAck remembers changeID in the bounded ring and advances AppliedSeq if
-// this change immediately follows the applied cursor.
-func (c *WorkspaceCursor) RecordAck(changeID string, seq int64) {
+// rememberAck keeps changeID in the bounded ring of appended change IDs.
+func (c *WorkspaceCursor) rememberAck(changeID string) {
 	changeID = strings.TrimSpace(changeID)
-	if changeID != "" && !c.HasAcked(changeID) {
-		c.AckedChangeIDs = append(c.AckedChangeIDs, changeID)
-		if len(c.AckedChangeIDs) > maxAckedChangeIDs {
-			c.AckedChangeIDs = c.AckedChangeIDs[len(c.AckedChangeIDs)-maxAckedChangeIDs:]
-		}
+	if changeID == "" || c.HasAcked(changeID) {
+		return
 	}
-	if seq > c.AppliedSeq {
-		c.AppliedSeq = seq
+	c.AckedChangeIDs = append(c.AckedChangeIDs, changeID)
+	if len(c.AckedChangeIDs) > maxAckedChangeIDs {
+		c.AckedChangeIDs = c.AckedChangeIDs[len(c.AckedChangeIDs)-maxAckedChangeIDs:]
 	}
-	c.ChangesSinceSnapshot++
 }
 
-// OutboxEntry is one durable, idempotent v2 change batch waiting to be
-// appended to the server. Entries are append-only in the outbox and keyed by
-// ChangeID — a failed push attempt NEVER overwrites a newer queued entry.
+// OutboxEntry is one durable, idempotent local commit waiting to be appended
+// to the server. Entries are keyed by ChangeID so a retried append is
+// recognized; a failed push attempt never overwrites a newer queued entry.
 type OutboxEntry struct {
-	ChangeID     string               `json:"changeId"`
-	ServerID     string               `json:"serverId"`
-	AccountID    string               `json:"accountId"`
-	WorkspaceID  string               `json:"workspaceId"`
-	DeviceID     string               `json:"deviceId"`
-	BaseSeq      int64                `json:"baseSeq"`
-	Kind         BatchKind            `json:"kind"`
-	Changes      []store.RecordChange `json:"changes,omitempty"`
-	SnapshotJSON json.RawMessage      `json:"snapshotJson,omitempty"`
-	QueuedAt     time.Time            `json:"queuedAt"`
-	Attempts     int                  `json:"attempts,omitempty"`
-	LastError    string               `json:"lastError,omitempty"`
+	ChangeID    string    `json:"changeId"`
+	ServerID    string    `json:"serverId"`
+	AccountID   string    `json:"accountId"`
+	WorkspaceID string    `json:"workspaceId"`
+	DeviceID    string    `json:"deviceId"`
+	BaseSeq     int64     `json:"baseSeq"`
+	Kind        BatchKind `json:"kind"`
+	// Changes are the record transitions, each with the before-image this
+	// device saw and its after-image.
+	Changes []store.RecordChange `json:"changes,omitempty"`
+	// SnapshotJSON exists only in whole-copy entries queued by older versions;
+	// the git-like engine never queues one and discards them on upgrade.
+	SnapshotJSON json.RawMessage `json:"snapshotJson,omitempty"`
+	QueuedAt     time.Time       `json:"queuedAt"`
+	Attempts     int             `json:"attempts,omitempty"`
+	LastError    string          `json:"lastError,omitempty"`
+	// AckedSeq is set when the server accepted the entry at a sequence this
+	// device has not pulled up to yet; the entry then waits for the pull that
+	// folds it into the base copy and is never appended again.
+	AckedSeq int64 `json:"ackedSeq,omitempty"`
 }
 
 // MatchesScope reports whether the outbox entry belongs to the exact scope.
@@ -180,8 +190,7 @@ func MarkOutboxAttempt(entries []OutboxEntry, changeIDs map[string]bool, errMsg 
 }
 
 // ClearOutboxForScope removes all outbox entries belonging to scope (used when
-// the user explicitly resolves a conflict via Use Server or after a clean
-// conflict-resolving snapshot push).
+// a workspace's sync state is discarded, for example when it is deleted).
 func ClearOutboxForScope(entries []OutboxEntry, scope conflictcheckpoint.Scope) []OutboxEntry {
 	out := make([]OutboxEntry, 0, len(entries))
 	for _, e := range entries {
@@ -192,20 +201,11 @@ func ClearOutboxForScope(entries []OutboxEntry, scope conflictcheckpoint.Scope) 
 	return out
 }
 
-// FlattenedPendingChanges concatenates and coalesces all pending record changes
-// in the outbox for a given scope. It also reports whether any outbox entry is
-// a full snapshot replacement.
-func FlattenedPendingChanges(entries []OutboxEntry, scope conflictcheckpoint.Scope) (changes []store.RecordChange, hasFullSnapshot bool) {
-	scoped := OutboxForScope(entries, scope)
-	var all []store.RecordChange
-	for _, e := range scoped {
-		if e.Kind == BatchKindSnapshot {
-			hasFullSnapshot = true
-			continue
-		}
-		all = append(all, e.Changes...)
-	}
-	return store.CoalesceChanges(all), hasFullSnapshot
+// replaceScopeOutbox swaps the scope's entries in a shared outbox for scoped,
+// keeping every other scope's entries in place.
+func replaceScopeOutbox(all []OutboxEntry, scope conflictcheckpoint.Scope, scoped []OutboxEntry) []OutboxEntry {
+	out := ClearOutboxForScope(all, scope)
+	return append(out, scoped...)
 }
 
 // DetectLogTruncation reports whether server-side retention pruning has removed
@@ -229,10 +229,61 @@ func HashBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// StoredConflict bundles a durable conflictcheckpoint.Checkpoint together with
-// both decrypted snapshots and the colliding record keys so the UI can render
-// an exact diff and resolve with Keep Mine, Use Server, or Merge without
-// losing a single byte.
+// BaseCopy is this device's copy of the server state at Seq: every record as
+// the change log left it. It is the common ancestor for rebasing local commits
+// and the reference that untracked local changes are diffed against. It is
+// stored encrypted at rest with the rest of the sync state.
+type BaseCopy struct {
+	ServerID    string            `json:"serverId"`
+	AccountID   string            `json:"accountId"`
+	WorkspaceID string            `json:"workspaceId"`
+	Seq         int64             `json:"seq"`
+	Records     []store.RecordRow `json:"records"`
+}
+
+// Scope returns the scope the base copy belongs to.
+func (b BaseCopy) Scope() conflictcheckpoint.Scope {
+	return conflictcheckpoint.Scope{ServerID: b.ServerID, AccountID: b.AccountID, WorkspaceID: b.WorkspaceID}
+}
+
+// HeldConflict is one record changed differently on this device and on the
+// server, held until the person decides. Ours stays visible locally; nothing
+// for the record is pushed meanwhile. See docs/GIT_LIKE_SYNC.md rule 5.
+type HeldConflict struct {
+	Table             string            `json:"table"`
+	ID                string            `json:"id"`
+	Kind              syncconflict.Kind `json:"kind"`
+	Base              json.RawMessage   `json:"base,omitempty"`
+	Ours              json.RawMessage   `json:"ours,omitempty"`
+	Theirs            json.RawMessage   `json:"theirs,omitempty"`
+	AutoMerged        json.RawMessage   `json:"autoMerged,omitempty"`
+	ConflictingFields []string          `json:"conflictingFields,omitempty"`
+	OursChangedAt     time.Time         `json:"oursChangedAt"`
+	TheirsChangedAt   time.Time         `json:"theirsChangedAt"`
+	TheirsSeq         int64             `json:"theirsSeq"`
+	TheirsDevice      string            `json:"theirsDevice,omitempty"`
+	TheirsAuthorID    string            `json:"theirsAuthorId,omitempty"`
+	// OursChanged is set when this device edits the record again while it is
+	// held, so the next cycle merges it again.
+	OursChanged bool `json:"oursChanged,omitempty"`
+}
+
+// Key returns the record key of the held conflict.
+func (h HeldConflict) Key() RecordKey { return RecordKey{Table: h.Table, ID: h.ID} }
+
+// SyncState is everything one sync step changes, written together so the base
+// copy, cursor, outbox and held conflicts never disagree after a crash.
+type SyncState struct {
+	Cursor    WorkspaceCursor
+	Base      *BaseCopy
+	Outbox    []OutboxEntry
+	Conflicts []HeldConflict
+}
+
+// StoredConflict is the whole-copy conflict checkpoint written by versions
+// before git-like sync. The engine only reads it once, on upgrade, to decide
+// that the device's copy is not known to be clean; the archived copies stay
+// downloadable from the app.
 type StoredConflict struct {
 	Checkpoint     conflictcheckpoint.Checkpoint `json:"checkpoint"`
 	LocalJSON      json.RawMessage               `json:"localJson"`

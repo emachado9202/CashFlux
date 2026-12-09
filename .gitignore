@@ -94,3 +94,4 @@ cashflux-portal
 UsersmrecaAppDataLocalTempclaude*/
 *.db-shm
 *.db-wal
+e2e/node_modules

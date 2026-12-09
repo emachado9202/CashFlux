@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -24,6 +25,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 	"github.com/monstercameron/CashFlux/internal/sharedws"
 	"github.com/monstercameron/CashFlux/internal/store"
+	"github.com/monstercameron/CashFlux/internal/syncconflict"
 	"github.com/monstercameron/CashFlux/internal/syncengine"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -33,6 +35,11 @@ const (
 	v2CursorKeyPrefix   = "cashflux:v2:cursor:"
 	v2OutboxStoreKey    = "cashflux:v2:outbox"
 	v2ConflictKeyPrefix = "cashflux:v2:conflict:"
+	// v2BaseKeyPrefix holds the base copy: the server state this device last
+	// synced, encrypted at rest like every protected record.
+	v2BaseKeyPrefix = "cashflux:v2:base:"
+	// v2HeldKeyPrefix holds the records waiting for the person's decision.
+	v2HeldKeyPrefix = "cashflux:v2:held:"
 )
 
 func init() {
@@ -262,6 +269,20 @@ func (v2LocalDatasetAdapter) ExportRedactedJSON() ([]byte, error) {
 	return a.ExportJSONRedacted()
 }
 
+func (v2LocalDatasetAdapter) Records() ([]store.RecordRow, error) {
+	if tabSuperseded() {
+		return nil, errTabSuperseded
+	}
+	a := appstate.Default
+	if a == nil {
+		return nil, errors.New("app state unavailable")
+	}
+	return a.Store().Records()
+}
+
+// ApplyRemoteChanges writes pulled changes only where each record still holds
+// the value the engine expects, so an edit made during sync is never
+// overwritten (the engine captures and merges it instead).
 func (a v2LocalDatasetAdapter) ApplyRemoteChanges(changes []store.RecordChange) error {
 	if len(changes) == 0 {
 		return nil
@@ -276,7 +297,7 @@ func (a v2LocalDatasetAdapter) ApplyRemoteChanges(changes []store.RecordChange) 
 	syncApplyPaused = true
 	defer func() { syncApplyPaused = false }()
 
-	if err := withoutCapturingRemoteApply(func() error { return app.Store().ReplayChanges(changes) }); err != nil {
+	if err := withoutCapturingRemoteApply(func() error { return app.Store().ReplayChangesIfCurrent(changes) }); err != nil {
 		return err
 	}
 	if err := commitLiveAppliedCheckpoint(app, a.scope); err != nil {
@@ -372,6 +393,7 @@ type v2BrowserStateStore struct{}
 // completion callback runs outside its serial writer.
 var v2SecureWrite = browserstore.SetSecure
 var v2SecureRemove = browserstore.RemoveSecure
+var v2SecureBatchWrite = browserstore.SetSecureBatch
 
 func awaitV2Write(key, value string) error {
 	done := make(chan error, 1)
@@ -460,7 +482,91 @@ func (v2BrowserStateStore) SaveOutbox(entries []syncengine.OutboxEntry) error {
 	return awaitV2Write(v2OutboxStoreKey, string(raw))
 }
 
-func (v2BrowserStateStore) LoadConflict(scope conflictcheckpoint.Scope) (*syncengine.StoredConflict, error) {
+func (v2BrowserStateStore) LoadBase(scope conflictcheckpoint.Scope) (*syncengine.BaseCopy, error) {
+	if browserstore.Locked() {
+		return nil, atrest.ErrLocked
+	}
+	raw := lsGet(v2ScopeKey(v2BaseKeyPrefix, scope))
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var b syncengine.BaseCopy
+	if err := json.Unmarshal([]byte(raw), &b); err != nil {
+		return nil, fmt.Errorf("sync base copy is unreadable: %w", err)
+	}
+	if !b.Scope().Same(scope) || b.Seq < 0 {
+		return nil, errors.New("sync base copy has an invalid scope or sequence")
+	}
+	return &b, nil
+}
+
+func (v2BrowserStateStore) LoadConflicts(scope conflictcheckpoint.Scope) ([]syncengine.HeldConflict, error) {
+	if browserstore.Locked() {
+		return nil, atrest.ErrLocked
+	}
+	raw := lsGet(v2ScopeKey(v2HeldKeyPrefix, scope))
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var held []syncengine.HeldConflict
+	if err := json.Unmarshal([]byte(raw), &held); err != nil {
+		return nil, fmt.Errorf("records waiting for a decision are unreadable: %w", err)
+	}
+	if held == nil {
+		return nil, errors.New("records waiting for a decision are invalid")
+	}
+	for _, h := range held {
+		if h.Table == "" || (h.ID == "" && h.Table != "appkv" && h.Table != "settingskv") {
+			return nil, errors.New("records waiting for a decision are invalid")
+		}
+	}
+	return held, nil
+}
+
+// SaveSyncState commits the cursor, base copy, outbox and held records in one
+// IndexedDB transaction, so a crash can never leave them describing
+// different moments.
+func (v2BrowserStateStore) SaveSyncState(scope conflictcheckpoint.Scope, st syncengine.SyncState) error {
+	if browserstore.Locked() {
+		return atrest.ErrLocked
+	}
+	values := make(map[string]string, 4)
+	cursor, err := json.Marshal(st.Cursor)
+	if err != nil {
+		return err
+	}
+	values[v2ScopeKey(v2CursorKeyPrefix, scope)] = string(cursor)
+	if st.Base != nil {
+		base, err := json.Marshal(st.Base)
+		if err != nil {
+			return err
+		}
+		values[v2ScopeKey(v2BaseKeyPrefix, scope)] = string(base)
+	}
+	values[v2OutboxStoreKey] = ""
+	if len(st.Outbox) > 0 {
+		outbox, err := json.Marshal(st.Outbox)
+		if err != nil {
+			return err
+		}
+		values[v2OutboxStoreKey] = string(outbox)
+	}
+	values[v2ScopeKey(v2HeldKeyPrefix, scope)] = ""
+	if len(st.Conflicts) > 0 {
+		held, err := json.Marshal(st.Conflicts)
+		if err != nil {
+			return err
+		}
+		values[v2ScopeKey(v2HeldKeyPrefix, scope)] = string(held)
+	}
+	done := make(chan error, 1)
+	v2SecureBatchWrite(values, nil, func(err error) { done <- err })
+	return <-done
+}
+
+// LoadLegacyConflict reads a whole-copy conflict an older version saved; the
+// engine archives it and clears it when it upgrades.
+func (v2BrowserStateStore) LoadLegacyConflict(scope conflictcheckpoint.Scope) (*syncengine.StoredConflict, error) {
 	if browserstore.Locked() {
 		return nil, atrest.ErrLocked
 	}
@@ -478,43 +584,118 @@ func (v2BrowserStateStore) LoadConflict(scope conflictcheckpoint.Scope) (*syncen
 	return &c, nil
 }
 
-func (v2BrowserStateStore) SaveConflict(c syncengine.StoredConflict) error {
-	if browserstore.Locked() {
-		return atrest.ErrLocked
-	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		return err
-	}
-	return awaitV2Write(v2ScopeKey(v2ConflictKeyPrefix, c.Checkpoint.Scope), string(raw))
-}
-
-func (v2BrowserStateStore) ClearConflict(scope conflictcheckpoint.Scope) error {
+func (v2BrowserStateStore) ClearLegacyConflict(scope conflictcheckpoint.Scope) error {
 	if browserstore.Locked() {
 		return atrest.ErrLocked
 	}
 	return awaitV2Remove(v2ScopeKey(v2ConflictKeyPrefix, scope))
 }
 
-func activeV2Conflict() *syncengine.StoredConflict {
-	scope, ok := currentV2Scope()
+// keepV2LocalCopy saves this device's data beside the server copy as a
+// downloadable archive (Settings, Data) before a never-synced device takes the
+// server copy. It stays on this device, encrypted, and is never published, so
+// unlike a conflict archive it needs no verified dataset owner: a device that
+// never synced has not been claimed by any account yet.
+func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte) error {
+	app := appstate.Default
+	if current, ok := currentV2Scope(); !ok || !current.Same(scope) || app == nil || tabSuperseded() {
+		return errors.New("workspace changed before this device's copy was kept")
+	}
+	complete, err := app.CompleteArtifactSnapshotWithResolver(local, syncArtifactResolver(ctx, app, scope))
+	if err != nil {
+		return fmt.Errorf("this device's copy is missing an attachment: %w", err)
+	}
+	clean := func(raw []byte) ([]byte, error) {
+		ds, err := store.Import(raw)
+		if err != nil {
+			return nil, err
+		}
+		stripDatasetDeviceSecrets(&ds)
+		return store.Export(ds)
+	}
+	if complete, err = clean(complete); err != nil {
+		return err
+	}
+	preview, err := clean(server)
+	if err != nil {
+		return err
+	}
+	if err := saveV2ConflictArchive(ctx, scope, complete, preview); err != nil {
+		return err
+	}
+	uistate.PostNotice(uistate.T("sync.keptLocalCopy"), false)
+	return nil
+}
+
+// syncConflictResolver is the conflicts screen's way in: it lists the records
+// waiting for a decision and applies the person's choices. It is nil while
+// this browser has no sync engine (signed out, locked, local only).
+func syncConflictResolver() syncconflict.Resolver {
+	eng, ok := ensureV2Engine()
 	if !ok {
 		return nil
 	}
-	c, _ := (v2BrowserStateStore{}).LoadConflict(scope)
-	return c
+	return eng
 }
 
-func activeV2ConflictComparison() (conflictcheckpoint.Comparison, bool) {
-	c := activeV2Conflict()
-	if c == nil {
-		return conflictcheckpoint.Comparison{}, false
+// syncConflictsHeld is how many records wait for a decision in the active
+// workspace's engine. It lives outside syncStatus, which many callers rebuild
+// from scratch.
+var syncConflictsHeld atomic.Int64
+
+// syncConflictCount is how many records wait for a decision in the active
+// workspace. Screens re-read it when the sync revision (syncRevAtomID)
+// changes, which happens every time the count does. It never blocks.
+func syncConflictCount() int {
+	return int(syncConflictsHeld.Load())
+}
+
+// noteSyncConflictsChanged records a new held-record count and wakes every
+// screen watching the sync revision.
+func noteSyncConflictsChanged(n int) {
+	defer notifySyncConflictsChanged()
+	old := syncConflictsHeld.Swap(int64(n))
+	st := loadSyncStatus()
+	st.Conflicts = n
+	switch {
+	case n > 0:
+		st.Message = syncengine.ConflictsMessage(n)
+	case old > 0 && st.Message == syncengine.ConflictsMessage(int(old)):
+		st.Message = ""
 	}
-	cmp, err := syncengine.CompareDatasetSnapshots(c.LocalJSON, c.ServerJSON)
-	if err != nil || !cmp.Available {
-		return conflictcheckpoint.Comparison{}, false
+	setSyncStatus(st)
+}
+
+// localizeDevicePrefs keeps this device's own preference fields (server, sync
+// and AI switches) in a preferences record changed on another device, in
+// every workspace: those fields describe a device, not the household.
+func localizeDevicePrefs() func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
+	return func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
+		if table != "settingskv" || id != prefsKey || len(incoming) == 0 {
+			return incoming, nil
+		}
+		var remote, mine string
+		if err := json.Unmarshal(incoming, &remote); err != nil {
+			return nil, fmt.Errorf("read received preferences: %w", err)
+		}
+		if len(local) > 0 {
+			if err := json.Unmarshal(local, &mine); err != nil {
+				return nil, fmt.Errorf("read this device's preferences: %w", err)
+			}
+		}
+		if mine == "" {
+			cur, err := localPrefsJSON()
+			if err != nil {
+				return nil, err
+			}
+			mine = cur
+		}
+		out, err := sharedws.LocalizeDevicePrefs(remote, mine)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
 	}
-	return cmp, true
 }
 
 func ensureV2Engine() (*syncengine.Engine, bool) {
@@ -527,39 +708,44 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	if v2SyncCoord.engine != nil && v2SyncCoord.scope == scope {
 		return v2SyncCoord.engine, true
 	}
+	deviceID := syncDeviceID()
 	eng, err := syncengine.New(syncengine.Config{
-		Scope:            scope,
-		DeviceID:         syncDeviceID(),
-		DeviceLabel:      "This browser",
-		NewID:            id.New,
-		OnStatus:         publishV2SyncStatus,
-		PreserveConflict: preserveV2Conflict,
-		HasLocalDataset:  func() bool { return hadLocalDataset && !uistate.SampleActive() && !sharedWorkspaceFresh(scope) },
+		Scope:              scope,
+		DeviceID:           deviceID,
+		DeviceLabel:        "This browser",
+		NewID:              id.New,
+		OnStatus:           publishV2SyncStatus,
+		OnConflictsChanged: noteSyncConflictsChanged,
+		SchedulePush:       requestV2Sync,
+		HasLocalDataset:    func() bool { return hadLocalDataset && !uistate.SampleActive() && !sharedWorkspaceFresh(scope) },
 		JoinedWorkspace: func() bool {
 			_, member := memberBindingFor(scope.WorkspaceID)
 			return member
 		},
-		SnapshotsEquivalent: func(ctx context.Context, local, remote []byte) (bool, error) {
-			app := appstate.Default
-			if app == nil {
-				return false, errors.New("app state unavailable")
+		LocalizeRecord: localizeDevicePrefs(),
+		AuthorName:     sharingAuthorName,
+		DeviceName: func(id string) string {
+			if id == deviceID {
+				return "This browser"
 			}
-			return syncSnapshotsEquivalent(ctx, app, scope, local, remote)
+			return ""
 		},
-		LocalRevision: func() uint64 {
-			if app := appstate.Default; app != nil {
-				return app.Rev()
-			}
-			return ^uint64(0)
+		ArchiveLegacyConflict: func(ctx context.Context, c syncengine.StoredConflict) error {
+			return preserveV2Conflict(ctx, c, c.LocalJSON)
+		},
+		KeepLocalCopy: func(ctx context.Context, local, server []byte) error {
+			return keepV2LocalCopy(ctx, scope, local, server)
 		},
 	}, newV2Transport(scope), newV2Cipher(scope), v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
 	if err != nil {
 		return nil, false
 	}
 	v2SyncCoord.engine = eng
+	currentConflictResolver = func() syncconflict.Resolver { return eng }
 	v2SyncCoord.scope = scope
+	syncConflictsHeld.Store(int64(len(eng.Conflicts())))
 	if untrackedLocalChange {
-		forgetV2SyncBaseline(eng)
+		markV2Untracked(eng)
 	}
 	return eng, true
 }
@@ -567,10 +753,13 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 func publishV2SyncStatus(snap syncengine.StatusSnapshot) {
 	cur := loadSyncStatus()
 	next := syncStatus{
-		State:   string(snap.Phase),
-		Pending: snap.Pending,
-		Message: snap.Message,
+		State:     string(snap.Phase),
+		Pending:   snap.Pending,
+		Message:   snap.Message,
+		Conflicts: snap.Conflicts,
 	}
+	syncConflictsHeld.Store(int64(snap.Conflicts))
+	notifySyncConflictsChanged()
 	if !snap.LastSyncedAt.IsZero() {
 		next.LastSyncedAt = snap.LastSyncedAt.UTC().Format(time.RFC3339Nano)
 	} else {
@@ -632,7 +821,7 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 		return nil
 	}
 	if pushBlockedReason() != "" || workspace != activeWorkspaceID() {
-		forgetV2SyncBaseline(eng)
+		markV2Untracked(eng)
 		return nil
 	}
 	if scope, ok := currentV2Scope(); ok && sharedWorkspaceFresh(scope) {
@@ -652,10 +841,10 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 			return err
 		}
 	} else if full && len(fullDataset) > 0 {
-		if err := eng.EnqueueSnapshot(id.New(), fullDataset); err != nil {
-			logSyncError("enqueue v2 snapshot batch failed", err)
-			return err
-		}
+		// A whole-dataset write (an import, a restore) is never uploaded as
+		// a copy: the next sync compares it with the base copy and sends
+		// the records that differ.
+		markV2Untracked(eng)
 	} else {
 		return nil
 	}
@@ -664,14 +853,15 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 }
 
 // untrackedLocalChange notes a local commit made while no sync engine could
-// queue it, so the next engine created knows its sync baseline is stale.
+// queue it, so the next engine created looks for it.
 var untrackedLocalChange bool
 
-// forgetV2SyncBaseline tells the engine a local change bypassed its outbox, so
-// it republishes the whole copy rather than taking remote edits over it.
-func forgetV2SyncBaseline(eng *syncengine.Engine) {
-	if err := eng.ForgetSyncBaseline(); err != nil {
-		logSyncError("v2 sync baseline could not be reset", err)
+// markV2Untracked tells the engine a local change bypassed its outbox; the
+// next sync finds it by comparing this device's data with the base copy and
+// sends it as record changes.
+func markV2Untracked(eng *syncengine.Engine) {
+	if err := eng.MarkUntracked(); err != nil {
+		logSyncError("v2 untracked change could not be noted", err)
 		return
 	}
 	untrackedLocalChange = false
@@ -801,69 +991,6 @@ func runV2WatchLoop(ctx context.Context, scope conflictcheckpoint.Scope, wake <-
 	}
 }
 
-func resolveV2ConflictKeepLocal() bool {
-	if activeV2Conflict() == nil {
-		return false
-	}
-	eng, ok := ensureV2Engine()
-	if !ok {
-		return false
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		if err := eng.ResolveKeepLocal(ctx); err != nil {
-			logSyncError("resolve v2 conflict keep local failed", err)
-			uistate.PostNotice(uistate.T("cloud1.keepLocalFailed", err.Error()), true)
-			return
-		}
-		uistate.PostNotice(uistate.T("cloud1.keepLocalDone"), false)
-	}()
-	return true
-}
-
-func resolveV2ConflictUseServer() bool {
-	if activeV2Conflict() == nil {
-		return false
-	}
-	eng, ok := ensureV2Engine()
-	if !ok {
-		return false
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		if err := eng.ResolveUseServer(ctx); err != nil {
-			logSyncError("resolve v2 conflict use server failed", err)
-			uistate.PostNotice(uistate.T("cloud1.useServerFailed", err.Error()), true)
-			return
-		}
-		uistate.PostNotice(uistate.T("cloud1.useServerDone"), false)
-	}()
-	return true
-}
-
-func resolveV2ConflictMerge(prefer syncengine.MergePreference) bool {
-	if activeV2Conflict() == nil {
-		return false
-	}
-	eng, ok := ensureV2Engine()
-	if !ok {
-		return false
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		if _, err := eng.ResolveMerge(ctx, prefer); err != nil {
-			logSyncError("resolve v2 conflict merge failed", err)
-			uistate.PostNotice(uistate.T("cloud1.mergeFailed", err.Error()), true)
-			return
-		}
-		uistate.PostNotice(uistate.T("cloud1.mergeDone"), false)
-	}()
-	return true
-}
-
 func clearV2ScopeState(workspaceID string) {
 	scope, ok := currentV2Scope()
 	if !ok {
@@ -875,6 +1002,8 @@ func clearV2ScopeState(workspaceID string) {
 	}
 	lsRemove(v2ScopeKey(v2CursorKeyPrefix, scope))
 	lsRemove(v2ScopeKey(v2ConflictKeyPrefix, scope))
+	lsRemove(v2ScopeKey(v2BaseKeyPrefix, scope))
+	lsRemove(v2ScopeKey(v2HeldKeyPrefix, scope))
 	st := v2BrowserStateStore{}
 	if outbox, err := st.LoadOutbox(); err == nil {
 		_ = st.SaveOutbox(syncengine.ClearOutboxForScope(outbox, scope))

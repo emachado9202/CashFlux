@@ -195,6 +195,8 @@ type syncStatus struct {
 	// implies an active session) once the saved token is known to be rejected —
 	// a locally-saved token string is not the same thing as a working session.
 	AuthFailed bool `json:"authFailed,omitempty"`
+	// Conflicts counts the records waiting for the person's decision.
+	Conflicts int `json:"conflicts,omitempty"`
 }
 
 var syncPushMu sync.Mutex
@@ -2366,9 +2368,6 @@ func hasConflictBackup(workspaceID string) bool {
 // stashed snapshot against the latest server version. It never uses Force;
 // the server's version check remains the conflict guard.
 func resolveConflictKeepLocal() {
-	if resolveV2ConflictKeepLocal() {
-		return
-	}
 	pr := uistate.LoadPrefs().Normalize()
 	if !backendConnectionActive(pr) {
 		return
@@ -2450,9 +2449,6 @@ func refreshConflictBackupFromLive(app *appstate.App, item queuedSyncMutation) (
 // import — so the stash is never lost due to a mid-operation failure. Called by
 // SyncConflictHost's "Use server version" action. (C309 / #464)
 func resolveConflictUseServer() {
-	if resolveV2ConflictUseServer() {
-		return
-	}
 	pr := uistate.LoadPrefs().Normalize()
 	if !backendConnectionActive(pr) {
 		return

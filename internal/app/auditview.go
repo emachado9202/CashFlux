@@ -32,6 +32,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/auditview"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/history"
+	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/money"
 )
 
@@ -121,11 +122,11 @@ func RecordAuditPoint(cs history.ChangeSet) string {
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
 
-var auditSeq int
-
+// auditEntryID returns a globally unique Activity row ID. Activity rows sync
+// like any other record, so a per-page counter ("ae-1", "ae-2", ...) would give
+// two devices the same ID for different entries.
 func auditEntryID() string {
-	auditSeq++
-	return fmt.Sprintf("ae-%d", auditSeq)
+	return id.NewWithPrefix("ae")
 }
 
 // inferEntryFields derives (action, entityType, entityID) from a ChangeSet.

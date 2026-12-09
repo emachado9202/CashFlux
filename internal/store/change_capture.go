@@ -250,20 +250,46 @@ func (s *SQLiteStore) PruneChanges(through uint64) error {
 	return nil
 }
 
+// ErrRecordChanged means a guarded replay found a record whose current value
+// is neither the change's Before nor its After; nothing was written.
+var ErrRecordChanged = errors.New("store: a record changed since this change was prepared")
+
+// replayGuard selects how a replay checks current values before writing.
+type replayGuard int
+
+const (
+	// guardNone writes unconditionally.
+	guardNone replayGuard = iota
+	// guardUndo requires every record to still equal Before (undo).
+	guardUndo
+	// guardSync requires every record to equal Before or, already applied,
+	// After (sync), and also checks debt-payment memberships.
+	guardSync
+)
+
 // ReplayChanges applies an authenticated, ordered capture atomically. Table names
 // are checked against the schema allowlist. Replay itself is captured, allowing
 // imports/sync/undo to use the same persistence path as ordinary edits.
 func (s *SQLiteStore) ReplayChanges(changes []RecordChange) error {
-	return s.replayChanges(changes, false)
+	return s.replayChanges(changes, guardNone)
 }
 
 // ReplayChangesExpected refuses to overwrite a record whose current value no
 // longer matches Before. Undo uses this guard to preserve intervening edits.
 func (s *SQLiteStore) ReplayChangesExpected(changes []RecordChange) error {
-	return s.replayChanges(changes, true)
+	return s.replayChanges(changes, guardUndo)
 }
 
-func (s *SQLiteStore) replayChanges(changes []RecordChange, expected bool) error {
+// ReplayChangesIfCurrent applies changes atomically only when every record
+// still holds its Before (or already holds its After). Sync uses it so data
+// arriving from another device never overwrites an edit made here that sync
+// has not seen yet; on a mismatch it returns ErrRecordChanged and writes
+// nothing.
+func (s *SQLiteStore) ReplayChangesIfCurrent(changes []RecordChange) error {
+	return s.replayChanges(changes, guardSync)
+}
+
+func (s *SQLiteStore) replayChanges(changes []RecordChange, guard replayGuard) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -284,13 +310,21 @@ func (s *SQLiteStore) replayChanges(changes []RecordChange, expected bool) error
 		if !ok || (c.ID == "" && c.Table != "appkv" && c.Table != "settingskv") || (c.After != nil && !json.Valid(c.After)) {
 			return fmt.Errorf("store: invalid replay record %q/%q", c.Table, c.ID)
 		}
-		if expected {
+		if guard != guardNone {
 			var current string
 			var readErr error
 			if c.Table == "appkv" || c.Table == "settingskv" {
 				readErr = tx.QueryRow("SELECT json_quote(v) FROM "+table.name+" WHERE k=?", c.ID).Scan(&current)
 			} else if c.Table == "debt_payment_link_txns" {
-				return fmt.Errorf("store: membership cannot be independently undone")
+				if guard == guardUndo {
+					return fmt.Errorf("store: membership cannot be independently undone")
+				}
+				// Replaying a link rewrites its memberships, so a membership
+				// row is only a consequence; it never blocks a sync replay.
+				readErr = sql.ErrNoRows
+				if c.Before != nil {
+					current, readErr = string(c.Before), nil
+				}
 			} else {
 				readErr = tx.QueryRow("SELECT data FROM "+table.name+" WHERE id=?", c.ID).Scan(&current)
 			}
@@ -311,7 +345,18 @@ func (s *SQLiteStore) replayChanges(changes []RecordChange, expected bool) error
 			if len(c.Before) > 0 {
 				_ = json.Compact(&compactBefore, c.Before)
 			}
-			if (readErr == sql.ErrNoRows) != (c.Before == nil) || !bytes.Equal(compactCurrent.Bytes(), compactBefore.Bytes()) {
+			matchesBefore := (readErr == sql.ErrNoRows) == (c.Before == nil) && bytes.Equal(compactCurrent.Bytes(), compactBefore.Bytes())
+			if !matchesBefore && guard == guardSync {
+				var compactAfter bytes.Buffer
+				if len(c.After) > 0 {
+					_ = json.Compact(&compactAfter, c.After)
+				}
+				if (readErr == sql.ErrNoRows) == (c.After == nil) && bytes.Equal(compactCurrent.Bytes(), compactAfter.Bytes()) {
+					continue
+				}
+				return fmt.Errorf("%w: %s/%s", ErrRecordChanged, c.Table, c.ID)
+			}
+			if !matchesBefore {
 				return fmt.Errorf("store: %s/%s changed since this undo point; it was not overwritten", c.Table, c.ID)
 			}
 		}
