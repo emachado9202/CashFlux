@@ -116,3 +116,29 @@ func TestBlobSyncPruningKeepsTheLogAboveTheNewestCurrentSnapshot(t *testing.T) {
 		t.Fatalf("a current client's snapshot left %d old entries, want 0", got)
 	}
 }
+
+// The server tells a record log that lost its history from a new one: once a
+// change was appended, ListChanges reports HadRecords even after the log is
+// emptied and its head reset.
+func TestBlobSyncReportsALogThatOnceHadRecords(t *testing.T) {
+	s := openTestStore(t)
+	svc := NewBlobSyncService(s, Config{})
+	ctx := blobSyncContext("u")
+	fresh, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: "w"})
+	if err != nil || fresh.HadRecords {
+		t.Fatalf("new workspace: %+v, %v; want no record history", fresh, err)
+	}
+	seedHead(t, svc, ctx, "w", 2)
+	for _, stmt := range []string{
+		`DELETE FROM change_log WHERE user_id='u' AND workspace_id='w'`,
+		`UPDATE ws_head SET next_seq = 1 WHERE user_id='u' AND workspace_id='w'`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptied, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: "w"})
+	if err != nil || emptied.Head != 0 || len(emptied.Changes) != 0 || !emptied.HadRecords {
+		t.Fatalf("emptied log: %+v, %v; want head 0, no changes, HadRecords", emptied, err)
+	}
+}

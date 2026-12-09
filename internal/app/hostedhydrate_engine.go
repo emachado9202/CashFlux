@@ -13,6 +13,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/cryptobox"
 	"github.com/monstercameron/CashFlux/internal/prefs"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
+	"github.com/monstercameron/CashFlux/internal/syncengine"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
 	"github.com/monstercameron/CashFlux/internal/uistate"
 )
@@ -22,7 +23,9 @@ import (
 // App Lock passcode prompt can check a passcode against.
 type hostedV2Probe struct {
 	HasRecords bool
-	Envelope   []byte
+	// LostHistory: the log once held records and holds none now.
+	LostHistory bool
+	Envelope    []byte
 }
 
 // hostedProbeV2RPC replaces the network look in wasm tests.
@@ -47,9 +50,12 @@ func probeHostedV2(ctx context.Context, pr prefs.Prefs, workspaceID string) (hos
 	if err := invokeAuthed(ctx, pr, backendrpc.MethodBlobSyncListChanges, backendrpc.ListChangesRequest{Workspace: workspaceID, Since: 0, Limit: 1, ClientProtocol: backendrpc.ClientProtocolRecordSync}, &page); err != nil {
 		return out, err
 	}
-	if page.Head > 0 || len(page.Changes) > 0 {
+	if len(page.Changes) > 0 {
 		out.HasRecords = true
 	}
+	// A head past 0 with neither a change nor a snapshot left, or a server
+	// that says the log once had records, means the history was lost.
+	out.LostHistory = !out.HasRecords && (page.Head > 0 || page.HadRecords)
 	if out.Envelope == nil && len(page.Changes) > 0 && cryptobox.IsEnvelope(page.Changes[0].Blob) {
 		out.Envelope = page.Changes[0].Blob
 	}
@@ -130,9 +136,10 @@ func hydrateHostedThroughEngine(pr prefs.Prefs, reloadOnApply bool) {
 		}
 		noteBlobSyncAvailable()
 		route := syncstate.DecideHostedFirstOpen(syncstate.HostedFirstOpenProbe{
-			Support:    syncstate.BlobSyncAvailable,
-			HasRecords: probe.HasRecords,
-			CanRead:    (v2WebCryptoCipher{}).Ready() == nil,
+			Support:     syncstate.BlobSyncAvailable,
+			HasRecords:  probe.HasRecords,
+			LostHistory: probe.LostHistory,
+			CanRead:     (v2WebCryptoCipher{}).Ready() == nil,
 		})
 		switch route {
 		case syncstate.HostedOpenLegacyCopy:
@@ -142,6 +149,9 @@ func hydrateHostedThroughEngine(pr prefs.Prefs, reloadOnApply bool) {
 					pullLegacyWholeCopy(pr, r, w, reloadOnApply, true)
 				}
 			}
+		case syncstate.HostedOpenHistoryLost:
+			logSyncError("not seeding a record log that lost its history from the older copy", syncengine.ErrServerHistoryLost)
+			markHostedHydrationError(uistate.T("sync.historyLost.freshDevice"))
 		case syncstate.HostedOpenAskPasscode:
 			envelope := probe.Envelope
 			if envelope == nil {

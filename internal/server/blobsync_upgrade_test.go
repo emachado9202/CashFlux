@@ -111,6 +111,7 @@ func TestBlobSyncMigrationFromV23FlagsEveryWorkspace(t *testing.T) {
 	for _, stmt := range []string{
 		`ALTER TABLE ws_head DROP COLUMN head_checked`,
 		`ALTER TABLE ws_snapshot DROP COLUMN client_protocol`,
+		`ALTER TABLE ws_head DROP COLUMN had_records`,
 		`DELETE FROM ws_head WHERE workspace_id = 'legacy'`,
 		`UPDATE schema_meta SET version = 23 WHERE id = 1`,
 	} {
@@ -126,6 +127,12 @@ func TestBlobSyncMigrationFromV23FlagsEveryWorkspace(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 	if v, err := s.SchemaVersion(); err != nil || v != CurrentServerSchemaVersion {
 		t.Fatalf("schema = %d, %v; want %d", v, err, CurrentServerSchemaVersion)
+	}
+	for ws, want := range map[string]int{"default": 1, "legacy": 0} {
+		var had int
+		if err := s.db.QueryRow(`SELECT had_records FROM ws_head WHERE user_id='u' AND workspace_id=?`, ws).Scan(&had); err != nil || had != want {
+			t.Fatalf("%s: had_records = %d, %v; want %d", ws, had, err, want)
+		}
 	}
 	svc = NewBlobSyncService(s, Config{})
 	for _, ws := range []string{"default", "legacy"} {

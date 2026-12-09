@@ -65,6 +65,8 @@ var errClientUpgradeRequired = errors.New("client-upgrade-required: this workspa
 // is told to update. A workspace created later starts flagged when a current
 // client creates it. ws_snapshot.client_protocol records which snapshots a
 // current client wrote, so log pruning never trusts an older client's one.
+// ws_head.had_records, never cleared, records that the log ever held a
+// change, so a log that is empty now can be told apart from a new one.
 func (s *Store) migrateTo24() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -88,8 +90,17 @@ func (s *Store) migrateTo24() error {
 			return fmt.Errorf("server store: migrate v24 add client_protocol: %w", err)
 		}
 	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ws_head') WHERE name='had_records'`).Scan(&present); err != nil {
+		return fmt.Errorf("server store: migrate v24 inspect had_records: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE ws_head ADD COLUMN had_records INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("server store: migrate v24 add had_records: %w", err)
+		}
+	}
 	for _, stmt := range []string{
 		`UPDATE ws_head SET head_checked = 1`,
+		`UPDATE ws_head SET had_records = 1 WHERE next_seq > 1`,
 		`INSERT INTO ws_head(user_id, workspace_id, next_seq, head_checked)
 		 SELECT w.user_id, w.id, 1, 1 FROM workspaces w
 		 WHERE w.deleted = 0 AND NOT EXISTS (SELECT 1 FROM ws_head h WHERE h.user_id = w.user_id AND h.workspace_id = w.id)`,
@@ -191,7 +202,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		if cond.Enforce || cond.Current {
 			checked = 1
 		}
-		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=? WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
+		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=?, had_records=1 WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
 			return nil, fmt.Errorf("blob sync: advance sequence: %w", err)
 		}
 	}
@@ -248,6 +259,20 @@ func (s *Store) blobChangeIDAt(ctx context.Context, userID, workspaceID string, 
 		return "", fmt.Errorf("blob sync: read change at sequence: %w", err)
 	}
 	return id, nil
+}
+
+// blobWorkspaceHadRecords reports whether userID's workspace log has ever
+// held a change.
+func (s *Store) blobWorkspaceHadRecords(ctx context.Context, userID, workspaceID string) (bool, error) {
+	var had int
+	err := s.db.QueryRowContext(ctx, `SELECT had_records FROM ws_head WHERE user_id=? AND workspace_id=?`, userID, workspaceID).Scan(&had)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("blob sync: read record history: %w", err)
+	}
+	return had != 0, nil
 }
 
 // workspaceRequiresCurrentClient reports whether userID's workspace is closed

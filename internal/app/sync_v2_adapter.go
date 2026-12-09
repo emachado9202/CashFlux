@@ -1012,7 +1012,7 @@ func replaceSampleThroughEngine(eng *syncengine.Engine) {
 			return
 		}
 		noteBlobSyncAvailable()
-		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords) {
+		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords, probe.LostHistory) {
 		case syncstate.SampleClonesServer:
 			if err := eng.RequestSync(ctx); err != nil {
 				logSyncError("sample replacement clone failed", err)

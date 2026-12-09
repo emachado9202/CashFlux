@@ -306,7 +306,11 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	for _, c := range changes {
 		out = append(out, backendrpc.BlobChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Seq: c.Seq, Blob: c.Blob, AuthorUserID: c.AuthorUserID})
 	}
-	return backendrpc.ListChangesResponse{Changes: out, Head: head, SinceChangeID: sinceID}, nil
+	had, err := s.store.blobWorkspaceHadRecords(ctx, owner, ws)
+	if err != nil {
+		return backendrpc.ListChangesResponse{}, mapBlobSyncError(err)
+	}
+	return backendrpc.ListChangesResponse{Changes: out, Head: head, SinceChangeID: sinceID, HadRecords: had}, nil
 }
 
 // PutSnapshot stores an advancing opaque snapshot and prunes eligible old log entries.

@@ -7,6 +7,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,5 +116,24 @@ func TestHostedFirstOpenOnAnEmptyAccountShowsTheStartChoice(t *testing.T) {
 	hostgateWaitPull(t)
 	if got := currentHostedHydration(); got.Phase != hostedHydrationEmpty {
 		t.Fatalf("hydration = %#v, want the empty-account choice", got)
+	}
+}
+
+// A fresh browser never seeds a record log that lost its history from the
+// older whole copy: it reads and sends nothing and tells the person what to do.
+func TestHostedFirstOpenNeverSeedsALogThatLostItsHistory(t *testing.T) {
+	fixpullImportApp(t)
+	fixpullFixture(t)
+	hadLocalDataset = false
+	calls := stubWholeCopyRPCs(t, true)
+	stubHostedProbe(t, hostedV2Probe{LostHistory: true}, nil)
+	pullActiveWorkspaceFromBackend(false)
+	hostgateWaitPull(t)
+	if calls.gets != 0 || calls.puts != 0 {
+		t.Fatalf("lost history: %d whole-copy reads, %d uploads; want none", calls.gets, calls.puts)
+	}
+	got := currentHostedHydration()
+	if got.Phase != hostedHydrationError || !strings.Contains(got.Message, "lost this household's sync history") {
+		t.Fatalf("hydration = %#v, want the lost-history explanation", got)
 	}
 }

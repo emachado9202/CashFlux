@@ -75,6 +75,10 @@ type ListChangesResponse struct {
 	// compares it with the change it last applied there: a different ID (or
 	// a head below Since) means the log was rolled back or restored.
 	SinceChangeID string `json:"sinceChangeId,omitempty"`
+	// HadRecords is true when the workspace's record log has ever held a
+	// change, even if it holds none now. A log that had records and is empty
+	// lost its history: a fresh device must not seed it from an older copy.
+	HadRecords bool `json:"hadRecords,omitempty"`
 }
 
 // PutSnapshotRequest stores an opaque snapshot covering a log sequence.
