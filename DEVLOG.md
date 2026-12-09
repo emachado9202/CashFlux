@@ -1,3 +1,18 @@
+## 2026-12-09 — Stop the lock screen crashing when the passkey starts
+
+On a reload, the passkey never appeared. The browser console showed why:
+`panic: protected storage "cashflux:webauthn-credid": atrest: workspace is locked`.
+`unlockWithPasskey` read the passkey records through `lsGet`, and the plain cache getter
+deliberately panics on a protected record while storage is locked. The panic ended the Go
+program, so the WebAuthn prompt never opened. With the automatic start added earlier, this
+happened as soon as the gate appeared.
+
+The passkey reads now go through `passkeyRecord`, which uses `browserstore.GetSecure` and
+returns "" while storage is locked. The cold-boot path then takes over, using the keyring's
+public passkey entry. A new subtest in `TestENC31ProtectedBootAndAppLockLifecycle` locks the store
+and calls `hasPasskey` and `unlockWithPasskey`. It reproduces the same panic on the old code and
+passes now.
+
 ## 2026-12-09 — Open the passkey automatically on the lock screen
 
 After the cold-boot passkey work, the lock screen showed "Unlock with passkey", but pressing it

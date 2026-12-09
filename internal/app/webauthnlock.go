@@ -46,7 +46,7 @@ func webauthnRPID() string {
 var lockedPasskey [3]string
 
 func rememberPasskeyForLock() {
-	lockedPasskey = [3]string{lsGet(webauthnCredKey), lsGet(webauthnSaltKey), lsGet(webauthnVaultKey)}
+	lockedPasskey = [3]string{passkeyRecord(webauthnCredKey), passkeyRecord(webauthnSaltKey), passkeyRecord(webauthnVaultKey)}
 }
 
 // hasPasskey reports whether all three passkey state keys are present in
@@ -55,9 +55,20 @@ func hasPasskey() bool {
 	if len(browserstore.SecurePasskeys()) > 0 {
 		return true
 	}
-	return (lockedPasskey[0] != "" && lockedPasskey[1] != "" && lockedPasskey[2] != "") || lsGet(webauthnCredKey) != "" &&
-		lsGet(webauthnSaltKey) != "" &&
-		lsGet(webauthnVaultKey) != ""
+	return (lockedPasskey[0] != "" && lockedPasskey[1] != "" && lockedPasskey[2] != "") || passkeyRecord(webauthnCredKey) != "" &&
+		passkeyRecord(webauthnSaltKey) != "" &&
+		passkeyRecord(webauthnVaultKey) != ""
+}
+
+// passkeyRecord reads a protected passkey record, or "" when storage is
+// still locked. The lock screen reads these before anything is unlocked, and
+// the plain cache getter panics on a locked record, which ended the whole app.
+func passkeyRecord(key string) string {
+	value, _, err := browserstore.GetSecure(key)
+	if err != nil {
+		return ""
+	}
+	return value
 }
 
 // clearPasskeyThen invalidates all PRF metadata atomically, acknowledging only
@@ -178,9 +189,9 @@ func registerPasskey(onDone func(err error)) {
 // A non-nil error means any step failed — the caller must keep the passcode
 // gate visible and functional. Never panics; never wipes data.
 func unlockWithPasskey(doc, gate js.Value, onDone func(err error)) {
-	credB64 := lsGet(webauthnCredKey)
-	saltB64 := lsGet(webauthnSaltKey)
-	vaultRaw := lsGet(webauthnVaultKey)
+	credB64 := passkeyRecord(webauthnCredKey)
+	saltB64 := passkeyRecord(webauthnSaltKey)
+	vaultRaw := passkeyRecord(webauthnVaultKey)
 	if lockedPasskey[0] != "" {
 		credB64, saltB64, vaultRaw = lockedPasskey[0], lockedPasskey[1], lockedPasskey[2]
 	}
@@ -395,7 +406,7 @@ func unlockWithPasskeyAtBoot(onDone func(err error)) {
 				onDone(fmt.Errorf("webauthn unlock: protected storage: %w", err))
 				return
 			}
-			vaultRaw := lsGet(webauthnVaultKey)
+			vaultRaw := passkeyRecord(webauthnVaultKey)
 			if vaultRaw == "" {
 				finishProtectedUnlock("", onDone)
 				return
