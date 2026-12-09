@@ -390,6 +390,16 @@ func NewWorkspaceKey() (*WorkspaceKey, error) {
 	return &WorkspaceKey{keyID: id, version: 1, material: material}, nil
 }
 
+// NewWorkspaceKeyFromMaterial rebuilds a WorkspaceKey from its identity and
+// raw material, copying the material. It is the seam for transfer protocols
+// outside this package (shared-workspace member wraps) that authenticate the
+// sender and the key's identity themselves; it performs no authentication of
+// its own, so never call it on bytes that have not been verified. It rejects
+// material that is not KeySize bytes and a zero version.
+func NewWorkspaceKeyFromMaterial(keyID KeyID, version uint32, material []byte) (*WorkspaceKey, error) {
+	return workspaceKeyFromMaterial(keyID, version, material)
+}
+
 // workspaceKeyFromMaterial builds a WorkspaceKey from unwrapped material,
 // copying it.
 func workspaceKeyFromMaterial(keyID KeyID, version uint32, material []byte) (*WorkspaceKey, error) {
