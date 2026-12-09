@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -132,6 +133,9 @@ func shareActiveWorkspace(ctx context.Context, progress func(string)) error {
 	if err := publishSharedSnapshot(ctx); err != nil {
 		return err
 	}
+	if err := recordSharingMigration(ctx, b.LocalID); err != nil {
+		return err
+	}
 	if err := updateSharingState(func(s *sharedws.LocalState) error {
 		m, _ := s.Mark(b.LocalID)
 		m.Migrated = true
@@ -141,6 +145,29 @@ func shareActiveWorkspace(ctx context.Context, progress func(string)) error {
 		return err
 	}
 	sharingLog().Info("workspace is now shared", "workspace", b.LocalID)
+	return nil
+}
+
+// recordSharingMigration records, in the account's sealed bundle, the
+// sequence number of the snapshot that republished a workspace under its
+// key. The account's other devices take it as "this workspace is shared and
+// migrated" and read older passcode-sealed history only up to it.
+func recordSharingMigration(ctx context.Context, localID string) error {
+	scope, ok := currentV2Scope()
+	if !ok || scope.WorkspaceID != localID {
+		return errors.New("sync snapshot: active workspace changed")
+	}
+	cursor, err := (v2BrowserStateStore{}).LoadCursor(scope)
+	if err != nil {
+		return err
+	}
+	seq := cursor.SnapshotSeq
+	if seq <= 0 {
+		seq = cursor.AppliedSeq
+	}
+	if err := updateSharingPins(ctx, func(p *sharedws.AccountPins) bool { return p.RecordMigration(localID, seq) }); err != nil {
+		return fmt.Errorf("remember that the workspace is shared: %w", err)
+	}
 	return nil
 }
 
@@ -223,9 +250,11 @@ func revokeSharingInvite(ctx context.Context, tokenHash string) error {
 
 // removeSharingMember removes a member and rotates the workspace key so
 // nothing written from now on is readable with the key they held. The
-// rotation is recorded first and resumed on the next unlock if interrupted.
+// removal is recorded first and the rotation resumed on the next unlock if
+// interrupted. The rotation must move past the key version current on the
+// server now, even when an earlier rotation is pending or half done.
 func removeSharingMember(ctx context.Context, memberID string) error {
-	_, ident, err := ensureSharingAccount(ctx)
+	account, ident, err := ensureSharingAccount(ctx)
 	if err != nil {
 		return err
 	}
@@ -233,22 +262,18 @@ func removeSharingMember(ctx context.Context, memberID string) error {
 	if err != nil {
 		return err
 	}
-	mark, ok := sharingMark(b.LocalID)
-	if !ok {
+	if _, ok := sharingMark(b.LocalID); !ok {
 		return errors.New("this workspace is not shared")
 	}
-	chain := cachedChain(b.LocalID)
-	if chain.Len() == 0 {
-		if chain, err = loadChain(ctx, mark); err != nil {
-			return err
-		}
+	current, err := sharedws.LoadKeyChain(ctx, sharingRPC{}, account.Keys, b)
+	if err != nil {
+		return err
 	}
-	base := chain.CurrentVersion()
+	version := current.CurrentVersion()
+	storeChain(b.LocalID, current)
 	if err := updateSharingState(func(s *sharedws.LocalState) error {
 		m, _ := s.Mark(b.LocalID)
-		if m.RotationFrom == 0 {
-			m.RotationFrom = base
-		}
+		m.NoteRemoval(memberID, version)
 		s.SetMark(m)
 		return nil
 	}); err != nil {
@@ -261,9 +286,40 @@ func removeSharingMember(ctx context.Context, memberID string) error {
 	return resumeSharingRotation(ctx)
 }
 
+// pinnedMemberKeys resolves a member's keys for a rotation from the
+// account's pins only. A member this account never verified is reported as
+// not pinned after one refresh of the pins (another device may have
+// approved them since this one loaded).
+func pinnedMemberKeys(workspaceID string) sharedws.MemberKeys {
+	refreshed := false
+	return func(ctx context.Context, memberID string) (sharing.PublicKeys, bool, error) {
+		if keys, ok := sharingPins().Member(workspaceID, memberID); ok {
+			return keys, true, nil
+		}
+		if !refreshed {
+			refreshed = true
+			reloadSharingPins(ctx)
+			if keys, ok := sharingPins().Member(workspaceID, memberID); ok {
+				return keys, true, nil
+			}
+		}
+		return sharing.PublicKeys{}, false, nil
+	}
+}
+
+// errSharingUnconfirmed reports members who did not get the new key because
+// this account has not confirmed their keys.
+type errSharingUnconfirmed struct{ names []string }
+
+func (e errSharingUnconfirmed) Error() string {
+	return uistate.T("share.unconfirmedSkipped", strings.Join(e.names, ", "))
+}
+
 // resumeSharingRotation finishes a recorded key rotation for the active
-// workspace: new key version, wraps for the remaining members, and a fresh
-// snapshot sealed with it.
+// workspace: new key version, wraps for the remaining members whose keys
+// this account verified, and a fresh snapshot sealed with it. Members it
+// could not verify are skipped and reported (errSharingUnconfirmed) after
+// the rotation completes.
 func resumeSharingRotation(ctx context.Context) error {
 	account, ident, err := ensureSharingAccount(ctx)
 	if err != nil {
@@ -274,40 +330,127 @@ func resumeSharingRotation(ctx context.Context) error {
 		return nil
 	}
 	mark, ok := sharingMark(b.LocalID)
-	if !ok || mark.RotationFrom == 0 {
+	if !ok {
 		return nil
 	}
-	state := loadSharingState()
-	members := func(ctx context.Context, memberID string) (sharing.PublicKeys, bool, error) {
-		if keys, ok := state.PinnedMember(b.WorkspaceID, memberID); ok {
-			return keys, true, nil
-		}
-		resp, err := (sharingRPC{}).GetAccountKeys(ctx, backendrpc.GetAccountKeysRequest{UserID: memberID})
-		if err != nil {
-			return sharing.PublicKeys{}, false, err
-		}
-		if !resp.Found {
-			return sharing.PublicKeys{}, false, errors.New("member has no published keys")
-		}
-		return publicKeysOf(resp.SignPublic, resp.KEMPublic), false, nil
+	pending, ok := mark.Rotation()
+	if !ok {
+		return nil
 	}
-	chain, result, err := sharedws.Rotate(ctx, sharingRPC{}, account.Keys, b, mark.RotationFrom, members)
+	for _, id := range pending.Removed {
+		// A removal whose server call failed earlier is finished first.
+		if _, err := (sharingRPC{}).RemoveMember(ctx, backendrpc.RemoveMemberRequest{Workspace: b.WorkspaceID, MemberUserID: id}); err != nil && !rpcprotocol.IsCode(err, "NotFound") {
+			return fmt.Errorf("remove member: %w", err)
+		}
+	}
+	chain, result, err := sharedws.Rotate(ctx, sharingRPC{}, account.Keys, b, pending, pinnedMemberKeys(b.WorkspaceID))
 	if err != nil {
 		return fmt.Errorf("rotate workspace key: %w", err)
-	}
-	if len(result.Unpinned) > 0 {
-		sharingLog().Warn("rotated key sent to members whose keys were not verified on this device", "count", len(result.Unpinned))
 	}
 	storeChain(b.LocalID, chain)
 	if err := publishSharedSnapshot(ctx); err != nil {
 		return err
 	}
-	return updateSharingState(func(s *sharedws.LocalState) error {
+	if err := updateSharingState(func(s *sharedws.LocalState) error {
 		m, _ := s.Mark(b.LocalID)
-		m.RotationFrom = 0
+		m.FinishRotation(result.Version)
 		s.SetMark(m)
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if len(result.Unpinned) > 0 {
+		sharingLog().Warn("new key not sent to members this account has not confirmed", "count", len(result.Unpinned))
+		return errSharingUnconfirmed{names: memberNames(ctx, b, result.Unpinned)}
+	}
+	return nil
+}
+
+// memberNames returns display names for member ids.
+func memberNames(ctx context.Context, b sharedws.Binding, ids []string) []string {
+	if _, err := listWorkspaceMembers(ctx); err != nil {
+		sharingLog().Warn("member names unavailable", "err", err)
+	}
+	out := make([]string, 0, len(ids))
+	sharingRT.mu.Lock()
+	defer sharingRT.mu.Unlock()
+	for _, id := range ids {
+		out = append(out, ownerDisplayName(sharingRT.authors[id], id))
+	}
+	return out
+}
+
+// unconfirmedSharingMembers returns, for each member of the active
+// workspace whose keys this account has not confirmed, the security code of
+// the keys the server reports for them (empty when it has none).
+func unconfirmedSharingMembers(ctx context.Context, workspaceID string, members []backendrpc.WorkspaceMember) map[string]string {
+	pins := sharingPins()
+	out := map[string]string{}
+	for _, m := range members {
+		if m.Role == backendrpc.WorkspaceRoleOwner {
+			continue
+		}
+		if _, ok := pins.Member(workspaceID, m.UserID); ok {
+			continue
+		}
+		code := ""
+		if resp, err := (sharingRPC{}).GetAccountKeys(ctx, backendrpc.GetAccountKeysRequest{UserID: m.UserID}); err == nil && resp.Found {
+			if keys := publicKeysOf(resp.SignPublic, resp.KEMPublic); keys.Validate() == nil {
+				code = keys.Fingerprint()
+			}
+		}
+		out[m.UserID] = code
+	}
+	return out
+}
+
+// confirmSharingMember pins the keys the server reports for a member after
+// the owner compared their security code (code) with the member, then sends
+// them every key version they are missing. A code that no longer matches
+// the server's keys is refused.
+func confirmSharingMember(ctx context.Context, memberID, code string) error {
+	account, ident, err := ensureSharingAccount(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := activeOwnerBinding(ident)
+	if err != nil {
+		return err
+	}
+	resp, err := (sharingRPC{}).GetAccountKeys(ctx, backendrpc.GetAccountKeysRequest{UserID: memberID})
+	if err != nil {
+		return err
+	}
+	keys := publicKeysOf(resp.SignPublic, resp.KEMPublic)
+	if !resp.Found || keys.Validate() != nil || code == "" || keys.Fingerprint() != code {
+		return errors.New(uistate.T("share.confirmChanged"))
+	}
+	if err := updateSharingPins(ctx, func(p *sharedws.AccountPins) bool { return p.PinMember(b.WorkspaceID, memberID, keys) }); err != nil {
+		return err
+	}
+	sharingLog().Info("member confirmed on this device", "member", memberID)
+	return catchUpSharingMembers(ctx, account, b)
+}
+
+// catchUpSharingMembers sends the workspace keys to confirmed members who
+// lack the newest one (skipped by a rotation before they were confirmed).
+func catchUpSharingMembers(ctx context.Context, account *sharedws.Account, b sharedws.Binding) error {
+	mark, ok := sharingMark(b.LocalID)
+	if !ok || !mark.Migrated {
+		return nil
+	}
+	chain := cachedChain(b.LocalID)
+	if chain.Len() == 0 {
+		var err error
+		if chain, err = loadChain(ctx, mark); err != nil {
+			return err
+		}
+	}
+	sent, _, err := sharedws.CatchUpWraps(ctx, sharingRPC{}, account.Keys, b, chain, pinnedMemberKeys(b.WorkspaceID))
+	if len(sent) > 0 {
+		sharingLog().Info("sent workspace keys to confirmed members", "count", len(sent))
+	}
+	return err
 }
 
 // listWorkspaceMembers lists the members of the active workspace (owner or

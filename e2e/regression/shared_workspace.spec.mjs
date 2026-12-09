@@ -79,6 +79,7 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
   await confirmDialog(app, "Share it");
   const linkField = card.getByTestId("share-link");
   await expect(linkField).toBeVisible({ timeout: 120_000 });
+  await expect.poll(() => linkField.inputValue(), { timeout: 10_000 }).not.toBe("");
   const link = await linkField.inputValue();
   expect(link).toMatch(/\/join\?server=.*#[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   console.log("shared: owner created an invite");
@@ -118,8 +119,13 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
       if (phase !== lastPhase) { console.log("shared: guest join state", phase); lastPhase = phase; }
       return /^(waiting|done)/.test(phase) || (phase.startsWith("no join page") && !phase.endsWith("/join"));
     }, { timeout: 120_000, intervals: [1000, 2000] }).toBe(true);
-    await openCloudSettings(app);
-    await expect(app.getByTestId("share-members")).toContainText(guest.username, { timeout: 120_000 });
+    // The settings page can come back on its first tab while the owner's
+    // device re-renders after approving, so return to Cloud while waiting.
+    await expect.poll(async () => {
+      const members = app.getByTestId("share-members");
+      if (!(await members.isVisible().catch(() => false))) await openCloudSettings(app).catch(() => {});
+      return (await members.innerText({ timeout: 2_000 }).catch(() => "")).includes(guest.username);
+    }, { timeout: 120_000, intervals: [1000, 2000] }).toBe(true);
     await expect.poll(async () => {
       await unlockGuest(guestPage);
       return guestPage.evaluate(() => location.pathname);
@@ -158,7 +164,16 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     await expect.poll(async () => {
       await unlockGuest(guestPage);
       const state = await guestPage.getByTestId("sync-pulse").getAttribute("data-sync-state", { timeout: 2_000 }).catch(() => "");
-      if (state !== lastState) { console.log("shared: removed guest sync state", state); lastState = state; }
+      if (state !== lastState) {
+        // Without the indicator, say what the stored status is instead.
+        const stored = state ? "" : await guestPage.evaluate(() => {
+          const prefs = JSON.parse(window.cashfluxStoreGet?.("cashflux:prefs") || "{}");
+          const connection = { serverUrl: prefs.serverUrl, backendDisabled: prefs.backendDisabled, token: Boolean(prefs.serverToken) };
+          return `${window.cashfluxStoreGet?.("cashflux:sync-status") || ""} ${JSON.stringify(connection)} at ${location.pathname}`;
+        }).catch(err => `unreadable: ${err.message}`);
+        console.log("shared: removed guest sync state", state, stored);
+        lastState = state;
+      }
       return state;
     }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("error");
     await nav(guestPage, "/transactions");

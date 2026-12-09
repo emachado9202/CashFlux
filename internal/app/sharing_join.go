@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"syscall/js"
 	"time"
 
@@ -30,8 +31,23 @@ import (
 // sharingJoinKey is the encrypted record for the invitation in progress.
 const sharingJoinKey = "cashflux:sharing:join"
 
+// heldJoin keeps an invitation taken from the address bar whose encrypted
+// save failed: the link is already gone from the address bar, so it stays in
+// memory for this page and is saved again on the next try.
+var heldJoin struct {
+	sync.Mutex
+	join *sharedws.PendingJoin
+}
+
 // loadPendingJoin returns the invitation in progress, if any.
 func loadPendingJoin() (sharedws.PendingJoin, bool) {
+	heldJoin.Lock()
+	if heldJoin.join != nil {
+		p := *heldJoin.join
+		heldJoin.Unlock()
+		return p, true
+	}
+	heldJoin.Unlock()
 	raw := lsGet(sharingJoinKey)
 	if strings.TrimSpace(raw) == "" {
 		return sharedws.PendingJoin{}, false
@@ -43,17 +59,31 @@ func loadPendingJoin() (sharedws.PendingJoin, bool) {
 	return p, true
 }
 
-// savePendingJoin durably stores the invitation (goroutine only).
+// savePendingJoin durably stores the invitation (goroutine only). When the
+// save fails the invitation is held in memory so it is not lost.
 func savePendingJoin(p sharedws.PendingJoin) error {
 	raw, err := json.Marshal(p)
+	if err == nil {
+		err = awaitV2Write(sharingJoinKey, string(raw))
+	}
+	heldJoin.Lock()
+	defer heldJoin.Unlock()
 	if err != nil {
+		held := p
+		heldJoin.join = &held
 		return err
 	}
-	return awaitV2Write(sharingJoinKey, string(raw))
+	heldJoin.join = nil
+	return nil
 }
 
 // clearPendingJoin forgets the invitation (goroutine only).
-func clearPendingJoin() error { return awaitV2Remove(sharingJoinKey) }
+func clearPendingJoin() error {
+	heldJoin.Lock()
+	heldJoin.join = nil
+	heldJoin.Unlock()
+	return awaitV2Remove(sharingJoinKey)
+}
 
 // captureJoinFragment reads an invite from the address bar, stores it and
 // strips it from the URL. It reports whether a new invite was captured.
@@ -80,7 +110,8 @@ func captureJoinFragment() (bool, error) {
 		server = appOrigin()
 	}
 	if err := savePendingJoin(sharedws.PendingJoin{Token: token, Secret: secret, ServerURL: server, CreatedAt: time.Now().UTC()}); err != nil {
-		return false, err
+		sharingLog().Warn("invite could not be saved on this device yet; keeping it for this page", "err", err)
+		return false, errors.New(uistate.T("join.saveFailed"))
 	}
 	return true, nil
 }
@@ -99,8 +130,11 @@ const (
 	joinAccepting joinPhase = "accepting"
 	joinWaiting   joinPhase = "waiting"
 	joinOwnInvite joinPhase = "own"
-	joinDone      joinPhase = "done"
-	joinFailed    joinPhase = "failed"
+	// joinOtherServer asks before switching a connected browser to the
+	// invite's server.
+	joinOtherServer joinPhase = "otherServer"
+	joinDone        joinPhase = "done"
+	joinFailed      joinPhase = "failed"
 )
 
 // joinState is the outcome of one step of the join flow.
@@ -114,11 +148,22 @@ type joinState struct {
 // flow stands. It is idempotent and called repeatedly by the join page.
 func advanceJoin(ctx context.Context) joinState {
 	if _, err := captureJoinFragment(); err != nil {
+		if held, ok := loadPendingJoin(); ok {
+			return joinState{Phase: joinFailed, Pending: held, Message: err.Error()}
+		}
 		return joinState{Phase: joinBad, Message: err.Error()}
 	}
 	p, ok := loadPendingJoin()
 	if !ok {
 		return joinState{Phase: joinNone}
+	}
+	heldJoin.Lock()
+	held := heldJoin.join != nil
+	heldJoin.Unlock()
+	if held {
+		if err := savePendingJoin(p); err != nil {
+			return joinState{Phase: joinFailed, Pending: p, Message: uistate.T("join.saveFailed")}
+		}
 	}
 	st := joinState{Pending: p}
 	if !p.Verified {
@@ -142,6 +187,12 @@ func advanceJoin(ctx context.Context) joinState {
 	}
 	pr := uistate.LoadPrefs().Normalize()
 	sameServer := normalizedBackendEndpoint(pr.ServerURL) == normalizedBackendEndpoint(p.ServerURL)
+	if !sameServer && uistate.Session(pr.ServerToken).Present() && !p.ServerConfirmed {
+		// This browser is signed in to another server. Joining would point
+		// the whole app at the invite's server, so ask first.
+		st.Phase = joinOtherServer
+		return st
+	}
 	if !sameServer || !uistate.Session(pr.ServerToken).Present() {
 		st.Phase = joinAccount
 		return st
@@ -172,6 +223,7 @@ func advanceJoin(ctx context.Context) joinState {
 		}
 		st.Pending = p
 	}
+	pinJoinedOwner(ctx, p)
 	state := loadSharingState()
 	localID, bound := state.MemberLocalID(p.OwnerUserID, p.WorkspaceID)
 	if !bound {
@@ -206,6 +258,35 @@ func advanceJoin(ctx context.Context) joinState {
 	st.Pending = p
 	openSharedLocalWorkspace(localID, uistate.T("join.workspaceName", ownerDisplayName(p.OwnerUsername, p.OwnerUserID)))
 	return st
+}
+
+// confirmJoinServer records that the person agreed to switch this browser
+// to the invite's server.
+func confirmJoinServer() error {
+	p, ok := loadPendingJoin()
+	if !ok {
+		return nil
+	}
+	p.ServerConfirmed = true
+	return savePendingJoin(p)
+}
+
+// cancelJoin forgets the invitation in progress.
+func cancelJoin() error { return clearPendingJoin() }
+
+// pinJoinedOwner records the owner keys verified from the invite link in
+// the account's sealed bundle, so this account's other devices trust the
+// same owner without asking. Without the passcode it is recorded later: the
+// workspace mark on this device carries the owner's signing key, and the
+// next account load publishes it.
+func pinJoinedOwner(ctx context.Context, p sharedws.PendingJoin) {
+	keys := sharing.PublicKeys{SignPublic: p.OwnerSign, KEMPublic: p.OwnerKEM}
+	if !p.Verified || len(p.OwnerSign) == 0 {
+		return
+	}
+	if err := updateSharingPins(ctx, func(pins *sharedws.AccountPins) bool { return pins.PinOwner(p.OwnerUserID, keys) }); err != nil {
+		sharingLog().Warn("owner keys not yet saved for this account's other devices; will retry", "err", err)
+	}
 }
 
 func ownerDisplayName(username, userID string) string {

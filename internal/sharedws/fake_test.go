@@ -24,6 +24,10 @@ type fakeServer struct {
 	members  map[string][]string    // owner/ws -> member ids (join order)
 	wraps    map[string]map[int64][]byte
 	failPut  error
+	// failGetWraps, when set, fails GetMyKeyWraps (a network error).
+	failGetWraps error
+	// putWraps counts PutKeyWraps calls.
+	putWraps int
 }
 
 type fakeInvite struct {
@@ -177,6 +181,7 @@ func (c *fakeClient) ListPendingAcceptances(_ context.Context, req backendrpc.Li
 func (c *fakeClient) PutKeyWraps(_ context.Context, req backendrpc.PutKeyWrapsRequest) (backendrpc.PutKeyWrapsResponse, error) {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
+	c.s.putWraps++
 	for _, w := range req.Wraps {
 		if !c.isMember(c.user, req.Workspace) || (w.MemberUserID != c.user && !(&fakeClient{s: c.s, user: w.MemberUserID}).isMember(c.user, req.Workspace)) {
 			return backendrpc.PutKeyWrapsResponse{}, errDenied
@@ -200,6 +205,9 @@ func (c *fakeClient) PutKeyWraps(_ context.Context, req backendrpc.PutKeyWrapsRe
 func (c *fakeClient) GetMyKeyWraps(_ context.Context, req backendrpc.GetMyKeyWrapsRequest) (backendrpc.GetMyKeyWrapsResponse, error) {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
+	if c.s.failGetWraps != nil {
+		return backendrpc.GetMyKeyWrapsResponse{}, c.s.failGetWraps
+	}
 	owner := req.Owner
 	if owner == "" {
 		owner = c.user
@@ -230,9 +238,19 @@ func (c *fakeClient) ListMembers(_ context.Context, req backendrpc.ListMembersRe
 	if !c.isMember(owner, req.Workspace) {
 		return backendrpc.ListMembersResponse{}, errDenied
 	}
-	out := backendrpc.ListMembersResponse{Members: []backendrpc.WorkspaceMember{{UserID: owner, Username: c.s.users[owner], Role: backendrpc.WorkspaceRoleOwner}}}
+	var current int64
+	for v := range c.s.wraps[wrapKey(owner, req.Workspace, owner)] {
+		if v > current {
+			current = v
+		}
+	}
+	has := func(id string) bool {
+		_, ok := c.s.wraps[wrapKey(owner, req.Workspace, id)][current]
+		return current > 0 && ok
+	}
+	out := backendrpc.ListMembersResponse{Members: []backendrpc.WorkspaceMember{{UserID: owner, Username: c.s.users[owner], Role: backendrpc.WorkspaceRoleOwner, HasCurrentWrap: has(owner)}}}
 	for _, m := range c.s.members[wsKey(owner, req.Workspace)] {
-		out.Members = append(out.Members, backendrpc.WorkspaceMember{UserID: m, Username: c.s.users[m], Role: backendrpc.WorkspaceRoleEditor})
+		out.Members = append(out.Members, backendrpc.WorkspaceMember{UserID: m, Username: c.s.users[m], Role: backendrpc.WorkspaceRoleEditor, HasCurrentWrap: has(m)})
 	}
 	return out, nil
 }

@@ -861,13 +861,17 @@ func (e *Engine) dropRepublishedBaselineLocked(ctx context.Context, remote []Cha
 		Changes:     revertChanges(localPending),
 	}})
 	if err != nil {
-		return nil, err
+		// Without the last synced copy there is nothing to compare: keep the
+		// conflict path, which preserves both copies, rather than stall sync.
+		e.cfg.Logger.Warn("v2 last synced copy not rebuilt for comparison", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
+		return remote, nil
 	}
 	// Both sides go through the same preview store, so they compare in the
 	// same form whatever wrote them.
 	copyJSON, err := materializeSnapshotWithBatches(nil, remote[last:last+1])
 	if err != nil {
-		return nil, err
+		e.cfg.Logger.Warn("v2 remote copy not rebuilt for comparison", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
+		return remote, nil
 	}
 	same, err := e.snapshotsEquivalent(ctx, baseline, copyJSON)
 	if err != nil {
