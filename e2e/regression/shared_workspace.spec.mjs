@@ -210,10 +210,12 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     expect(await payeeOn(app)).toBe("owner");
     expect(await payeeOn(guestPage)).toBe("guest");
     // The member opens the decision, sees both payees, and keeps the owner's.
-    await nav(guestPage, "/sync/conflicts");
+    await badge.click();
+    await expect(guestPage.getByTestId("sync-conflicts-screen")).toBeVisible({ timeout: 30_000 });
     const conflictRow = guestPage.getByTestId(`sync-conflict-row-transactions-${sharedID}`);
     await expect(conflictRow).toBeVisible({ timeout: 30_000 });
     await conflictRow.click();
+    // The row names the record; its two payees show in the decision beside it.
     const detail = guestPage.getByTestId("sync-conflict-detail");
     await expect(detail).toContainText(`Guest edit ${suffix}`, { timeout: 30_000 });
     await expect(detail).toContainText(`Owner edit ${suffix}`);
