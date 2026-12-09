@@ -881,3 +881,73 @@ func TestEditReadBeforeAPullIsComparedAgainstTheRightValue(t *testing.T) {
 		}
 	}
 }
+
+// TestImportedCopySendsItsRecordsButHoldsWhatItLacks pins H1: replacing the
+// whole dataset (an import or restore) sends the copy's new and changed
+// records, but a record the copy lacks is held for the user, never deleted on
+// the server.
+func TestImportedCopySendsItsRecordsButHoldsWhatItLacks(t *testing.T) {
+	server, a, b := twoDevices(t)
+	// The backup B will restore: the household before cat-new existed, with
+	// the account renamed and one category of its own.
+	backup := newSQLiteLocalAdapter(t)
+	seedHousehold(t, backup.db)
+	if err := renameAccount(backup.db, "acc-1", "From the backup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := addCategory(backup.db, "cat-backup", "Only in the backup"); err != nil {
+		t.Fatal(err)
+	}
+	backupJSON, err := backup.ExportRedactedJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-new", "Added on A") })
+	a.sync()
+	b.sync()
+	deletesBefore := len(deletesFrom(t, server, "B"))
+
+	if err := b.local.ApplyRemoteSnapshot(backupJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.engine.MarkReplaced(); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
+
+	if got := len(deletesFrom(t, server, "B")); got != deletesBefore {
+		t.Fatalf("restoring a backup pushed %d deletes", got-deletesBefore)
+	}
+	if !a.has("categories", "cat-new") {
+		t.Fatal("a record the backup lacked was deleted on another device")
+	}
+	if !a.has("categories", "cat-backup") {
+		t.Fatal("a record only in the backup was not sent")
+	}
+	if acc, _, _ := a.local.db.GetAccount("acc-1"); acc.Name != "From the backup" {
+		t.Fatalf("a record the backup changed was not sent: %q", acc.Name)
+	}
+	var held *HeldConflict
+	for _, h := range b.held() {
+		if h.Table == "categories" && h.ID == "cat-new" {
+			h := h
+			held = &h
+		}
+	}
+	if held == nil || held.Kind != syncconflict.KindDeleteEdit || held.Ours != nil || held.Theirs == nil {
+		t.Fatalf("the record the backup lacks was not held as a decision: %+v", b.held())
+	}
+	if b.has("categories", "cat-new") {
+		t.Fatal("the held record should stay as the backup left it until decided")
+	}
+	if err := b.engine.Resolve(context.Background(), []syncconflict.Resolution{{Table: "categories", ID: "cat-new", Choice: syncconflict.ChoiceTheirs}}); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	if !b.has("categories", "cat-new") {
+		t.Fatal("keeping the server's record did not bring it back")
+	}
+	a.sync()
+	assertConverged(t, a, b)
+}

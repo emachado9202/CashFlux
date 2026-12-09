@@ -602,9 +602,12 @@ func (w *workset) localChanges() []store.RecordChange {
 
 // captureUntracked compares the local store with what the device should hold
 // and turns each difference into a local commit (or this device's new
-// version of a held record). before is the expected value, the trusted
-// ancestor, so a record missing locally really was deleted here.
-func (w *workset) captureUntracked(actual []store.RecordRow) int {
+// version of a held record), and reports how many records differed. before
+// is the expected value, the trusted
+// ancestor, so a record missing locally really was deleted here, unless
+// replaced says the whole dataset was swapped for another copy: then a record
+// on the server that the copy lacks is held as a decision instead of deleted.
+func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int, error) {
 	expected := w.expectedLocal()
 	have := make(map[RecordKey]json.RawMessage, len(actual))
 	for _, r := range actual {
@@ -626,6 +629,12 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 			continue
 		}
 		n++
+		if replaced && have[k] == nil {
+			if err := w.holdImpliedDelete(k); err != nil {
+				return n, err
+			}
+			continue
+		}
 		if h, ok := w.held[k]; ok {
 			h.Ours = have[k]
 			h.OursChangedAt = w.now()
@@ -639,7 +648,7 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 		}
 		w.setPending(k, before, have[k])
 	}
-	return n
+	return n, nil
 }
 
 // adoptAppliedCopy makes server the base after it was applied to the local
@@ -658,4 +667,38 @@ func (w *workset) adoptAppliedCopy(server, applied []store.RecordRow) {
 	for k, v := range have {
 		w.shown[k] = v
 	}
+}
+
+// holdImpliedDelete holds a record that a replacing copy (an import or a
+// restore) lacks. It is not deleted on the server: the person decides whether
+// to remove it everywhere or bring it back here. A record that exists only in
+// this device's unsent commits has nothing on the server to keep, so its
+// commits are simply dropped.
+func (w *workset) holdImpliedDelete(k RecordKey) error {
+	w.markStart(k)
+	server := w.base[k]
+	if v, ok := w.shown[k]; ok {
+		server = v
+	}
+	w.removeKey(k)
+	if server == nil {
+		delete(w.held, k)
+		w.changedHeld = true
+		return nil
+	}
+	at := w.now()
+	if h, ok := w.held[k]; ok {
+		h.Ours, h.OursChangedAt, h.OursChanged = nil, at, false
+		h.Kind, h.ConflictingFields = syncconflict.KindDeleteEdit, nil
+		w.changedHeld = true
+		return nil
+	}
+	h := &HeldConflict{
+		Table: k.Table, ID: k.ID, Kind: syncconflict.KindDeleteEdit,
+		Base: server, Ours: nil, Theirs: server, AutoMerged: server,
+		OursChangedAt: at, TheirsChangedAt: at, TheirsSeq: w.baseSeq,
+	}
+	w.held[k] = h
+	w.changedHeld = true
+	return w.autoResolveHeld(h)
 }

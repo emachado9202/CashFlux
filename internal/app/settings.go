@@ -2069,6 +2069,7 @@ func importSQLiteFile(onChange func(), notify func(string, bool)) {
 							notify(uistate.T("settings.importSQLiteErr", err.Error()), true)
 							return
 						}
+						noteLocalDatasetReplaced()
 						// A real import means the user is no longer on sample data (L6).
 						uistate.SetSampleActive(false)
 						onChange()
@@ -2177,6 +2178,7 @@ func importJSON(onChange func(), notify func(string, bool)) {
 					notify(uistate.T("settings.importErr", err.Error()), true)
 					return
 				}
+				noteLocalDatasetReplaced()
 				// A real import means the user is no longer on sample data (L6).
 				uistate.SetSampleActive(false)
 				onChange()

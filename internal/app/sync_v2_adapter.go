@@ -744,7 +744,9 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 	currentConflictResolver = func() syncconflict.Resolver { return eng }
 	v2SyncCoord.scope = scope
 	syncConflictsHeld.Store(int64(len(eng.Conflicts())))
-	if untrackedLocalChange {
+	if untrackedLocalReplace {
+		markV2Replaced(eng)
+	} else if untrackedLocalChange {
 		markV2Untracked(eng)
 	}
 	return eng, true
@@ -841,9 +843,10 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 			return err
 		}
 	} else if full && len(fullDataset) > 0 {
-		// A whole-dataset write (an import, a restore) is never uploaded as
-		// a copy: the next sync compares it with the base copy and sends
-		// the records that differ.
+		// A whole-dataset write is never uploaded as a copy: the next sync
+		// compares it with the base copy and sends the records that differ.
+		// An import or restore has already said so (noteLocalDatasetReplaced),
+		// which makes that comparison hold the records the copy lacks.
 		markV2Untracked(eng)
 	} else {
 		return nil
@@ -853,8 +856,9 @@ func enqueueLocalCommitForV2Sync(workspace string, full bool, changes []store.Re
 }
 
 // untrackedLocalChange notes a local commit made while no sync engine could
-// queue it, so the next engine created looks for it.
-var untrackedLocalChange bool
+// queue it, so the next engine created looks for it. untrackedLocalReplace
+// says that commit replaced the whole dataset (see markV2Replaced).
+var untrackedLocalChange, untrackedLocalReplace bool
 
 // markV2Untracked tells the engine a local change bypassed its outbox; the
 // next sync finds it by comparing this device's data with the base copy and
@@ -865,6 +869,29 @@ func markV2Untracked(eng *syncengine.Engine) {
 		return
 	}
 	untrackedLocalChange = false
+}
+
+// noteLocalDatasetReplaced is called after the person replaces the whole
+// dataset (an import or a restore), or the app loads an older-server copy.
+// See markV2Replaced.
+func noteLocalDatasetReplaced() {
+	if eng, ok := ensureV2Engine(); ok {
+		markV2Replaced(eng)
+		return
+	}
+	untrackedLocalChange, untrackedLocalReplace = true, true
+}
+
+// markV2Replaced tells the engine the whole dataset was replaced (an import,
+// a restore or an older-server copy). The next sync sends the records it adds
+// or changes; records it lacks are held for the person to decide, never
+// deleted on the server.
+func markV2Replaced(eng *syncengine.Engine) {
+	if err := eng.MarkReplaced(); err != nil {
+		logSyncError("v2 replaced dataset could not be noted", err)
+		return
+	}
+	untrackedLocalChange, untrackedLocalReplace = false, false
 }
 
 func requestV2Sync() {

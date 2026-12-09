@@ -585,6 +585,7 @@ func tryRecoverQuarantinedDataset(app *appstate.App, live durableDatasetSnapshot
 		app.Log().Error("load retained household", "err", err)
 		return false
 	}
+	noteLocalDatasetReplaced()
 	datasetQuarantined, quarantinePending = false, false
 	hadLocalDataset, hydrationSucceeded = true, true
 	hydratedRecordApp, hydratedRecordRevision = app, app.Rev()

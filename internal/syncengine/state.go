@@ -40,7 +40,12 @@ type WorkspaceCursor struct {
 	// Untracked records that the local dataset changed without the change
 	// reaching the outbox (an import, or an edit while sync could not queue
 	// it). The next cycle turns the difference into record commits.
-	Untracked      bool     `json:"untracked,omitempty"`
+	Untracked bool `json:"untracked,omitempty"`
+	// Replaced records that the whole local dataset was replaced (an import
+	// or a restore). The next comparison sends its new and changed records,
+	// but a record it lacks is held for the user to decide: an older copy
+	// lacking a record is no proof that anyone deleted it.
+	Replaced       bool     `json:"replaced,omitempty"`
 	AckedChangeIDs []string `json:"ackedChangeIds,omitempty"`
 }
 

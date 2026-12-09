@@ -93,7 +93,9 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	switch {
 	case head == 0:
 		e.cfg.Logger.Info("v2 first device: offering every record as a commit", "workspace", e.cfg.Scope.WorkspaceID, "records", len(actual))
-		w.captureUntracked(actual)
+		if _, err := w.captureUntracked(actual, false); err != nil {
+			return 0, err
+		}
 	case cursor.AppliedSeq == 0 && len(records) > 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
 		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
 		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
@@ -129,7 +131,7 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			return 0, err
 		}
 	}
-	cursor.SnapshotSeq, cursor.ChangesSinceSnapshot, cursor.Untracked = 0, 0, false
+	cursor.SnapshotSeq, cursor.ChangesSinceSnapshot, cursor.Untracked, cursor.Replaced = 0, 0, false, false
 	if err := e.commitWorksetLocked(w, cursor, nil); err != nil {
 		return 0, err
 	}

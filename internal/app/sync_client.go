@@ -2082,7 +2082,7 @@ func pullLegacyWholeCopy(pr prefs.Prefs, r workspace.Registry, w workspace.Works
 		if seedOnly {
 			// Record-level sync compares this device with its (empty) base copy
 			// and sends every loaded record as a new record.
-			untrackedLocalChange = true
+			untrackedLocalChange, untrackedLocalReplace = true, true
 		}
 		if allowed, reason := syncstate.CheckPullScope(pulledWorkspaceID, activeWorkspaceID(), requestedOwner, signedInUserID()); !allowed {
 			syncApplyPaused = false

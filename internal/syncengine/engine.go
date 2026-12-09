@@ -266,6 +266,25 @@ func (e *Engine) MarkUntracked() error {
 	return e.state.SaveCursor(cursor)
 }
 
+// MarkReplaced records that the whole local dataset was replaced (an import,
+// a restore, or any other whole-copy apply). Like MarkUntracked, the next
+// cycle diffs the dataset against the base copy and sends its new and changed
+// records as commits; unlike it, a record the replacement lacks is not
+// deleted on the server but held for the user to decide.
+func (e *Engine) MarkReplaced() error {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	cursor, err := e.loadCursor()
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
+	if cursor.Untracked && cursor.Replaced {
+		return nil
+	}
+	cursor.Untracked, cursor.Replaced = true, true
+	return e.state.SaveCursor(cursor)
+}
+
 // EnqueueRecords durably appends local record changes as one commit. A change
 // to a record waiting for a decision updates this device's version of it
 // instead: it is never pushed over the incoming version.
@@ -772,8 +791,12 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 		if err != nil {
 			return head, fmt.Errorf("read this device's data: %w", err)
 		}
-		if n := w.captureUntracked(rows); n > 0 {
-			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n)
+		n, err := w.captureUntracked(rows, cursor.Replaced)
+		if err != nil {
+			return head, err
+		}
+		if n > 0 {
+			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n, "replaced", cursor.Replaced)
 		}
 	}
 	for _, h := range w.heldList() {
@@ -802,7 +825,7 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 		batches, head = n, newHead
 	}
 	cursor.ChangesSinceSnapshot += batches
-	cursor.Untracked = false
+	cursor.Untracked, cursor.Replaced = false, false
 	if err := e.commitWorksetLocked(w, cursor, base); err != nil {
 		return head, err
 	}
