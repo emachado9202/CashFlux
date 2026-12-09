@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -218,12 +219,37 @@ func (c sharedV2Cipher) Decrypt(ctx context.Context, ciphertext []byte) ([]byte,
 	if err != nil {
 		return nil, fmt.Errorf("shared workspace payload: %w", err)
 	}
-	if looksLikeFullDatasetJSON(plain) {
-		return hydrateSharedDataset(ctx, codec, plain)
+	// Another person's copy carries their device preferences (server,
+	// sync and AI switches). This device keeps its own, so take them now:
+	// otherwise the received copy never matches what this device holds
+	// after applying it, and both devices keep republishing their copies.
+	local, err := localPrefsJSON()
+	if err != nil {
+		return nil, err
 	}
-	return mapV2SnapshotBatch(plain, func(snapshot []byte) ([]byte, error) {
+	if looksLikeFullDatasetJSON(plain) {
+		hydrated, err := hydrateSharedDataset(ctx, codec, plain)
+		if err != nil {
+			return nil, err
+		}
+		return sharedws.LocalizeDatasetDevicePrefs(hydrated, local)
+	}
+	hydrated, err := mapV2SnapshotBatch(plain, func(snapshot []byte) ([]byte, error) {
 		return hydrateSharedDataset(ctx, codec, snapshot)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return sharedws.LocalizeBatchDevicePrefs(hydrated, local)
+}
+
+// localPrefsJSON is this device's preferences in their stored form.
+func localPrefsJSON() (string, error) {
+	raw, err := json.Marshal(uistate.LoadPrefs().Normalize())
+	if err != nil {
+		return "", fmt.Errorf("read this device's preferences: %w", err)
+	}
+	return string(raw), nil
 }
 
 // prepareSnapshot completes local file bytes and uploads every attachment
