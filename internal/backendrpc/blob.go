@@ -26,6 +26,9 @@ type UploadBlobHeader struct {
 	Mime              string `json:"mime,omitempty"`
 	Name              string `json:"name,omitempty"`
 	WorkspaceID       string `json:"workspaceId"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	// The blob is then linked to, and counted against, the owner's account.
+	Owner string `json:"owner,omitempty"`
 }
 
 // UploadBlobChunk is one message on an UploadBlob client stream. Exactly one
@@ -51,6 +54,8 @@ type UploadBlobResponse struct {
 type DownloadBlobRequest struct {
 	Hash        string `json:"hash"`
 	WorkspaceID string `json:"workspaceId"`
+	// Owner addresses a shared workspace by its owner; empty means the caller.
+	Owner string `json:"owner,omitempty"`
 }
 
 // DownloadBlobChunk is one message on a DownloadBlob server stream.

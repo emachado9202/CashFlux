@@ -25,6 +25,10 @@ const (
 	MethodAuthWatchPairingStatus   = "/cashflux.v1.AuthService/WatchPairingStatus"
 	MethodAuthCancelDevicePairing  = "/cashflux.v1.AuthService/CancelDevicePairing"
 	MethodAuthSetPassword          = "/cashflux.v1.AuthService/SetPassword"
+
+	// MethodAuthRegisterWithInvite creates an account admitted by a pending
+	// shared-workspace invite, even when open registration is closed.
+	MethodAuthRegisterWithInvite = "/cashflux.v1.AuthService/RegisterWithInvite"
 )
 
 // EnrollRequest starts a brand-new, never-before-seen device/account pairing.
@@ -59,6 +63,17 @@ type RedeemPairingCodeRequest struct {
 // RegisterRequest creates a username/password account for users who won't
 // share a phone number (TODOS.md C422).
 type RegisterRequest struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	DeviceLabel string `json:"deviceLabel,omitempty"`
+}
+
+// RegisterWithInviteRequest creates a username/password account admitted by a
+// pending, unexpired shared-workspace invite. Token is the invite token from
+// the link (the part before the fragment's "."); the invite is not consumed
+// here — AcceptInvite does that once the new account has published its keys.
+type RegisterWithInviteRequest struct {
+	Token       string `json:"token"`
 	Username    string `json:"username"`
 	Password    string `json:"password"`
 	DeviceLabel string `json:"deviceLabel,omitempty"`

@@ -115,7 +115,12 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 	if workspaceID == "" {
 		return status.Error(codes.InvalidArgument, "workspace id is required")
 	}
-	if ws, ok, err := s.store.GetWorkspace(user.ID, workspaceID); err != nil {
+	// A shared workspace's blobs belong to, and are charged to, its owner.
+	owner, err := resolveWorkspaceScope(stream.Context(), s.cfg, s.store, user.ID, first.Header.Owner, workspaceID, true)
+	if err != nil {
+		return err
+	}
+	if ws, ok, err := s.store.GetWorkspace(owner, workspaceID); err != nil {
 		return status.Error(codes.Internal, "workspace lookup failed")
 	} else if !ok {
 		return status.Error(codes.NotFound, "workspace not found")
@@ -131,7 +136,7 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 	}
 	// Soft pre-check (C434): reject before receiving any bytes when the
 	// DECLARED size alone would already blow the account's storage quota.
-	within, err := blobWithinStorageQuota(s.store, user.ID, hash, declaredSize, s.cfg)
+	within, err := blobWithinStorageQuota(s.store, owner, hash, declaredSize, s.cfg)
 	if err != nil {
 		return status.Error(codes.Internal, "storage quota check failed")
 	}
@@ -198,7 +203,7 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 	// Hard quota check (C434) against the ACTUAL bytes received — the soft
 	// pre-check only ever saw the caller's declared size, which the caller
 	// could understate.
-	within, err = blobWithinStorageQuota(s.store, user.ID, hash, total, s.cfg)
+	within, err = blobWithinStorageQuota(s.store, owner, hash, total, s.cfg)
 	if err != nil {
 		return status.Error(codes.Internal, "storage quota check failed")
 	}
@@ -213,7 +218,7 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 		return status.Error(codes.Internal, "blob staging read failed")
 	}
 	mime := safeBlobMIMEGRPC(strings.TrimSpace(first.Header.Mime), data)
-	blob, err := s.store.PutLinkedBlobContext(stream.Context(), root, data, mime, strings.TrimSpace(first.Header.Name), s.cfg.BlobMaxBytes, user.ID, workspaceID)
+	blob, err := s.store.PutLinkedBlobContext(stream.Context(), root, data, mime, strings.TrimSpace(first.Header.Name), s.cfg.BlobMaxBytes, owner, workspaceID)
 	if err != nil {
 		return status.Error(codes.Internal, "blob write failed")
 	}
@@ -248,14 +253,18 @@ func (s *blobServer) DownloadBlob(req backendrpc.DownloadBlobRequest, stream grp
 	if workspaceID == "" {
 		return status.Error(codes.InvalidArgument, "workspace id is required")
 	}
-	if ws, ok, err := s.store.GetWorkspace(user.ID, workspaceID); err != nil {
+	owner, err := resolveWorkspaceScope(stream.Context(), s.cfg, s.store, user.ID, req.Owner, workspaceID, false)
+	if err != nil {
+		return err
+	}
+	if ws, ok, err := s.store.GetWorkspace(owner, workspaceID); err != nil {
 		return status.Error(codes.Internal, "workspace lookup failed")
 	} else if !ok {
 		return status.Error(codes.NotFound, "workspace not found")
 	} else if ws.Deleted {
 		return status.Error(codes.FailedPrecondition, "workspace has been deleted")
 	}
-	if linked, err := s.store.UserWorkspaceBlob(user.ID, workspaceID, hash); err != nil {
+	if linked, err := s.store.UserWorkspaceBlob(owner, workspaceID, hash); err != nil {
 		return status.Error(codes.Internal, "blob link lookup failed")
 	} else if !linked {
 		return status.Error(codes.NotFound, "blob not found")

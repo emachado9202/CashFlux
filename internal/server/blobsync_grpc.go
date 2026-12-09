@@ -93,9 +93,15 @@ func (s *BlobSyncService) Watch(req backendrpc.WatchRequest, stream grpc.ServerS
 	if req.Workspace == "" {
 		return status.Error(codes.InvalidArgument, "workspace is required")
 	}
+	owner, err := resolveWorkspaceScope(stream.Context(), s.cfg, s.store, user.ID, req.Owner, req.Workspace, false)
+	if err != nil {
+		return err
+	}
+	shared := owner != user.ID
 	// Subscribe BEFORE reading initial head so no append between the initial
-	// check and subscription can be missed.
-	notifyCh, unsubscribe, err := s.subscribeWatcher(user.ID, req.Workspace)
+	// check and subscription can be missed. The watch key is the effective
+	// owner so every member of a shared workspace wakes together.
+	notifyCh, unsubscribe, err := s.subscribeWatcher(user.ID, owner, req.Workspace)
 	if err != nil {
 		return err
 	}
@@ -103,7 +109,7 @@ func (s *BlobSyncService) Watch(req backendrpc.WatchRequest, stream grpc.ServerS
 
 	cursor := req.Since
 	emitIfAdvanced := func() error {
-		_, head, err := s.store.listBlobChanges(stream.Context(), user.ID, req.Workspace, cursor, 1)
+		_, head, err := s.store.listBlobChanges(stream.Context(), owner, req.Workspace, cursor, 1)
 		if err != nil {
 			return mapBlobSyncError(err)
 		}
@@ -145,6 +151,12 @@ func (s *BlobSyncService) Watch(req backendrpc.WatchRequest, stream grpc.ServerS
 				return status.Error(codes.Internal, "account suspension check failed")
 			} else if suspended {
 				return status.Error(codes.PermissionDenied, "account is suspended")
+			}
+			if shared {
+				// A removed member, or an owner whose access lapsed, is evicted.
+				if _, err := resolveWorkspaceScope(stream.Context(), s.cfg, s.store, user.ID, req.Owner, req.Workspace, false); err != nil {
+					return err
+				}
 			}
 			if err := emitIfAdvanced(); err != nil {
 				return err

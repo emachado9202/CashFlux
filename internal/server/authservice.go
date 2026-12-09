@@ -37,6 +37,7 @@ func RegisterAuthServiceServer(s grpc.ServiceRegistrar, srv authServiceServer) {
 			{MethodName: "Enroll", Handler: authEnrollHandler},
 			{MethodName: "RedeemPairingCode", Handler: authRedeemPairingCodeHandler},
 			{MethodName: "Register", Handler: authRegisterHandler},
+			{MethodName: "RegisterWithInvite", Handler: authRegisterWithInviteHandler},
 			{MethodName: "Login", Handler: authLoginHandler},
 			{MethodName: "ResetPassword", Handler: authResetPasswordHandler},
 			{MethodName: "RefreshToken", Handler: authRefreshTokenHandler},
@@ -62,6 +63,7 @@ type AuthServiceServer interface {
 	Enroll(context.Context, backendrpc.EnrollRequest) (backendrpc.TokenPairResponse, error)
 	RedeemPairingCode(context.Context, backendrpc.RedeemPairingCodeRequest) (backendrpc.TokenPairResponse, error)
 	Register(context.Context, backendrpc.RegisterRequest) (backendrpc.TokenPairResponse, error)
+	RegisterWithInvite(context.Context, backendrpc.RegisterWithInviteRequest) (backendrpc.TokenPairResponse, error)
 	Login(context.Context, backendrpc.LoginRequest) (backendrpc.TokenPairResponse, error)
 	ResetPassword(context.Context, backendrpc.ResetPasswordRequest) (backendrpc.TokenPairResponse, error)
 	RefreshToken(context.Context, backendrpc.RefreshTokenRequest) (backendrpc.TokenPairResponse, error)
@@ -408,9 +410,42 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 // exactly this once (see TODOS.md C422 note on the deferred email-based
 // ResetPassword path).
 func (s *authServer) Register(ctx context.Context, req backendrpc.RegisterRequest) (backendrpc.TokenPairResponse, error) {
+	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, "auth.register", nil)
+}
+
+// RegisterWithInvite creates a username/password account admitted by a
+// pending, unexpired shared-workspace invite. It is available even when open
+// registration is closed (pairingOnlyAuthServer passes it through), applies
+// exactly Register's password policy and rate limits, and returns exactly
+// what Register returns. It does not consume the invite: AcceptInvite does,
+// once the new account has published its keys.
+func (s *authServer) RegisterWithInvite(ctx context.Context, req backendrpc.RegisterWithInviteRequest) (backendrpc.TokenPairResponse, error) {
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "an invite token is required")
+	}
+	admit := func(now time.Time) error {
+		pending, err := s.store.pendingInviteExists(ctx, token, now)
+		if err != nil {
+			return status.Error(codes.Internal, "invite lookup failed")
+		}
+		if !pending {
+			return status.Error(codes.FailedPrecondition, "this invite is not valid — it may have expired, been revoked, or already been used")
+		}
+		return nil
+	}
+	return s.registerLocalAccount(ctx, req.Username, req.Password, req.DeviceLabel, "auth.register.invite", admit)
+}
+
+// registerLocalAccount is the single implementation behind Register and
+// RegisterWithInvite, so their validation, rate limits and password policy
+// cannot drift. admit, when set, runs after the rate limit and password
+// policy and before any hashing; a non-nil error refuses the registration.
+func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, password, deviceLabel, auditAction string, admit func(time.Time) error) (backendrpc.TokenPairResponse, error) {
 	if s == nil || s.store == nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.FailedPrecondition, "store is not configured")
 	}
+	req := backendrpc.RegisterRequest{Username: rawUsername, Password: password, DeviceLabel: deviceLabel}
 	username := strings.TrimSpace(req.Username)
 	if username == "" || req.Password == "" {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "username and password are required")
@@ -435,6 +470,11 @@ func (s *authServer) Register(ctx context.Context, req backendrpc.RegisterReques
 	if len(req.Password) < minLocalPasswordLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "password must be at least %d characters", minLocalPasswordLength)
 	}
+	if admit != nil {
+		if err := admit(now); err != nil {
+			return backendrpc.TokenPairResponse{}, err
+		}
+	}
 	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "password hashing failed")
@@ -458,7 +498,7 @@ func (s *authServer) Register(ctx context.Context, req backendrpc.RegisterReques
 	if err != nil {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "session issue failed")
 	}
-	s.auditActor(ctx, user.ID, "auth.register", "user", user.ID)
+	s.auditActor(ctx, user.ID, auditAction, "user", user.ID)
 	return backendrpc.TokenPairResponse{
 		AccessToken:      access,
 		RefreshToken:     refresh,
@@ -1255,6 +1295,21 @@ func authRedeemPairingCodeHandler(srv any, ctx context.Context, dec func(any) er
 	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: backendrpc.MethodAuthRedeemPairingCode}
 	handler := func(ctx context.Context, req any) (any, error) {
 		return srv.(AuthServiceServer).RedeemPairingCode(ctx, req.(backendrpc.RedeemPairingCodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func authRegisterWithInviteHandler(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+	var in backendrpc.RegisterWithInviteRequest
+	if err := dec(&in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AuthServiceServer).RegisterWithInvite(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{Server: srv, FullMethod: backendrpc.MethodAuthRegisterWithInvite}
+	handler := func(ctx context.Context, req any) (any, error) {
+		return srv.(AuthServiceServer).RegisterWithInvite(ctx, req.(backendrpc.RegisterWithInviteRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }

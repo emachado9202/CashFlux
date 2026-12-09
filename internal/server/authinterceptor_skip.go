@@ -32,6 +32,10 @@ var authInterceptorSkipMethods = map[string]bool{
 	backendrpc.MethodAuthRequestDevicePairing: true,
 	backendrpc.MethodAuthWatchPairingStatus:   true,
 	backendrpc.MethodAuthCancelDevicePairing:  true,
+	// Shared-workspace invitations: an invitee reads the invite and signs up
+	// before holding any session. Both are rate limited in their handlers.
+	backendrpc.MethodAuthRegisterWithInvite: true,
+	backendrpc.MethodSharingGetInvite:       true,
 }
 
 // skipsAuthAndEntitlement reports whether fullMethod must bypass both
