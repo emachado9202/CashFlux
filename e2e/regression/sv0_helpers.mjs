@@ -103,10 +103,17 @@ export async function startWithAccount(page, name) {
   await openAddAccount(page);
   const form = page.getByTestId("account-add-form");
   await expect(form).toBeVisible();
-  await form.locator('input[type="text"]').first().fill(name);
-  await form.locator('input[type="number"]').first().fill("10");
-  await page.locator('button[form="account-add-form"]').click();
-  await expect(form).toBeHidden({ timeout: 20_000 });
+  // A fresh app can still be wiring the form when it is first filled: the
+  // text lands in the box but not in the form's state, and Add does nothing.
+  // Fill and submit again until the form closes.
+  await expect.poll(async () => {
+    if (!(await form.isVisible().catch(() => false))) return true;
+    await form.locator('input[type="text"]').first().fill(name);
+    await form.locator('input[type="number"]').first().fill("10");
+    await page.locator('button[form="account-add-form"]').click();
+    await expect(form).toBeHidden({ timeout: 6_000 }).catch(() => {});
+    return !(await form.isVisible().catch(() => false));
+  }, { timeout: 40_000, intervals: [500, 1000] }).toBe(true);
 }
 
 export async function openCloudSettings(page) {
@@ -247,13 +254,31 @@ export async function addUniqueTransaction(page, name) {
   await page.getByTestId("add-menu-btn").click();
   await page.getByTestId("add-transaction-btn").click();
   await expect(panel).toBeVisible({ timeout: 20_000 });
-  await panel.fill("17.43");
-  await page.getByTestId("txn-add-payee").fill(name);
+  // The dialog can re-render its fields while it opens (the sentence box
+  // appears above the amount), so a value typed too early ends up in another
+  // box. Fill until each field holds its value, and save again if the dialog
+  // is still open with an empty amount.
+  const payee = page.getByTestId("txn-add-payee");
   const description = page.getByTestId("txn-add-desc");
-  if (await description.isVisible()) await description.fill(name);
+  const fillFields = async () => {
+    await expect.poll(async () => {
+      if ((await panel.inputValue().catch(() => "")) !== "17.43") await panel.fill("17.43");
+      if ((await payee.inputValue().catch(() => "")) !== name) await payee.fill(name);
+      if (await description.isVisible().catch(() => false) && (await description.inputValue().catch(() => "")) !== name) await description.fill(name);
+      return `${await panel.inputValue().catch(() => "")}|${await payee.inputValue().catch(() => "")}`;
+    }, { timeout: 15_000, intervals: [300, 500, 1000] }).toBe(`17.43|${name}`);
+  };
   const save = page.getByRole("button", { name: /^save$/i }).last();
-  await save.click();
-  await expect(page.getByText(name, { exact: true })).toBeVisible({ timeout: 25_000 });
+  const saved = page.getByText(name, { exact: true });
+  await expect.poll(async () => {
+    if (await saved.isVisible().catch(() => false)) return true;
+    if (await panel.isVisible().catch(() => false)) {
+      await fillFields();
+      await save.click();
+    }
+    await expect(saved).toBeVisible({ timeout: 8_000 }).catch(() => {});
+    return saved.isVisible().catch(() => false);
+  }, { timeout: 40_000, intervals: [500, 1000] }).toBe(true);
 }
 
 // The ledger is the readable record of what this device holds. The saved bytes

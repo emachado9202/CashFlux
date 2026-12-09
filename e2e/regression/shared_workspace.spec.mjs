@@ -79,6 +79,7 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
   await confirmDialog(app, "Share it");
   const linkField = card.getByTestId("share-link");
   await expect(linkField).toBeVisible({ timeout: 120_000 });
+  await expect.poll(() => linkField.inputValue(), { timeout: 10_000 }).not.toBe("");
   const link = await linkField.inputValue();
   expect(link).toMatch(/\/join\?server=.*#[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   console.log("shared: owner created an invite");
