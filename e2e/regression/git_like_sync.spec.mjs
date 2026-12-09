@@ -139,9 +139,7 @@ test("the same field changed on two devices waits for a decision and is never pu
   } finally { await otherContext.close(); }
 });
 
-// The conflicts screen (/sync/conflicts) is built separately; remove the fixme
-// once it ships with these test ids.
-test.fixme("keeping this device's version on the conflicts screen reaches the other device", async ({ app, browser, request }) => {
+test("keeping this device's version on the conflicts screen reaches the other device", async ({ app, browser, request }) => {
   test.setTimeout(600000);
   const { suffix, transactionID, other, otherContext } = await twoBrowsers(app, browser, request, "git-resolve");
   try {
