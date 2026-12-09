@@ -199,9 +199,15 @@ export async function protectAndStartEncryptedSync(page, settled = "synced") {
   await expect.poll(async () => (await protect.isVisible()) || (await startSync.isVisible()) || (await pulse.isVisible()), { timeout: 15_000 }).toBe(true);
   if (await protect.isVisible()) {
     await protect.click();
-    await page.locator("#cf-al-pass").fill(E2E_PASSCODE);
+    const pass = page.locator("#cf-al-pass");
+    await pass.fill(E2E_PASSCODE);
     await page.locator("#cf-al-confirm").fill(E2E_PASSCODE);
-    await page.locator("#cf-al-ok").click();
+    // A press during the dialog's opening animation can be lost; press again
+    // until the dialog closes.
+    await expect.poll(async () => {
+      if (await pass.isVisible().catch(() => false)) await page.locator("#cf-al-ok").click({ timeout: 5_000 }).catch(() => {});
+      return pass.isVisible().catch(() => false);
+    }, { timeout: 30_000, intervals: [1000, 2000] }).toBe(false);
   }
   await expect.poll(async () => (await startSync.isVisible()) || (await pulse.isVisible()), { timeout: 15_000 }).toBe(true);
   if (!(await startSync.isVisible())) {
