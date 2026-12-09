@@ -289,21 +289,44 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 	if err != nil {
 		return e.recordStateReadFailure(err)
 	}
+	base, err := e.state.LoadBase(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
 	heldIndex := make(map[RecordKey]int, len(held))
 	for i, h := range held {
 		heldIndex[h.Key()] = i
 	}
+	// A change's before-image must be what this device was expected to hold.
+	// An edit read before a pull landed and queued after it carries the old
+	// value; queued as is, it would merge against the wrong ancestor. Such a
+	// change is left to the next cycle's comparison of the store with the
+	// base copy, which sees the edit against the right value.
+	var expected *workset
+	if base != nil {
+		expected = e.newWorksetLocked(base, outbox, held)
+	}
 	var queued []store.RecordChange
-	heldChanged := false
+	heldChanged, stale := false, false
 	for _, c := range changes {
-		if i, ok := heldIndex[RecordKey{Table: c.Table, ID: c.ID}]; ok {
+		k := RecordKey{Table: c.Table, ID: c.ID}
+		if i, ok := heldIndex[k]; ok {
 			held[i].Ours = c.After
 			held[i].OursChangedAt = e.cfg.Now()
 			held[i].OursChanged = true
 			heldChanged = true
 			continue
 		}
+		if expected != nil && !expected.sameOnThisDevice(k, expected.local(k), c.Before) {
+			stale = true
+			continue
+		}
 		queued = append(queued, c)
+	}
+	if stale && !cursor.Untracked {
+		e.cfg.Logger.Info("v2 local change read before the last pull; comparing the store instead", "workspace", e.cfg.Scope.WorkspaceID)
+		cursor.Untracked = true
+		heldChanged = true // saves the cursor with the rest
 	}
 	if len(queued) > 0 {
 		outbox = EnqueueOutbox(outbox, OutboxEntry{

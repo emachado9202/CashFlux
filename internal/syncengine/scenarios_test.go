@@ -835,3 +835,49 @@ func TestDeviceFieldsStayOnTheirDevice(t *testing.T) {
 		t.Fatal("a device field was held as a conflict")
 	}
 }
+
+// TestEditReadBeforeAPullIsComparedAgainstTheRightValue pins H2: an edit whose
+// before-image was read before a pull landed, and queued after it, is not
+// queued with that stale before-image (which would merge against the wrong
+// ancestor and raise a false conflict). The store comparison sends it instead.
+func TestEditReadBeforeAPullIsComparedAgainstTheRightValue(t *testing.T) {
+	_, a, b := twoDevices(t)
+	staleBefore := json.RawMessage(b.rows()["accounts/acc-1"])
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "A1") })
+	a.sync()
+	b.sync() // the pull lands A1 on B
+	// B's edit was read before that pull: its before-image is the old record.
+	var change store.RecordChange
+	func() {
+		acc, _, _ := b.local.db.GetAccount("acc-1")
+		acc.Institution = "Changed on B"
+		if err := b.local.db.PutAccount(acc); err != nil {
+			t.Fatal(err)
+		}
+		change = store.RecordChange{Table: "accounts", ID: "acc-1", Before: staleBefore, After: json.RawMessage(b.rows()["accounts/acc-1"])}
+	}()
+	if err := b.engine.EnqueueRecords("b-stale", []store.RecordChange{change}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range b.outbox() {
+		for _, c := range e.Changes {
+			if string(c.Before) == string(staleBefore) {
+				t.Fatal("an edit was queued with a before-image older than the base copy")
+			}
+		}
+	}
+	// Meanwhile A renames again; B's edit touches another field.
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "A3") })
+	a.sync()
+	b.sync()
+	a.sync()
+	if len(b.held()) != 0 {
+		t.Fatalf("a stale before-image raised a false conflict: %+v", b.held())
+	}
+	for _, d := range []*testDevice{a, b} {
+		acc, _, _ := d.local.db.GetAccount("acc-1")
+		if acc.Name != "A3" || acc.Institution != "Changed on B" {
+			t.Fatalf("%s: acc-1 = %q / %q, want A's name and B's institution", d.name, acc.Name, acc.Institution)
+		}
+	}
+}
