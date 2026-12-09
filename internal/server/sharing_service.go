@@ -24,7 +24,6 @@ const (
 	maxSharingWrapBytes       = 64 << 10
 	maxSharingWrapsPerCall    = 100
 	maxSharingIDLength        = 256
-	minInviteTokenLength      = 16
 	maxInviteTokenLength      = 256
 	sharingCallsPerMinute     = 120
 	getInvitePerTokenPerMin   = 20
@@ -115,7 +114,7 @@ func validKeyBytes(b []byte, max int) bool { return len(b) > 0 && len(b) <= max 
 
 func validInviteToken(token string) bool {
 	token = strings.TrimSpace(token)
-	return len(token) >= minInviteTokenLength && len(token) <= maxInviteTokenLength
+	return token != "" && len(token) <= maxInviteTokenLength
 }
 
 func validTokenHash(hash string) bool {

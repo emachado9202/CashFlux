@@ -7,7 +7,6 @@ package server
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -42,12 +41,12 @@ func resolveWorkspaceScope(ctx context.Context, cfg Config, store *Store, caller
 // own workspace passes; a member of a shared workspace gets PermissionDenied
 // and anyone else gets the same NotFound as a missing workspace.
 func requireWorkspaceOwner(ctx context.Context, cfg Config, store *Store, callerID, ownerID, workspaceID, action string) error {
-	ownerID = strings.TrimSpace(ownerID)
-	if ownerID == "" || ownerID == callerID {
-		return nil
-	}
-	if _, err := resolveWorkspaceScope(ctx, cfg, store, callerID, ownerID, workspaceID, false); err != nil {
+	effective, err := resolveWorkspaceScope(ctx, cfg, store, callerID, ownerID, workspaceID, false)
+	if err != nil {
 		return err
+	}
+	if effective == callerID {
+		return nil
 	}
 	return status.Error(codes.PermissionDenied, "only the workspace owner can "+action)
 }

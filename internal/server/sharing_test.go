@@ -301,10 +301,9 @@ func TestSharingInviteLifecycle(t *testing.T) {
 	}
 	// The used token cannot readmit the removed member.
 	_, err = f.sharing.AcceptInvite(authCtx(f.editor), backendrpc.AcceptInviteRequest{Token: f.token, InviteeSignPublic: f.editorSign, InviteeKEMPublic: f.editorKEM, InviteeProof: []byte("p")})
-	if err == nil {
-		if _, _, rerr := f.store.ResolveWorkspaceAccess(context.Background(), f.editor, f.owner, sharingTestWorkspace, false); rerr == nil {
-			t.Fatal("completed invite readmitted a removed member")
-		}
+	wantCode(t, "removed member re-accepts the used invite", err, codes.FailedPrecondition)
+	if _, _, rerr := f.store.ResolveWorkspaceAccess(context.Background(), f.editor, f.owner, sharingTestWorkspace, false); rerr != ErrWorkspaceAccessDenied {
+		t.Fatalf("removed member regained access: %v", rerr)
 	}
 }
 
@@ -314,8 +313,8 @@ func TestSharingInviteExpiryRevocationAndOwnership(t *testing.T) {
 
 	_, err := f.sharing.CreateInvite(authCtx(f.editor), backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: "editor-token-0123456789", OwnerProof: []byte("p")})
 	wantCode(t, "invite to a workspace the caller does not own", err, codes.NotFound)
-	_, err = f.sharing.CreateInvite(ctx, backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: "short", OwnerProof: []byte("p")})
-	wantCode(t, "short token", err, codes.InvalidArgument)
+	_, err = f.sharing.CreateInvite(ctx, backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: "   ", OwnerProof: []byte("p")})
+	wantCode(t, "blank token", err, codes.InvalidArgument)
 	_, err = f.sharing.CreateInvite(ctx, backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: f.token, OwnerProof: []byte("p")})
 	wantCode(t, "reused token", err, codes.AlreadyExists)
 

@@ -352,6 +352,16 @@ func (s *Store) acceptWorkspaceInvite(ctx context.Context, tokenHash, userID str
 		return workspaceInvite{}, ErrInviteOwnInvite
 	}
 	if inv.RevokedAt == "" && inv.AcceptedUserID == userID {
+		// A retry by the same account succeeds only while the membership the
+		// first acceptance created still exists; a removed member stays out.
+		var one int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_members WHERE owner_user_id=? AND workspace_id=? AND member_user_id=?`, inv.OwnerUserID, inv.WorkspaceID, userID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return workspaceInvite{}, ErrInviteUnavailable
+		}
+		if err != nil {
+			return workspaceInvite{}, fmt.Errorf("server store: check accepted membership: %w", err)
+		}
 		return inv, nil
 	}
 	if inv.status(now) != backendrpc.InviteStatusPending {
@@ -573,8 +583,15 @@ func (s *Store) revokeWorkspaceInvite(ctx context.Context, ownerID, workspaceID,
 	if accepted != "" {
 		return ErrInviteUnavailable
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE workspace_invites SET revoked_at=? WHERE token_hash=? AND accepted_user_id IS NULL AND revoked_at IS NULL`, formatSortableTime(now), tokenHash); err != nil {
+	res, err := s.db.ExecContext(ctx, `UPDATE workspace_invites SET revoked_at=? WHERE token_hash=? AND accepted_user_id IS NULL AND revoked_at IS NULL`, formatSortableTime(now), tokenHash)
+	if err != nil {
 		return fmt.Errorf("server store: revoke invite: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("server store: revoke invite result: %w", err)
+	} else if n == 0 {
+		// An acceptance landed between the read and the update.
+		return ErrInviteUnavailable
 	}
 	return nil
 }
