@@ -37,7 +37,7 @@ func sharingAfterUnlock() {
 		sharingPoller.Do(func() {
 			go func() {
 				for range time.Tick(sharingPollInterval) {
-					if js.Global().Get("document").Get("visibilityState").String() != "visible" {
+					if !pageVisible() {
 						continue
 					}
 					sharingChores()
@@ -45,6 +45,17 @@ func sharingAfterUnlock() {
 			}()
 		})
 	}()
+}
+
+// pageVisible reports whether the page is in front of the user. Where there
+// is no document (tests), it reports false so the poller stays idle.
+func pageVisible() bool {
+	doc := js.Global().Get("document")
+	if !doc.Truthy() {
+		return false
+	}
+	state := doc.Get("visibilityState")
+	return state.Type() == js.TypeString && state.String() == "visible"
 }
 
 // sharingChores performs one round of background sharing work.
