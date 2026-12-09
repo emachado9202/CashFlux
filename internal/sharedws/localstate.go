@@ -29,6 +29,10 @@ type WorkspaceMark struct {
 	// Fresh marks a member workspace that has never received data, so its
 	// empty local copy is not mistaken for work to protect.
 	Fresh bool `json:"fresh,omitempty"`
+	// AccessEnded marks a member workspace the server no longer lets this
+	// account reach (the owner removed them). Sync stops for it until the
+	// person joins again from a new invite, which clears it.
+	AccessEnded bool `json:"accessEnded,omitempty"`
 	// RotationFrom, when non-zero, records a removal whose key rotation has
 	// not finished: the next key version must be above it. Removed lists the
 	// members removed since, who must not receive it.

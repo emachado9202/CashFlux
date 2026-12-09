@@ -245,6 +245,8 @@ func advanceJoin(ctx context.Context) joinState {
 			m = sharedws.WorkspaceMark{Fresh: true}
 		}
 		m.Binding = b
+		// Joining again from a new invite restores access a removal ended.
+		m.AccessEnded = false
 		s.SetMark(m)
 		return nil
 	}); err != nil {
@@ -303,7 +305,14 @@ func openSharedLocalWorkspace(localID, name string) {
 	if r.Has(localID) {
 		if r.ActiveID != localID {
 			switchWorkspace(localID)
+			return
 		}
+		// Already open: this is someone joining again after a removal ended
+		// their access. Forget the "no longer shared" status and reload on the
+		// household, so sync and live updates start again from boot.
+		setSyncStatus(syncStatus{State: "syncing"})
+		js.Global().Get("history").Call("replaceState", nil, "", uistate.RoutePath("/"))
+		reloadPage()
 		return
 	}
 	current := bundleCurrent()

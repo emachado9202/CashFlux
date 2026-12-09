@@ -52,6 +52,7 @@ func TestCloudStatusNeverInventsSuccess(t *testing.T) {
 		{"syncing", 0, "cloud1.syncing"}, {"offline", 1, "cloud1.paused"},
 		{"error", 0, "cloud1.attention"}, {"conflict", 0, "cloud1.attention"},
 		{"rebind", 0, "cloud1.attention"}, {"future-state", 0, "cloud1.attention"}, {"sample-data", 0, "cloud1.attention"},
+		{syncStateAccessEnded, 0, "sync.accessEndedLabel"},
 	} {
 		f := cloudFacts{SignedIn: true, Protected: true, State: tc.state, Pending: tc.pending}
 		if title, _ := cloudFace(f, cloudDone); title != tc.want {
@@ -124,6 +125,7 @@ func TestCloudStepIndexAndHeroPresentation(t *testing.T) {
 		{"pending", cloudFacts{SignedIn: true, Protected: true, State: "synced", Pending: 2}, cloudDone, "accent"},
 		{"offline", cloudFacts{SignedIn: true, Protected: true, State: "offline"}, cloudDone, "warn"},
 		{"locked", cloudFacts{SignedIn: true, Protected: true, State: "locked"}, cloudDone, "warn"},
+		{"access ended", cloudFacts{SignedIn: true, Protected: true, State: syncStateAccessEnded}, cloudDone, "warn"},
 		{"unprotected signed-in", cloudFacts{SignedIn: true, Protected: false, State: "synced"}, cloudProtect, "warn"},
 		{"error", cloudFacts{SignedIn: true, Protected: true, State: "error"}, cloudDone, "danger"},
 		{"conflict", cloudFacts{SignedIn: true, Protected: true, State: "conflict"}, cloudDone, "danger"},

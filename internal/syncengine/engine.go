@@ -103,6 +103,14 @@ type Config struct {
 	// HasLocalDataset distinguishes an established local household from an
 	// empty first-run client when bootstrapping a server snapshot.
 	HasLocalDataset func() bool
+	// JoinedWorkspace reports that the local workspace was created empty to
+	// receive a household that already exists on the server (a member's copy
+	// of a shared workspace). Until this device has taken a server copy, its
+	// records are edits made on top of that household, never a replacement
+	// for it: the automatic client-first resolution then publishes the server
+	// copy with this device's edits replayed over it (both copies are still
+	// preserved first), instead of publishing a copy that lacks the household.
+	JoinedWorkspace func() bool
 }
 
 // Engine is the single serialized v2 BlobSync coordinator for one workspace
@@ -498,6 +506,14 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 	if e.cfg.LocalRevision != nil {
 		localRevision = e.cfg.LocalRevision()
 	}
+	cursor, err := e.state.LoadCursor(e.cfg.Scope)
+	if err != nil {
+		return e.recordStateReadFailure(err)
+	}
+	// A joined device that has not taken a server copy yet publishes the
+	// server copy with its edits replayed over it (see Config.JoinedWorkspace),
+	// so that merged copy is what the destructive-write guard must check.
+	joinedFirstCopy := e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace() && cursor.AppliedSeq == 0 && cursor.LastSyncedHash == ""
 	localJSON, err := e.local.ExportRedactedJSON()
 	if err == nil {
 		_, err = store.Import(localJSON)
@@ -505,8 +521,13 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 	if err == nil {
 		_, err = store.Import(conflict.ServerJSON)
 	}
+	resolved := localJSON
+	var merge MergeSummary
+	if err == nil && joinedFirstCopy {
+		resolved, merge, err = MergeDatasets(localJSON, conflict.ServerJSON, conflict.PendingChanges, conflict.CollidingKeys, PreferLocal)
+	}
 	if err == nil {
-		err = CheckDestructiveGuard(conflict.ServerJSON, localJSON, false)
+		err = CheckDestructiveGuard(conflict.ServerJSON, resolved, false)
 	}
 	if err == nil {
 		err = e.cfg.PreserveConflict(ctx, conflict, localJSON)
@@ -522,10 +543,6 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 		e.setStatus(status, true)
 		return err
 	}
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
 	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
 	if cursor.LastAuthorityHash == HashBytes(localJSON) && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow {
 		conflict.LocalJSON = append(json.RawMessage(nil), localJSON...)
@@ -539,9 +556,20 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 		e.setStatus(status, true)
 		return nil
 	}
+	if joinedFirstCopy {
+		if err := e.local.ApplyRemoteSnapshot(resolved); err != nil {
+			status := e.Status()
+			status.Phase, status.ConflictID = syncstate.PhaseConflict, conflict.Checkpoint.ID
+			status.Message = "Your changes could not be added to the shared household yet: " + err.Error()
+			e.setStatus(status, true)
+			return fmt.Errorf("apply the shared household with this device's edits: %w", err)
+		}
+		e.cfg.Logger.Info("added a joined device's first edits to the shared household",
+			"workspace", e.cfg.Scope.WorkspaceID, "edits", merge.LocalApplied, "collisions", merge.Collisions)
+	}
 	e.resolvingClient = true
 	defer func() { e.resolvingClient = false }()
-	return e.commitResolvedDatasetLocked(ctx, localJSON, conflict.ServerHeadSeq, true)
+	return e.commitResolvedDatasetLocked(ctx, resolved, conflict.ServerHeadSeq, true)
 }
 
 // Preserve the last known pending count when protected sync state cannot be

@@ -4,7 +4,8 @@
 // this server, so only the invite admits them), sets a passcode and waits;
 // the owner's open device approves them; both then see each other's edits.
 // Removing the member stops their access.
-import { test, expect, nav } from "./fixtures.mjs";
+import { readFile } from "node:fs/promises";
+import { test, expect, nav, openVia } from "./fixtures.mjs";
 import { startServer, createPasswordAccount, configureRemote, login, waitForSync, startWithAccount, addUniqueTransaction, ledgerEntry, openCloudSettings, E2E_PASSCODE } from "./sv0_helpers.mjs";
 
 let server;
@@ -18,6 +19,49 @@ function logErrors(page, label) {
     if (process.env.SHARED_E2E_VERBOSE) { console.log(`${label}:`, text); return; }
     if (msg.type() === "error" || msg.type() === "warning" || /area=| WARN | ERROR |quarantin|unreadable|identity/i.test(text)) console.log(`${label}:`, text);
   });
+}
+
+const syncState = page => page.evaluate(() => JSON.parse(window.cashfluxStoreGet?.("cashflux:sync-status") || "{}")).catch(() => ({}));
+
+async function editPayee(page, id, value) {
+  await nav(page, "/transactions");
+  const row = page.getByTestId(`txn-row-${id}`);
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  const field = page.getByTestId("txn-edit-payee");
+  await openVia(page, row.getByRole("button", { name: /^Edit / }), field);
+  const more = page.locator('[data-testid="txn-edit-form"] details.txn-form-details');
+  const description = page.getByTestId("txn-edit-description");
+  // The form can re-render while it opens and drop a value filled too early
+  // (seen once on the payee box), so fill until both hold the value and save
+  // again while the form is still open.
+  await expect.poll(async () => {
+    if (!(await page.getByTestId("txn-edit-form").isVisible().catch(() => false))) return true;
+    if ((await field.inputValue().catch(() => "")) !== value) await field.fill(value).catch(() => {});
+    if (!(await more.evaluate(el => el.open).catch(() => true))) await more.locator("summary").first().click().catch(() => {});
+    if ((await description.inputValue().catch(() => "")) !== value) await description.fill(value).catch(() => {});
+    if ((await field.inputValue().catch(() => "")) === value && (await description.inputValue().catch(() => "")) === value) {
+      await page.getByTestId("txn-edit-save").click({ timeout: 5_000 }).catch(() => {});
+    }
+    return !(await page.getByTestId("txn-edit-form").isVisible().catch(() => false));
+  }, { timeout: 60_000, intervals: [500, 1000, 2000] }).toBe(true);
+  const renamePrompt = page.getByRole("dialog").filter({ hasText: "Always show" });
+  if (await renamePrompt.isVisible({ timeout: 5_000 }).catch(() => false)) await renamePrompt.getByRole("button", { name: "Cancel" }).click();
+  await expect(row).toContainText(value, { timeout: 30_000 });
+}
+
+// savedConflictCopies downloads every conflict copy saved on this device.
+async function savedConflictCopies(page, name = "Download local copy") {
+  await nav(page, "/settings");
+  await page.locator(".settings-page .set-tab-strip button", { hasText: "Data" }).first().click();
+  const archives = page.getByTestId("sync-conflict-archives");
+  if (!(await archives.isVisible({ timeout: 5_000 }).catch(() => false))) return [];
+  const copies = [];
+  const buttons = archives.getByRole("button", { name });
+  for (let i = 0; i < await buttons.count(); i++) {
+    const [download] = await Promise.all([page.waitForEvent("download"), buttons.nth(i).click()]);
+    copies.push(JSON.parse((await readFile(await download.path())).toString("utf8")));
+  }
+  return copies;
 }
 
 async function unlockGuest(page) {
@@ -149,6 +193,38 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     await expect(await ledgerEntry(guestPage, `Owner bagel ${suffix}`)).toBeVisible({ timeout: 120_000 });
     console.log("shared: both accounts see each other's edits");
 
+    // A member's offline edit that meets the owner's edit of the same
+    // transaction is settled like any other conflict: the member keeps
+    // syncing and the losing edit is kept in a saved copy on the member.
+    await nav(guestPage, "/transactions");
+    const sharedRow = guestPage.locator('tr[data-testid^="txn-row-"]').filter({ hasText: `Owner bagel ${suffix}` }).first();
+    const sharedID = (await sharedRow.getAttribute("data-testid")).slice("txn-row-".length);
+    await guestContext.setOffline(true);
+    await editPayee(guestPage, sharedID, `Guest edit ${suffix}`);
+    await editPayee(app, sharedID, `Owner edit ${suffix}`);
+    await waitForSync(app);
+    await guestContext.setOffline(false);
+    console.log("shared: member reconnected after a competing edit");
+    const payeeOn = async page => {
+      const text = await page.getByTestId(`txn-row-${sharedID}`).innerText().catch(() => "");
+      return text.includes(`Guest edit ${suffix}`) ? "guest" : text.includes(`Owner edit ${suffix}`) ? "owner" : "";
+    };
+    let lastConflict = "";
+    await expect.poll(async () => {
+      await unlockGuest(guestPage);
+      const states = await Promise.all([syncState(app), syncState(guestPage)]);
+      const seen = `${states.map(s => `${s.state}:${s.message || ""}`).join(" | ")} ${await payeeOn(app)}/${await payeeOn(guestPage)}`;
+      if (seen !== lastConflict) { console.log("shared: after the competing edit", seen); lastConflict = seen; }
+      return states.every(s => s.state === "synced") && (await payeeOn(app)) !== "" && (await payeeOn(app)) === (await payeeOn(guestPage));
+    }, { timeout: 180_000, intervals: [1000, 2000] }).toBe(true);
+    const settled = await payeeOn(guestPage);
+    console.log("shared: member and owner settled on the", settled, "edit");
+    // Whichever edit won, the member's device kept the other one: its own
+    // edit in a saved local copy, or the owner's in a saved server copy.
+    const [lostPayee, button] = settled === "owner" ? [`Guest edit ${suffix}`, "Download local copy"] : [`Owner edit ${suffix}`, "Download server preview"];
+    const copies = await savedConflictCopies(guestPage, button);
+    expect(copies.some(copy => (copy.transactions || []).some(t => t.id === sharedID && t.payee === lostPayee)), `the losing edit "${lostPayee}" is kept in a saved copy on the member's device`).toBe(true);
+
     // The owner removes the guest: the key rotates and the guest loses access.
     await openCloudSettings(app);
     await app.getByTestId(`share-remove-${guest.username}`).click();
@@ -175,7 +251,18 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
         lastState = state;
       }
       return state;
-    }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("error");
+    }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("access-ended");
+    // The removed member is told calmly, in plain English, what happened and
+    // what to do, and never sees the server's raw error.
+    const pulse = guestPage.getByTestId("sync-pulse");
+    await expect(pulse).toHaveAttribute("aria-label", new RegExp(`You no longer have access to ${owner.username}'s household\\. Ask ${owner.username} to invite you again\\.`));
+    await expect(pulse).not.toHaveAttribute("aria-label", /workspace not found|key wraps/);
+    await guestPage.reload();
+    await expect.poll(async () => {
+      await unlockGuest(guestPage);
+      return guestPage.getByTestId("sync-pulse").getAttribute("data-sync-state", { timeout: 2_000 }).catch(() => "");
+    }, { timeout: 60_000, intervals: [1000, 2000] }).toBe("access-ended");
+    console.log("shared: removed guest is told plainly that access ended");
     await nav(guestPage, "/transactions");
     await expect(guestPage.getByText(`After removal ${suffix}`, { exact: true })).toHaveCount(0);
     console.log("shared: removed guest can no longer sync");

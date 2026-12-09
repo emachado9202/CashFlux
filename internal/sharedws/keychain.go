@@ -196,7 +196,7 @@ func LoadKeyChain(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Bin
 	}
 	resp, err := rpc.GetMyKeyWraps(ctx, backendrpc.GetMyKeyWrapsRequest{Owner: b.RequestOwner(), Workspace: b.WorkspaceID})
 	if err != nil {
-		return nil, fmt.Errorf("sharedws: load key wraps: %w", err)
+		return nil, fmt.Errorf("sharedws: load key wraps: %w", MemberAccessError(b, err))
 	}
 	chain := NewKeyChain()
 	for _, w := range resp.Wraps {
@@ -230,7 +230,7 @@ func LoadKeyChainSkippingOld(ctx context.Context, rpc RPC, self *sharing.Account
 	}
 	resp, err := rpc.GetMyKeyWraps(ctx, backendrpc.GetMyKeyWrapsRequest{Owner: b.RequestOwner(), Workspace: b.WorkspaceID})
 	if err != nil {
-		return nil, nil, fmt.Errorf("sharedws: load key wraps: %w", err)
+		return nil, nil, fmt.Errorf("sharedws: load key wraps: %w", MemberAccessError(b, err))
 	}
 	return openWraps(self, trusted, b, resp.Wraps)
 }

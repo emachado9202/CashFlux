@@ -59,15 +59,15 @@ func TestFlipPanelEnterBelongsToPanel(t *testing.T) {
 }
 
 func TestFlipPanelInitialFocusSelectorStaysInsideTheBody(t *testing.T) {
-	selector := flipPanelInitialFocusSelector("flip-gwc-3-1")
-	if !strings.HasPrefix(selector, "#flip-gwc-3-1 [autofocus]") {
-		t.Fatalf("initial focus should prefer an explicit autofocus field, got %q", selector)
+	selectors := flipPanelInitialFocusSelectors("flip-gwc-3-1")
+	if len(selectors) != 2 || selectors[0] != "#flip-gwc-3-1 [autofocus]" {
+		t.Fatalf("initial focus should try an explicit autofocus field on its own first, got %q", selectors)
 	}
-	if !strings.Contains(selector, "#flip-gwc-3-1 .set-body input") {
-		t.Fatalf("initial focus should fall back to the first body field, got %q", selector)
+	if !strings.Contains(selectors[1], "#flip-gwc-3-1 .set-body input") {
+		t.Fatalf("initial focus should fall back to the first body field, got %q", selectors)
 	}
-	if strings.Contains(selector, "set-close") {
-		t.Fatalf("initial focus must never default to the header Close control, got %q", selector)
+	if strings.Contains(strings.Join(selectors, " "), "set-close") {
+		t.Fatalf("initial focus must never default to the header Close control, got %q", selectors)
 	}
 }
 
