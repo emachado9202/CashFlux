@@ -4,6 +4,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -115,6 +116,42 @@ func TestDiffRecords(t *testing.T) {
 			got := DiffRecords(tc.before, tc.after)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("DiffRecords = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplayChangesIfCurrent(t *testing.T) {
+	v := func(s string) json.RawMessage { return json.RawMessage(s) }
+	tests := []struct {
+		name    string
+		change  RecordChange
+		wantErr bool
+		want    string
+	}{
+		{name: "before matches", change: RecordChange{Table: "settingskv", ID: "k", Before: v(`"one"`), After: v(`"two"`)}, want: "two"},
+		{name: "already applied", change: RecordChange{Table: "settingskv", ID: "k", Before: v(`"zero"`), After: v(`"one"`)}, want: "one"},
+		{name: "changed here", change: RecordChange{Table: "settingskv", ID: "k", Before: v(`"zero"`), After: v(`"two"`)}, wantErr: true, want: "one"},
+		{name: "expected absent", change: RecordChange{Table: "settingskv", ID: "k", After: v(`"two"`)}, wantErr: true, want: "one"},
+		{name: "delete when current", change: RecordChange{Table: "settingskv", ID: "k", Before: v(`"one"`)}, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := NewMemory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			if err := db.SetSettingKV("k", "one"); err != nil {
+				t.Fatal(err)
+			}
+			err = db.ReplayChangesIfCurrent([]RecordChange{tc.change})
+			if tc.wantErr != (err != nil) || (tc.wantErr && !errors.Is(err, ErrRecordChanged)) {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			got, _, _ := db.GetSettingKV("k")
+			if got != tc.want {
+				t.Fatalf("value = %q, want %q", got, tc.want)
 			}
 		})
 	}
