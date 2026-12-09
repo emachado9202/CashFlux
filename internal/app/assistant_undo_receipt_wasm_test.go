@@ -162,3 +162,33 @@ func pendingID(index int) string {
 	}
 	return undoPending[index].change.UndoID
 }
+
+// TestRemoteApplyIsNotCapturedAsALocalChange covers data arriving from another
+// device: it adds no undo step and no Activity entry, now or at the next
+// capture, while an edit captured beforehand keeps its own undo point.
+func TestRemoteApplyIsNotCapturedAsALocalChange(t *testing.T) {
+	a := assistantUndoFixture(t)
+	manual := domain.Task{ID: "manual-before-sync", Title: "Manual task", Status: domain.StatusOpen, Priority: domain.PriorityMedium}
+	if err := a.PutTask(manual); err != nil {
+		t.Fatal(err)
+	}
+	captureUndoPoint()
+	if len(undoPending) != 1 || undoPending[0].change.UndoID == "" {
+		t.Fatalf("pending points=%d; want the manual edit's point", len(undoPending))
+	}
+	feedBefore := len(auditview.Feed.Recent(500))
+	remote := domain.Task{ID: "from-other-device", Title: "Synced task", Status: domain.StatusOpen, Priority: domain.PriorityMedium}
+	if err := withoutCapturingRemoteApply(func() error { return a.PutTask(remote) }); err != nil {
+		t.Fatal(err)
+	}
+	captureUndoPoint()
+	if len(undoPending) != 1 {
+		t.Fatalf("pending points=%d after a later capture; the synced task was captured", len(undoPending))
+	}
+	if got := len(auditview.Feed.Recent(500)); got != feedBefore {
+		t.Fatalf("Activity entries %d -> %d; want none for the synced task", feedBefore, got)
+	}
+	if _, ok, err := a.Store().GetTask(remote.ID); err != nil || !ok {
+		t.Fatalf("the synced task was not applied (err %v)", err)
+	}
+}
