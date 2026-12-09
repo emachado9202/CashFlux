@@ -142,3 +142,22 @@ func TestBlobSyncReportsALogThatOnceHadRecords(t *testing.T) {
 		t.Fatalf("emptied log: %+v, %v; want head 0, no changes, HadRecords", emptied, err)
 	}
 }
+
+// An older app cannot read a workspace closed to it: it would take every
+// other device's change as a conflict with its whole copy on each read. It is
+// told to update; a current client reads, and an older app still reads a
+// workspace only older apps use.
+func TestBlobSyncOlderClientCannotReadAClosedWorkspace(t *testing.T) {
+	svc := NewBlobSyncService(openTestStore(t), Config{})
+	ctx := blobSyncContext("u")
+	flagWorkspace(t, svc, ctx, "closed")
+	_, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: "closed"})
+	refusedWith(t, err, "client-upgrade-required")
+	if page, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: "closed", ClientProtocol: backendrpc.ClientProtocolRecordSync}); err != nil || page.Head != 1 {
+		t.Fatalf("current client's read = %+v, %v", page, err)
+	}
+	seedHead(t, svc, ctx, "open", 1)
+	if page, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: "open"}); err != nil || page.Head != 1 {
+		t.Fatalf("older client's read of its own workspace = %+v, %v", page, err)
+	}
+}

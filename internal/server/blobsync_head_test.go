@@ -38,7 +38,7 @@ func seedHead(t *testing.T, svc *BlobSyncService, ctx context.Context, ws string
 // headOf returns the workspace head as clients observe it through ListChanges.
 func headOf(t *testing.T, svc *BlobSyncService, ctx context.Context, ws, owner string) int64 {
 	t.Helper()
-	resp, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: ws, Owner: owner})
+	resp, err := svc.ListChanges(ctx, backendrpc.ListChangesRequest{Workspace: ws, Owner: owner, ClientProtocol: backendrpc.ClientProtocolRecordSync})
 	if err != nil {
 		t.Fatalf("ListChanges: %v", err)
 	}

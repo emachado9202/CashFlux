@@ -288,6 +288,18 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	if err != nil {
 		return backendrpc.ListChangesResponse{}, err
 	}
+	// An older app reading a workspace closed to it would treat every other
+	// device's change as a conflict with its whole copy and churn (archives,
+	// a rewritten queue) on each read. It is told to update instead.
+	if req.ClientProtocol < backendrpc.ClientProtocolRecordSync {
+		closed, err := s.store.workspaceRequiresCurrentClient(ctx, owner, ws)
+		if err != nil {
+			return backendrpc.ListChangesResponse{}, mapBlobSyncError(err)
+		}
+		if closed {
+			return backendrpc.ListChangesResponse{}, status.Error(codes.FailedPrecondition, errClientUpgradeRequired.Error())
+		}
+	}
 	limit := req.Limit
 	if limit <= 0 || limit > 1000 {
 		limit = 250
