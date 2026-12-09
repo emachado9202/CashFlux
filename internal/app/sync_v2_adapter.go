@@ -591,6 +591,42 @@ func (v2BrowserStateStore) ClearLegacyConflict(scope conflictcheckpoint.Scope) e
 	return awaitV2Remove(v2ScopeKey(v2ConflictKeyPrefix, scope))
 }
 
+// keepV2LocalCopy saves this device's data beside the server copy as a
+// downloadable archive (Settings, Data) before a never-synced device takes the
+// server copy. It stays on this device, encrypted, and is never published, so
+// unlike a conflict archive it needs no verified dataset owner: a device that
+// never synced has not been claimed by any account yet.
+func keepV2LocalCopy(ctx context.Context, scope conflictcheckpoint.Scope, local, server []byte) error {
+	app := appstate.Default
+	if current, ok := currentV2Scope(); !ok || !current.Same(scope) || app == nil || tabSuperseded() {
+		return errors.New("workspace changed before this device's copy was kept")
+	}
+	complete, err := app.CompleteArtifactSnapshotWithResolver(local, syncArtifactResolver(ctx, app, scope))
+	if err != nil {
+		return fmt.Errorf("this device's copy is missing an attachment: %w", err)
+	}
+	clean := func(raw []byte) ([]byte, error) {
+		ds, err := store.Import(raw)
+		if err != nil {
+			return nil, err
+		}
+		stripDatasetDeviceSecrets(&ds)
+		return store.Export(ds)
+	}
+	if complete, err = clean(complete); err != nil {
+		return err
+	}
+	preview, err := clean(server)
+	if err != nil {
+		return err
+	}
+	if err := saveV2ConflictArchive(ctx, scope, complete, preview); err != nil {
+		return err
+	}
+	uistate.PostNotice(uistate.T("sync.keptLocalCopy"), false)
+	return nil
+}
+
 // syncConflictResolver is the conflicts screen's way in: it lists the records
 // waiting for a decision and applies the person's choices. It is nil while
 // this browser has no sync engine (signed out, locked, local only).
@@ -629,14 +665,12 @@ func noteSyncConflictsChanged(n int) {
 	setSyncStatus(st)
 }
 
-// localizeSharedPrefs keeps this device's own preference fields (server, sync
-// and AI switches) in a preferences record another member changed.
-func localizeSharedPrefs(scope conflictcheckpoint.Scope) func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
+// localizeDevicePrefs keeps this device's own preference fields (server, sync
+// and AI switches) in a preferences record changed on another device, in
+// every workspace: those fields describe a device, not the household.
+func localizeDevicePrefs() func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
 	return func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
 		if table != "settingskv" || id != prefsKey || len(incoming) == 0 {
-			return incoming, nil
-		}
-		if _, shared := sharingMark(scope.WorkspaceID); !shared {
 			return incoming, nil
 		}
 		var remote, mine string
@@ -687,7 +721,7 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 			_, member := memberBindingFor(scope.WorkspaceID)
 			return member
 		},
-		LocalizeRecord: localizeSharedPrefs(scope),
+		LocalizeRecord: localizeDevicePrefs(),
 		AuthorName:     sharingAuthorName,
 		DeviceName: func(id string) string {
 			if id == deviceID {
@@ -697,6 +731,9 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		},
 		ArchiveLegacyConflict: func(ctx context.Context, c syncengine.StoredConflict) error {
 			return preserveV2Conflict(ctx, c, c.LocalJSON)
+		},
+		KeepLocalCopy: func(ctx context.Context, local, server []byte) error {
+			return keepV2LocalCopy(ctx, scope, local, server)
 		},
 	}, newV2Transport(scope), newV2Cipher(scope), v2LocalDatasetAdapter{scope: scope}, v2BrowserStateStore{})
 	if err != nil {

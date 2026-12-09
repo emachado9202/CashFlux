@@ -147,6 +147,10 @@ type Config struct {
 	// ArchiveLegacyConflict keeps a whole-copy conflict from an older version
 	// downloadable before the engine discards it on upgrade.
 	ArchiveLegacyConflict func(context.Context, StoredConflict) error
+	// KeepLocalCopy keeps this device's data (localJSON) beside the server
+	// copy it is about to take (serverJSON), downloadable, before a device
+	// that never synced clones the workspace. Nothing is uploaded.
+	KeepLocalCopy func(ctx context.Context, localJSON, serverJSON []byte) error
 }
 
 // Engine is the single serialized git-like sync coordinator for one workspace

@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
-	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/syncmerge"
 )
@@ -95,7 +94,7 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	case head == 0:
 		e.cfg.Logger.Info("v2 first device: offering every record as a commit", "workspace", e.cfg.Scope.WorkspaceID, "records", len(actual))
 		w.captureUntracked(actual)
-	case cursor.AppliedSeq == 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
+	case cursor.AppliedSeq == 0 && len(records) > 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
 		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
 		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
 			return 0, err
@@ -178,7 +177,7 @@ func (e *Engine) keepPreCloneCopyLocked(ctx context.Context, server, actual []st
 	if own == 0 {
 		return nil
 	}
-	if e.cfg.ArchiveLegacyConflict == nil {
+	if e.cfg.KeepLocalCopy == nil {
 		e.cfg.Logger.Warn("v2 new device: no way to keep this device's earlier copy; it is replaced", "workspace", e.cfg.Scope.WorkspaceID, "records", own)
 		return nil
 	}
@@ -190,12 +189,7 @@ func (e *Engine) keepPreCloneCopyLocked(ctx context.Context, server, actual []st
 	if err != nil {
 		return err
 	}
-	copyOf := StoredConflict{
-		Checkpoint: conflictcheckpoint.Checkpoint{ID: e.nextID(), Scope: e.cfg.Scope, State: conflictcheckpoint.StateKept, CreatedWallTime: e.cfg.Now(), DeviceLabel: e.cfg.DeviceLabel},
-		LocalJSON:  local,
-		ServerJSON: serverJSON,
-	}
-	if err := e.cfg.ArchiveLegacyConflict(ctx, copyOf); err != nil {
+	if err := e.cfg.KeepLocalCopy(ctx, local, serverJSON); err != nil {
 		return fmt.Errorf("keep this device's earlier copy before taking the server copy: %w", err)
 	}
 	e.cfg.Logger.Info("v2 new device: kept this device's earlier copy", "workspace", e.cfg.Scope.WorkspaceID, "records", own)

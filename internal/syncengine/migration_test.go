@@ -146,3 +146,21 @@ func TestJoinedMemberEditBeforeFirstCopyReplaysOnlyItsCommits(t *testing.T) {
 		t.Fatal("the member's untouched starting rows were offered as edits")
 	}
 }
+
+// A member who joins and edits nothing takes the household as a whole copy
+// (the same import a new device uses), not record by record.
+func TestJoinedMemberWithoutEditsClonesTheHousehold(t *testing.T) {
+	server := newMemBlobSyncServer()
+	owner := newDevice(t, server, "owner")
+	seedHousehold(t, owner.local.db)
+	owner.sync()
+	member := newDevice(t, server, "member", fresh, func(c *Config) { c.JoinedWorkspace = func() bool { return true } })
+	member.sync()
+	if member.local.snapshotCount == 0 {
+		t.Fatal("the household was not taken as a whole copy")
+	}
+	if n := batchesFrom(t, server, "member"); n != 0 {
+		t.Fatalf("the member uploaded %d batches", n)
+	}
+	assertConverged(t, owner, member)
+}
