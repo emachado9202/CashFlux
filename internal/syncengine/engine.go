@@ -713,8 +713,15 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 		localPending, localHasSnapshot = FlattenedPendingChanges(outbox, e.cfg.Scope)
 		localDirty = len(localPending) > 0 || localHasSnapshot
 	}
+	if localDirty && !localHasSnapshot && cursor.LastSyncedHash != "" {
+		remoteBatches, err = e.dropRepublishedBaselineLocked(ctx, remoteBatches, localPending)
+		if err != nil {
+			return err
+		}
+	}
 	if len(remoteBatches) == 0 {
-		// All new log entries were our own already-applied changes.
+		// All new log entries were our own already-applied changes, or a copy
+		// of what this device last synced.
 		cursor.AppliedSeq = head
 		return e.state.SaveCursor(*cursor)
 	}
@@ -822,6 +829,67 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 		}
 	}
 	return e.state.SaveCursor(*cursor)
+}
+
+// dropRepublishedBaselineLocked removes a remote whole copy that holds only
+// what this device last synced, together with every batch before it. Another
+// device uploads such a copy when it saves again after taking this device's
+// edits. Treating it as a competing copy would put a device with queued edits
+// through the conflict path and republish its whole copy over the other
+// device; its queued edits apply on top of that copy unchanged instead.
+// Record batches after the copy are kept for the usual record-level merge.
+func (e *Engine) dropRepublishedBaselineLocked(ctx context.Context, remote []ChangeBatch, localPending []store.RecordChange) ([]ChangeBatch, error) {
+	last := -1
+	for i, batch := range remote {
+		if batch.Kind == BatchKindSnapshot {
+			last = i
+		}
+	}
+	if last < 0 {
+		return remote, nil
+	}
+	localJSON, err := e.local.ExportRedactedJSON()
+	if err != nil {
+		return nil, fmt.Errorf("inspect local dataset: %w", err)
+	}
+	baseline, err := materializeSnapshotWithBatches(localJSON, []ChangeBatch{{
+		Version:     BatchFormatVersion,
+		ChangeID:    "unsynced-revert",
+		WorkspaceID: e.cfg.Scope.WorkspaceID,
+		DeviceID:    e.cfg.DeviceID,
+		Kind:        BatchKindRecords,
+		Changes:     revertChanges(localPending),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	// Both sides go through the same preview store, so they compare in the
+	// same form whatever wrote them.
+	copyJSON, err := materializeSnapshotWithBatches(nil, remote[last:last+1])
+	if err != nil {
+		return nil, err
+	}
+	same, err := e.snapshotsEquivalent(ctx, baseline, copyJSON)
+	if err != nil {
+		// A copy that cannot be compared, for example one missing a file, keeps
+		// the conflict path, which preserves both copies.
+		e.cfg.Logger.Warn("v2 remote copy not compared with the last synced copy", "workspace", e.cfg.Scope.WorkspaceID, "err", err)
+		return remote, nil
+	}
+	if !same {
+		return remote, nil
+	}
+	return remote[last+1:], nil
+}
+
+// revertChanges returns the changes that undo changes, newest first.
+func revertChanges(changes []store.RecordChange) []store.RecordChange {
+	out := make([]store.RecordChange, 0, len(changes))
+	for i := len(changes) - 1; i >= 0; i-- {
+		c := changes[i]
+		out = append(out, store.RecordChange{Table: c.Table, ID: c.ID, Before: c.After, After: c.Before})
+	}
+	return out
 }
 
 // appliedBaselineHash returns the sync baseline after a remote copy has been
