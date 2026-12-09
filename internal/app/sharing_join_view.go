@@ -168,8 +168,7 @@ func connectForJoin(atom state.Atom[prefs.Prefs]) string {
 	switch plan.Action {
 	case joinConnectReload:
 		sharingLog().Info("this page's household is out of date; reloading to turn sync on for joining")
-		setJoinReloads(joinReloads() + 1)
-		reloadPage()
+		setJoinReloadsThen(joinReloads()+1, reloadPage)
 	case joinConnectEnable:
 		enableSyncForJoin(atom, p)
 	case joinConnectWait:
@@ -203,14 +202,29 @@ func joinReloads() int {
 }
 
 // setJoinReloads keeps the count in browserstore, which survives the reloads
-// it counts. It is a plain counter, nothing personal, and it is cleared as
-// soon as the flow leaves the connect step.
+// it counts. It is a plain counter, nothing personal (stored unencrypted, so
+// it reads the same while the device is locked), and it is cleared as soon
+// as the flow leaves the connect step.
 func setJoinReloads(n int) {
 	if n == 0 {
 		browserstore.Remove(joinReloadsKey)
 		return
 	}
 	browserstore.Set(joinReloadsKey, strconv.Itoa(n))
+}
+
+// setJoinReloadsThen saves the count and runs then only once the save is
+// durable, so a reload can never outrun the count that bounds it. If the
+// save fails, then does not run: no reload happens, and the next connect
+// check tries again.
+func setJoinReloadsThen(n int, then func()) {
+	browserstore.SetDurable(joinReloadsKey, strconv.Itoa(n), func(err error) {
+		if err != nil {
+			sharingLog().Warn("could not save the join reload count; not reloading", "err", err)
+			return
+		}
+		then()
+	})
 }
 
 // reloadJoinPage is the person's own "reload" on the connect step: it

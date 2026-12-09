@@ -62,6 +62,7 @@ func TestCatalogueClassifiesInventoryAndFailsClosed(t *testing.T) {
 		{"cfv2:log:change-1", MustEncrypt},
 		{"cfv2:snapshot:head", MustEncrypt},
 		{"cfv2:meta:cursor", MayStayPlain},
+		{"cashflux:join:reloads", MayStayPlain},
 		{"cache:cashflux-build-a", MayStayPlain},
 	}
 	for _, tc := range tests {
