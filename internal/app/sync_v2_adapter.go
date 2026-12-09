@@ -535,6 +535,10 @@ func ensureV2Engine() (*syncengine.Engine, bool) {
 		OnStatus:         publishV2SyncStatus,
 		PreserveConflict: preserveV2Conflict,
 		HasLocalDataset:  func() bool { return hadLocalDataset && !uistate.SampleActive() && !sharedWorkspaceFresh(scope) },
+		JoinedWorkspace: func() bool {
+			_, member := memberBindingFor(scope.WorkspaceID)
+			return member
+		},
 		SnapshotsEquivalent: func(ctx context.Context, local, remote []byte) (bool, error) {
 			app := appstate.Default
 			if app == nil {

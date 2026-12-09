@@ -16,8 +16,10 @@ import (
 	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/id"
+	"github.com/monstercameron/CashFlux/internal/sharedws"
 	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/syncengine"
+	"github.com/monstercameron/CashFlux/internal/syncstate"
 )
 
 const v2ArchiveIndexPrefix = "cashflux:v2:archive-index:"
@@ -65,8 +67,7 @@ func preserveV2Conflict(ctx context.Context, conflict syncengine.StoredConflict,
 	if !ok || !current.Same(scope) || app == nil || tabSuperseded() {
 		return errors.New("workspace changed before conflict protection")
 	}
-	owner := datasetOwner()
-	if owner.ServerID != scope.ServerID || owner.UserID != scope.AccountID {
+	if !conflictOwnerVerified(scope) {
 		return errors.New("client ownership must be verified before resolving this conflict")
 	}
 	localComplete, err := app.CompleteArtifactSnapshotWithResolver(localJSON, syncArtifactResolver(ctx, app, scope))
@@ -97,6 +98,20 @@ func preserveV2Conflict(ctx context.Context, conflict syncengine.StoredConflict,
 		return errors.New("workspace changed after conflict protection")
 	}
 	return nil
+}
+
+// conflictOwnerVerified reports whether the loaded dataset may be kept in
+// conflict copies and published for scope: it belongs to the signed-in
+// account, or (a member who edited before the first copy arrived) it is
+// unclaimed and this local workspace is this account's membership of a
+// shared workspace. See sharedws.ConflictOwnerVerified.
+func conflictOwnerVerified(scope conflictcheckpoint.Scope) bool {
+	var member *sharedws.Binding
+	if b, ok := memberBindingFor(scope.WorkspaceID); ok {
+		member = &b
+	}
+	signedIn := syncstate.DatasetOwner{ServerID: scope.ServerID, UserID: scope.AccountID}
+	return sharedws.ConflictOwnerVerified(datasetOwner(), signedIn, scope.WorkspaceID, member)
 }
 
 func saveV2ConflictArchive(ctx context.Context, scope conflictcheckpoint.Scope, localComplete, serverPreview []byte) error {
