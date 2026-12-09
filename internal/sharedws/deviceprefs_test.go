@@ -58,8 +58,16 @@ func TestLocalizeDevicePrefs(t *testing.T) {
 	if got, err := LocalizeDevicePrefs("", `{"serverUrl":"x"}`); err != nil || got != "" {
 		t.Fatalf("empty remote = %q, %v", got, err)
 	}
-	if _, err := LocalizeDevicePrefs("not json", "{}"); err == nil {
-		t.Fatal("unreadable remote preferences were accepted")
+	// An unreadable record in someone else's copy is replaced by this
+	// device's own preferences, never applied as sent.
+	mine := `{"serverUrl":"https://mine.example","theme":"dark"}`
+	for _, remote := range []string{"not json", "null", `"a string"`} {
+		if got, err := LocalizeDevicePrefs(remote, mine); err != nil || got != mine {
+			t.Fatalf("unreadable remote %q = %q, %v; want this device's own", remote, got, err)
+		}
+	}
+	if _, err := LocalizeDevicePrefs(`{"serverUrl":"https://theirs.example"}`, "not json"); err == nil {
+		t.Fatal("unreadable local preferences were accepted")
 	}
 }
 

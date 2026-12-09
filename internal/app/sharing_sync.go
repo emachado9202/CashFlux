@@ -347,12 +347,13 @@ func (c sharedV2Cipher) Decrypt(ctx context.Context, ciphertext []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	// An unreadable preferences record in the copy is replaced by this
+	// device's own (sharedws.LocalizeDevicePrefs); an error here means the
+	// copy itself could not be read, and applying it unlocalized could
+	// install another person's server and sign-in on this device.
 	out, err := localize(hydrated, local)
 	if err != nil {
-		// Unreadable preferences in someone else's copy must not stop the
-		// household data from arriving; this device's own stay as they are.
-		sharingLog().Warn("received preferences could not be matched to this device; using the copy as sent", "err", err)
-		return hydrated, nil
+		return nil, fmt.Errorf("match received preferences to this device: %w", err)
 	}
 	return out, nil
 }

@@ -30,20 +30,22 @@ var DevicePrefKeys = []string{
 // LocalizeDevicePrefs returns remote preferences JSON with every device field
 // taken from local instead: set to local's value, or removed when local has
 // none. All other preferences keep the remote values. Empty remote stays
-// empty.
+// empty. A remote record that cannot be read is replaced by local as a whole:
+// the household data still arrives, and another device's server or sign-in
+// can never be taken over with it.
 func LocalizeDevicePrefs(remote, local string) (string, error) {
 	if remote == "" {
 		return "", nil
-	}
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(remote), &fields); err != nil {
-		return "", fmt.Errorf("read shared preferences: %w", err)
 	}
 	mine := map[string]any{}
 	if local != "" {
 		if err := json.Unmarshal([]byte(local), &mine); err != nil {
 			return "", fmt.Errorf("read this device's preferences: %w", err)
 		}
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(remote), &fields); err != nil || fields == nil {
+		return local, nil
 	}
 	for _, key := range DevicePrefKeys {
 		if v, ok := mine[key]; ok {
