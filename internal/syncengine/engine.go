@@ -189,25 +189,6 @@ func (e *Engine) setStatus(next StatusSnapshot, force bool) {
 	}
 }
 
-// ForgetSyncBaseline records that the local copy changed without that change
-// reaching the outbox, for example while pushes were blocked. Until the next
-// sync re-establishes a baseline, remote edits go through the client-first
-// path, which publishes the whole local copy and so carries the untracked
-// change to the server instead of stranding it.
-func (e *Engine) ForgetSyncBaseline() error {
-	e.opMu.Lock()
-	defer e.opMu.Unlock()
-	cursor, err := e.state.LoadCursor(e.cfg.Scope)
-	if err != nil {
-		return e.recordStateReadFailure(err)
-	}
-	if cursor.LastSyncedHash == "" {
-		return nil
-	}
-	cursor.LastSyncedHash = ""
-	return e.state.SaveCursor(cursor)
-}
-
 // EnqueueRecords durably appends coalesced local record changes to the v2
 // outbox. It never overwrites or drops any previously queued entry.
 func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) error {
@@ -527,7 +508,7 @@ func (e *Engine) resolveClientConflictLocked(ctx context.Context, conflict Store
 		return e.recordStateReadFailure(err)
 	}
 	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
-	if cursor.LastAuthorityHash == HashBytes(localJSON) && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow {
+	if cursor.LastAuthorityHash == HashBytes(localJSON) && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < 2*time.Minute {
 		conflict.LocalJSON = append(json.RawMessage(nil), localJSON...)
 		conflict.RequiresReview = true
 		if err := e.state.SaveConflict(conflict); err != nil {
@@ -660,15 +641,7 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 					return compareErr
 				}
 				localDirty = !matches
-				if localDirty {
-					unchanged, err := e.clientUnchangedSinceSync(*cursor)
-					if err != nil {
-						return err
-					}
-					// A client holding exactly what it last synced has nothing to
-					// protect: the server copy is newer work from another device.
-					localDirty = !unchanged
-				} else {
+				if !localDirty {
 					// Identical server data needs only an acknowledgment; the
 					// established client remains the authoritative copy.
 					cursor.AppliedSeq = head
@@ -721,28 +694,7 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 	// An established client is authoritative even when it has no pending
 	// edits. A server-only batch must be preserved before publishing that
 	// client, rather than silently changing the client's records.
-	rec := ReconcileBatches(localPending, localHasSnapshot, remoteBatches)
-	protectClient := e.cfg.PreserveConflict != nil && e.cfg.HasLocalDataset != nil && e.cfg.HasLocalDataset()
-	if protectClient {
-		// A client with a sync baseline takes remote edits like any other
-		// device: clean and unchanged, it fast-forwards; with pending edits,
-		// its outbox holds everything it changed since that baseline, so the
-		// record-level reconcile below merges non-overlapping edits. Only a
-		// same-record collision keeps the client-first path, which preserves
-		// both copies before publishing this one. Treating every remote edit as a
-		// conflict made each signed-in device republish its stale copy over
-		// the others. Without a baseline the client stays authoritative.
-		if localDirty {
-			protectClient = cursor.LastSyncedHash == "" || (rec.HasConflict && len(rec.CollidingKeys) > 0)
-		} else {
-			unchanged, err := e.clientUnchangedSinceSync(*cursor)
-			if err != nil {
-				return err
-			}
-			protectClient = !unchanged
-		}
-	}
-	if protectClient {
+	if e.cfg.PreserveConflict != nil && e.cfg.HasLocalDataset != nil && e.cfg.HasLocalDataset() {
 		serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
 		if err != nil {
 			return err
@@ -762,6 +714,7 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 		return e.enterConflictLocked(*cursor, serverJSON, head, nil, localPending)
 	}
 
+	rec := ReconcileBatches(localPending, localHasSnapshot, remoteBatches)
 	if rec.HasConflict {
 		serverJSON, err := e.buildServerPreviewLocked(ctx, cursor, remoteBatches)
 		if err != nil {
@@ -802,44 +755,6 @@ func (e *Engine) pullAndReconcileLocked(ctx context.Context, cursor *WorkspaceCu
 		}
 	}
 	return e.state.SaveCursor(*cursor)
-}
-
-// appliedBaselineHash returns the sync baseline after a remote copy has been
-// applied. It hashes the local export, the form later comparisons read, since
-// applying can normalize the server JSON; the server JSON is the fallback.
-func (e *Engine) appliedBaselineHash(serverJSON []byte) string {
-	if exported, err := e.local.ExportRedactedJSON(); err == nil {
-		return HashBytes(exported)
-	}
-	return HashBytes(serverJSON)
-}
-
-// clientAuthorityWindow is how long a device that published its copy to settle
-// a conflict keeps defending it. Another device replacing it within this window
-// pauses for review instead of the two devices overwriting each other.
-const clientAuthorityWindow = 2 * time.Minute
-
-// clientUnchangedSinceSync reports whether the local copy is byte-for-byte the
-// copy this device last synced, and whether this device did not just publish
-// that copy as the winner of a conflict. Only then can remote changes be
-// applied without risking edits that never reached the outbox, or silently
-// reversing a conflict this device settled moments ago; any other case keeps
-// the client-authoritative protection, which preserves both copies first.
-func (e *Engine) clientUnchangedSinceSync(cursor WorkspaceCursor) (bool, error) {
-	if cursor.LastSyncedHash == "" {
-		return false, nil
-	}
-	local, err := e.local.ExportRedactedJSON()
-	if err != nil {
-		return false, fmt.Errorf("inspect local dataset: %w", err)
-	}
-	hash := HashBytes(local)
-	if hash != cursor.LastSyncedHash {
-		return false, nil
-	}
-	age := e.cfg.Now().Sub(cursor.LastAuthorityAt)
-	recentlyAsserted := cursor.LastAuthorityHash == hash && !cursor.LastAuthorityAt.IsZero() && age >= 0 && age < clientAuthorityWindow
-	return !recentlyAsserted, nil
 }
 
 func (e *Engine) snapshotsEquivalent(ctx context.Context, local, remote []byte) (bool, error) {
@@ -889,7 +804,7 @@ func (e *Engine) applyRemoteSnapshotLocked(cursor *WorkspaceCursor, serverJSON [
 		cursor.SnapshotSeq = snapshotSeq
 		cursor.ChangesSinceSnapshot = 0
 	}
-	cursor.LastSyncedHash = e.appliedBaselineHash(serverJSON)
+	cursor.LastSyncedHash = HashBytes(serverJSON)
 	return e.state.SaveCursor(*cursor)
 }
 
@@ -1139,18 +1054,8 @@ func (e *Engine) pushOutboxLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		if err != nil {
 			return err
 		}
-		remaining := RemoveOutboxByIDs(latest, attemptedIDs)
-		if err := e.state.SaveOutbox(remaining); err != nil {
+		if err := e.state.SaveOutbox(RemoveOutboxByIDs(latest, attemptedIDs)); err != nil {
 			return err
-		}
-		if cursor.LastSyncedHash != "" && len(OutboxForScope(remaining, e.cfg.Scope)) == 0 {
-			// Everything this device queued is now on the server, so its current
-			// copy is the baseline later pulls compare against. A forgotten
-			// baseline stays empty: the copy may hold a change that never
-			// reached the outbox, and only a whole-copy publish carries it.
-			if exported, err := e.local.ExportRedactedJSON(); err == nil {
-				cursor.LastSyncedHash = HashBytes(exported)
-			}
 		}
 		if err := e.state.SaveCursor(*cursor); err != nil {
 			return err
@@ -1245,7 +1150,7 @@ func (e *Engine) ResolveUseServer(ctx context.Context) error {
 	if conflict.ServerHeadSeq > cursor.AppliedSeq {
 		cursor.AppliedSeq = conflict.ServerHeadSeq
 	}
-	cursor.LastSyncedHash = e.appliedBaselineHash(conflict.ServerJSON)
+	cursor.LastSyncedHash = HashBytes(conflict.ServerJSON)
 	if err := e.state.SaveCursor(cursor); err != nil {
 		return err
 	}
