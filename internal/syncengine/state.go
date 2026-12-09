@@ -239,6 +239,11 @@ type BaseCopy struct {
 	WorkspaceID string            `json:"workspaceId"`
 	Seq         int64             `json:"seq"`
 	Records     []store.RecordRow `json:"records"`
+	// Shown is this device's own view of base records that differ here:
+	// device-only settings, rows the app adds when it loads a copy, or (a
+	// null value) rows loading leaves out. Records stays the server's values
+	// exactly; Shown never leaves the device.
+	Shown []store.RecordRow `json:"shown,omitempty"`
 }
 
 // Scope returns the scope the base copy belongs to.

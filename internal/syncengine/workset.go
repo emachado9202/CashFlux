@@ -37,6 +37,12 @@ type workset struct {
 	outbox  []OutboxEntry
 	held    map[RecordKey]*HeldConflict
 
+	// shown holds, for base records whose device-only parts differ on this
+	// device, the value this device shows. base itself keeps the server's
+	// values exactly, so a snapshot built from it never carries this
+	// device's own settings.
+	shown map[RecordKey]json.RawMessage
+
 	// start holds the local value of every record this step may change, as it
 	// was before the step, so the store update can be guarded against edits
 	// made meanwhile.
@@ -56,6 +62,7 @@ func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl 
 	w := &workset{
 		base:         map[RecordKey]json.RawMessage{},
 		held:         map[RecordKey]*HeldConflict{},
+		shown:        map[RecordKey]json.RawMessage{},
 		start:        map[RecordKey]json.RawMessage{},
 		seen:         map[RecordKey]bool{},
 		rebasedIndex: -1,
@@ -67,6 +74,13 @@ func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl 
 		w.baseSeq = base.Seq
 		for _, r := range base.Records {
 			w.base[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+		}
+		for _, r := range base.Shown {
+			v := r.Value
+			if string(v) == "null" {
+				v = nil
+			}
+			w.shown[RecordKey{Table: r.Table, ID: r.ID}] = v
 		}
 	}
 	w.outbox = append([]OutboxEntry(nil), outbox...)
@@ -86,6 +100,11 @@ func (w *workset) baseCopy(tmpl BaseCopy) *BaseCopy {
 		out.Records = append(out.Records, store.RecordRow{Table: k.Table, ID: k.ID, Value: v})
 	}
 	store.SortRecords(out.Records)
+	out.Shown = nil
+	for k, v := range w.shown {
+		out.Shown = append(out.Shown, store.RecordRow{Table: k.Table, ID: k.ID, Value: v})
+	}
+	store.SortRecords(out.Shown)
 	return &out
 }
 
@@ -130,7 +149,39 @@ func (w *workset) local(k RecordKey) json.RawMessage {
 	if _, after, _, ok := w.pending(k); ok {
 		return after
 	}
+	if v, ok := w.shown[k]; ok {
+		return v
+	}
 	return w.base[k]
+}
+
+// setBase records the server's value for k, and what this device shows for
+// it when that differs.
+func (w *workset) setBase(k RecordKey, raw, shown json.RawMessage) {
+	if raw == nil {
+		delete(w.base, k)
+	} else {
+		w.base[k] = raw
+	}
+	if syncmerge.Equal(raw, shown) {
+		delete(w.shown, k)
+	} else {
+		w.shown[k] = shown
+	}
+}
+
+// sameOnThisDevice reports whether a record this device holds (have) is the
+// expected one once device-only parts are taken from have: a difference in
+// those parts alone is not a change to send.
+func (w *workset) sameOnThisDevice(k RecordKey, expected, have json.RawMessage) bool {
+	if syncmerge.Equal(expected, have) {
+		return true
+	}
+	if w.localize == nil || expected == nil || have == nil {
+		return false
+	}
+	shown, err := w.localize(k, expected, have)
+	return err == nil && syncmerge.Equal(shown, have)
 }
 
 // expectedLocal returns every record this device should hold.
@@ -138,6 +189,13 @@ func (w *workset) expectedLocal() map[RecordKey]json.RawMessage {
 	out := make(map[RecordKey]json.RawMessage, len(w.base))
 	for k, v := range w.base {
 		out[k] = v
+	}
+	for k, v := range w.shown {
+		if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
 	}
 	for _, e := range w.outbox {
 		for _, c := range e.Changes {
@@ -222,6 +280,7 @@ func (w *workset) dropEmptyRebased() {
 // applyRemote rebases one server change under this device's local work.
 func (w *workset) applyRemote(k RecordKey, theirs json.RawMessage, meta remoteMeta) error {
 	w.markStart(k)
+	raw := theirs
 	if w.localize != nil {
 		localized, err := w.localize(k, theirs, w.local(k))
 		if err != nil {
@@ -229,11 +288,7 @@ func (w *workset) applyRemote(k RecordKey, theirs json.RawMessage, meta remoteMe
 		}
 		theirs = localized
 	}
-	if theirs == nil {
-		delete(w.base, k)
-	} else {
-		w.base[k] = theirs
-	}
+	w.setBase(k, raw, theirs)
 	if h, ok := w.held[k]; ok {
 		h.Theirs, h.TheirsSeq, h.TheirsDevice, h.TheirsAuthorID, h.TheirsChangedAt = theirs, meta.Seq, meta.DeviceID, meta.AuthorID, meta.At
 		w.changedHeld = true
@@ -458,13 +513,6 @@ func (w *workset) applyServerState(rows []store.RecordRow, meta remoteMeta, mode
 			}
 			continue
 		}
-		if w.localize != nil {
-			localized, err := w.localize(k, theirs, w.local(k))
-			if err != nil {
-				return err
-			}
-			theirs = localized
-		}
 		if syncmerge.Equal(theirs, w.base[k]) {
 			continue
 		}
@@ -489,11 +537,11 @@ func (w *workset) holdIncomingDelete(k RecordKey, meta remoteMeta) error {
 	}
 	ours := w.local(k)
 	if ours == nil {
-		delete(w.base, k)
+		w.setBase(k, nil, nil)
 		return nil
 	}
 	w.markStart(k)
-	delete(w.base, k)
+	w.setBase(k, nil, nil)
 	w.held[k] = &HeldConflict{
 		Table: k.Table, ID: k.ID, Kind: syncconflict.KindEditDelete,
 		Base: ours, Ours: ours, Theirs: nil, AutoMerged: ours,
@@ -574,7 +622,7 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	n := 0
 	for _, k := range keys {
-		if syncmerge.Equal(expected[k], have[k]) {
+		if w.sameOnThisDevice(k, expected[k], have[k]) {
 			continue
 		}
 		n++
@@ -592,4 +640,22 @@ func (w *workset) captureUntracked(actual []store.RecordRow) int {
 		w.setPending(k, before, have[k])
 	}
 	return n
+}
+
+// adoptAppliedCopy makes server the base after it was applied to the local
+// store as applied: every difference loading made (device settings, rows it
+// adds or leaves out) is noted as this device's view, not as an edit.
+func (w *workset) adoptAppliedCopy(server, applied []store.RecordRow) {
+	have := make(map[RecordKey]json.RawMessage, len(applied))
+	for _, r := range applied {
+		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	for _, r := range server {
+		k := RecordKey{Table: r.Table, ID: r.ID}
+		w.setBase(k, r.Value, have[k])
+		delete(have, k)
+	}
+	for k, v := range have {
+		w.shown[k] = v
+	}
 }

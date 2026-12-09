@@ -115,15 +115,14 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			return 0, fmt.Errorf("apply the server copy: %w", err)
 		}
 		// The applied copy is the server copy as this device stores it: with
-		// its own preferences and the rows loading adds. That is the base, so
+		// its own preferences and the rows loading adds. The base keeps the
+		// server's values; this device's view of them is noted beside it, so
 		// none of those differences is ever pushed as an edit.
 		applied, err := e.local.Records()
 		if err != nil {
 			return 0, fmt.Errorf("read the applied server copy: %w", err)
 		}
-		if err := e.adoptServerState(w, applied, nil, nil, adoptBaseOnly); err != nil {
-			return 0, err
-		}
+		w.adoptAppliedCopy(server, applied)
 	default:
 		e.cfg.Logger.Info("v2 merging this device's data into the server copy", "workspace", e.cfg.Scope.WorkspaceID, "local", len(actual), "server", len(server), "queued", len(records))
 		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptMergeAll); err != nil {
@@ -292,7 +291,7 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 			}
 			theirs = localized
 		}
-		w.base[k] = theirs
+		w.setBase(k, r.Value, theirs)
 	}
 	if mode == adoptBaseOnly {
 		return nil
@@ -307,7 +306,7 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 		}
 	}
 	for _, k := range keys {
-		ours, theirs := have[k], w.base[k]
+		ours, theirs := have[k], w.local(k)
 		if syncmerge.Equal(ours, theirs) {
 			continue
 		}
