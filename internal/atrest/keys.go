@@ -1,6 +1,7 @@
 package atrest
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"reflect"
@@ -244,6 +245,15 @@ func (s *KeyService) UnlockRecovery(code string) error {
 	return s.unlock(keyring.WrapRecovery, keyring.UnwrapSecret{RecoveryCode: code})
 }
 
+// UnlockPasskey opens the passkey wrap registered for credentialID with the
+// authenticator's PRF output. Like the other unlocks it never changes storage.
+func (s *KeyService) UnlockPasskey(credentialID, prfOutput []byte) error {
+	if len(credentialID) == 0 {
+		return fmt.Errorf("atrest: unlock: %w", keyring.ErrWrapNotFound)
+	}
+	return s.unlock(keyring.WrapPasskey, keyring.UnwrapSecret{CredentialID: credentialID, PRFOutput: prfOutput})
+}
+
 func (s *KeyService) unlock(kind keyring.WrapKind, secret keyring.UnwrapSecret) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -320,6 +330,7 @@ func (s *KeyService) DisableAppLock() error {
 	if err := next.Ring.RemoveWrap(s.key.Version(), keyring.WrapPasscode, "", false); err != nil {
 		return err
 	}
+	removePasskeyWraps(next.Ring, s.key.Version())
 	next.AppLock = false
 	return s.commit(next, s.device)
 }
@@ -339,7 +350,85 @@ func (s *KeyService) ChangePasscode(passcode string) error {
 	if err := next.Ring.RewrapPasscode(s.key, passcode, s.deriver); err != nil {
 		return err
 	}
+	// A passkey also recovers the passcode from its vault, so a passkey
+	// registered for the old passcode must be registered again.
+	removePasskeyWraps(next.Ring, s.key.Version())
 	return s.commit(next, s.device)
+}
+
+// AddPasskey wraps the unlocked WDK for a passkey so it can open App Lock at
+// cold boot. Only an unlocked service may add one, so registering a passkey
+// always requires the passcode first. A passkey registered again for the same
+// credential replaces its earlier wrap.
+func (s *KeyService) AddPasskey(credentialID, prfSalt, prfOutput []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ready(); err != nil {
+		return err
+	}
+	if !s.state.AppLock {
+		return fmt.Errorf("%w: passkeys unlock App Lock, which is disabled", ErrInvalidKeyState)
+	}
+	next := s.state.Clone()
+	removePasskeyWraps(next.Ring, s.key.Version())
+	if err := next.Ring.AddPasskeyWrap(s.key, credentialID, prfSalt, prfOutput); err != nil {
+		return err
+	}
+	return s.commit(next, s.device)
+}
+
+// RemovePasskeys deletes every passkey wrap of the current key version. The
+// passcode wrap is untouched, so App Lock keeps working with the passcode.
+func (s *KeyService) RemovePasskeys() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ready(); err != nil {
+		return err
+	}
+	next := s.state.Clone()
+	if removePasskeyWraps(next.Ring, s.key.Version()) == 0 {
+		return nil
+	}
+	return s.commit(next, s.device)
+}
+
+// Passkeys lists the passkey wraps of the current key version. Their
+// credential IDs and PRF salts are public; the gate needs them before unlock.
+func (s *KeyService) Passkeys() []keyring.WrapEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == nil || s.state.Ring == nil {
+		return nil
+	}
+	return passkeyWraps(s.state.Ring)
+}
+
+func passkeyWraps(ring *keyring.Keyring) []keyring.WrapEntry {
+	current := ring.Current()
+	if current == nil {
+		return nil
+	}
+	var out []keyring.WrapEntry
+	for _, entry := range current.Wraps {
+		if entry.Kind == keyring.WrapPasskey {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func removePasskeyWraps(ring *keyring.Keyring, version uint32) int {
+	removed := 0
+	for _, entry := range passkeyWraps(ring) {
+		id := base64.StdEncoding.EncodeToString(entry.CredentialID)
+		if entry.ID != "" {
+			id = entry.ID
+		}
+		if ring.RemoveWrap(version, keyring.WrapPasskey, id, false) == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 // AddRecovery creates a recovery wrap and returns its code only after commit.

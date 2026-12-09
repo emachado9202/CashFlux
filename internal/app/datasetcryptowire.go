@@ -106,43 +106,50 @@ func datasetEncryptionActive() bool {
 // unlockProtectedSession opens the WDK and authenticated cache before any
 // legacy passcode envelope is hydrated or the caller dismisses the gate.
 func unlockProtectedSession(secret string, recovery bool, done func(error)) {
+	passcode := secret
+	if recovery {
+		passcode = ""
+	}
 	unlocked := func(err error) {
 		if err != nil {
 			done(err)
 			return
 		}
-		go func() {
-			passcode := secret
-			if recovery {
-				passcode = ""
-			}
-			restored, changed, err := recoverSecureLockTransition()
-			if err != nil {
-				done(err)
-				return
-			}
-			if changed {
-				passcode = restored
-			}
-			activePasscode = passcode
-			if pendingEnvelopeRaw != "" {
-				hydrateFromPasscodeThen(passcode, done)
-				return
-			}
-			if appstate.Default != nil {
-				hydrateDeviceAIKey()
-				if backendConnectionActive(uistate.LoadPrefs().Normalize()) {
-					pullActiveWorkspaceFromBackend(true)
-				}
-			}
-			done(nil)
-		}()
+		finishProtectedUnlock(passcode, done)
 	}
 	if recovery {
 		browserstore.UnlockRecoverySecure(secret, unlocked)
 	} else {
 		browserstore.UnlockSecureThen(secret, unlocked)
 	}
+}
+
+// finishProtectedUnlock runs after the WDK is open, whichever secret opened
+// it: it settles any interrupted lock change, records the session passcode
+// (empty when unknown, as after a recovery code) and hydrates the dataset.
+func finishProtectedUnlock(passcode string, done func(error)) {
+	go func() {
+		restored, changed, err := recoverSecureLockTransition()
+		if err != nil {
+			done(err)
+			return
+		}
+		if changed {
+			passcode = restored
+		}
+		activePasscode = passcode
+		if pendingEnvelopeRaw != "" {
+			hydrateFromPasscodeThen(passcode, done)
+			return
+		}
+		if appstate.Default != nil {
+			hydrateDeviceAIKey()
+			if backendConnectionActive(uistate.LoadPrefs().Normalize()) {
+				pullActiveWorkspaceFromBackend(true)
+			}
+		}
+		done(nil)
+	}()
 }
 
 // unlockLegacyProfile upgrades a v1 UI-only lock to a passcode-wrapped WDK.
