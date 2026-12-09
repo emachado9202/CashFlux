@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/syncmerge"
 )
@@ -21,11 +22,13 @@ import (
 //     minus the queued commits, is the base at its applied sequence;
 //   - first device: the server is empty, so every local record becomes a
 //     create commit on an empty base;
-//   - fresh device: it holds nothing of its own, so it takes the server copy;
 //   - joined device (a member's first sync of a shared workspace): it clones
 //     the server copy and replays only its queued commits on top;
-//   - otherwise (a dirty or unknown upgrade, or a device with data of its own
-//     joining an existing workspace): the server copy becomes the base, and
+//   - new device (never synced this workspace): it clones the server copy;
+//     what it held before is never uploaded, and is kept as a downloadable
+//     copy unless it is only an untouched starting household;
+//   - otherwise (a dirty or unknown upgrade of a device that synced
+//     before): the server copy becomes the base, and
 //     the device's differences are merged in record by record. With no
 //     trusted ancestor a difference never deletes anything: a record only the
 //     server has is taken, one only this device has is offered as a create,
@@ -92,8 +95,19 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 	case head == 0:
 		e.cfg.Logger.Info("v2 first device: offering every record as a commit", "workspace", e.cfg.Scope.WorkspaceID, "records", len(actual))
 		w.captureUntracked(actual)
-	case cursor.AppliedSeq == 0 && len(records) == 0 && legacy == nil && !hadWholeCopy && (e.cfg.HasLocalDataset == nil || !e.cfg.HasLocalDataset()):
-		e.cfg.Logger.Info("v2 fresh device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server))
+	case cursor.AppliedSeq == 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
+		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
+		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
+			return 0, err
+		}
+	case cursor.AppliedSeq == 0 && cursor.LastSyncedHash == "" && legacy == nil && !hadWholeCopy:
+		// A device that never synced this workspace clones it (rule 8). What
+		// it held before is never uploaded: an untouched starting household
+		// is dropped, and anything else is first kept as a downloadable copy.
+		if err := e.keepPreCloneCopyLocked(ctx, server, actual); err != nil {
+			return 0, err
+		}
+		e.cfg.Logger.Info("v2 new device: taking the server copy", "workspace", e.cfg.Scope.WorkspaceID, "records", len(server), "dropped queued", len(records))
 		dataset, err := store.RecordsDataset(server)
 		if err != nil {
 			return 0, err
@@ -109,11 +123,6 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 			return 0, fmt.Errorf("read the applied server copy: %w", err)
 		}
 		if err := e.adoptServerState(w, applied, nil, nil, adoptBaseOnly); err != nil {
-			return 0, err
-		}
-	case cursor.AppliedSeq == 0 && e.cfg.JoinedWorkspace != nil && e.cfg.JoinedWorkspace():
-		e.cfg.Logger.Info("v2 joined device: taking the server copy and replaying this device's commits", "workspace", e.cfg.Scope.WorkspaceID, "server", len(server), "queued", len(records))
-		if err := e.adoptServerState(w, server, actual, ancestors(records), adoptQueuedOnly); err != nil {
 			return 0, err
 		}
 	default:
@@ -138,6 +147,59 @@ func (e *Engine) ensureBaseLocked(ctx context.Context, cursor *WorkspaceCursor) 
 		}
 	}
 	return head, nil
+}
+
+// deviceStateTables hold what the app writes by itself (settings, stored
+// preferences, bookkeeping, the activity log), never a person's household
+// records; they alone never make a device's own copy worth keeping.
+var deviceStateTables = map[string]bool{"settings": true, "settingskv": true, "appkv": true, "audit_log": true}
+
+// keepPreCloneCopyLocked keeps this device's data as a downloadable copy
+// before a clone replaces it, when it holds any household record the server
+// copy lacks or holds differently. Without a way to keep it, the clone stops:
+// nothing is replaced unprotected.
+func (e *Engine) keepPreCloneCopyLocked(ctx context.Context, server, actual []store.RecordRow) error {
+	if e.cfg.HasLocalDataset != nil && !e.cfg.HasLocalDataset() {
+		return nil
+	}
+	have := make(map[RecordKey]json.RawMessage, len(server))
+	for _, r := range server {
+		have[RecordKey{Table: r.Table, ID: r.ID}] = r.Value
+	}
+	own := 0
+	for _, r := range actual {
+		if deviceStateTables[r.Table] {
+			continue
+		}
+		if theirs, ok := have[RecordKey{Table: r.Table, ID: r.ID}]; !ok || !syncmerge.Equal(theirs, r.Value) {
+			own++
+		}
+	}
+	if own == 0 {
+		return nil
+	}
+	if e.cfg.ArchiveLegacyConflict == nil {
+		e.cfg.Logger.Warn("v2 new device: no way to keep this device's earlier copy; it is replaced", "workspace", e.cfg.Scope.WorkspaceID, "records", own)
+		return nil
+	}
+	local, err := e.local.ExportRedactedJSON()
+	if err != nil {
+		return fmt.Errorf("read this device's data: %w", err)
+	}
+	serverJSON, err := store.RecordsDataset(server)
+	if err != nil {
+		return err
+	}
+	copyOf := StoredConflict{
+		Checkpoint: conflictcheckpoint.Checkpoint{ID: e.nextID(), Scope: e.cfg.Scope, State: conflictcheckpoint.StateKept, CreatedWallTime: e.cfg.Now(), DeviceLabel: e.cfg.DeviceLabel},
+		LocalJSON:  local,
+		ServerJSON: serverJSON,
+	}
+	if err := e.cfg.ArchiveLegacyConflict(ctx, copyOf); err != nil {
+		return fmt.Errorf("keep this device's earlier copy before taking the server copy: %w", err)
+	}
+	e.cfg.Logger.Info("v2 new device: kept this device's earlier copy", "workspace", e.cfg.Scope.WorkspaceID, "records", own)
+	return nil
 }
 
 // cleanUpgradeBase rebuilds what the device last synced by undoing its queued

@@ -667,3 +667,69 @@ func TestAppBookkeepingClashTakesTheIncomingValue(t *testing.T) {
 	a.sync()
 	assertConverged(t, a, b)
 }
+
+// A device that never synced this workspace but already holds data of its
+// own (rule 8): it clones the server copy, uploads nothing it held before,
+// and keeps that earlier data as a downloadable copy first.
+func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
+	tests := []struct {
+		name       string
+		archiveErr error
+		ownRecord  bool
+		wantKept   bool
+		wantClone  bool
+	}{
+		{name: "household data is kept as a copy", ownRecord: true, wantKept: true, wantClone: true},
+		{name: "only starting device state is dropped", ownRecord: false, wantKept: false, wantClone: true},
+		{name: "no clone when the copy cannot be kept", ownRecord: true, archiveErr: errors.New("storage full"), wantKept: true, wantClone: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newMemBlobSyncServer()
+			a := newDevice(t, server, "A")
+			seedHousehold(t, a.local.db)
+			a.sync()
+			var kept []StoredConflict
+			b := newDevice(t, server, "B", func(c *Config) {
+				c.ArchiveLegacyConflict = func(_ context.Context, sc StoredConflict) error {
+					kept = append(kept, sc)
+					return tc.archiveErr
+				}
+			})
+			if err := b.local.db.ReplayChanges([]store.RecordChange{{Table: "appkv", ID: "cashflux:last-screen", After: json.RawMessage(`"goals"`)}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ownRecord {
+				b.edit(func(db *store.SQLiteStore) error { return addAccount(db, "b-own", "Made before signing in") })
+			}
+			err := b.engine.SyncOnce(context.Background())
+			if (err == nil) != tc.wantClone {
+				t.Fatalf("sync err = %v", err)
+			}
+			if n := batchesFrom(t, server, "B"); n != 0 {
+				t.Fatalf("the new device uploaded %d batches", n)
+			}
+			if got := len(kept) > 0; got != tc.wantKept {
+				t.Fatalf("earlier copy kept = %v, want %v", got, tc.wantKept)
+			}
+			if tc.wantKept && !strings.Contains(string(kept[0].LocalJSON), "b-own") {
+				t.Fatal("the kept copy does not hold the device's own record")
+			}
+			if !tc.wantClone {
+				if !b.has("accounts", "b-own") || b.has("accounts", "acc-1") {
+					t.Fatal("the device's data was replaced without a kept copy")
+				}
+				return
+			}
+			b.assertInvariant()
+			if b.has("accounts", "b-own") || !b.has("accounts", "acc-1") {
+				t.Fatalf("the device did not take the server copy: %v", b.rows())
+			}
+			b.sync()
+			if n := batchesFrom(t, server, "B"); n != 0 {
+				t.Fatalf("the new device uploaded %d batches after cloning", n)
+			}
+			assertConverged(t, a, b)
+		})
+	}
+}
