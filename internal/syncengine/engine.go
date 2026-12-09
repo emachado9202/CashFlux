@@ -233,7 +233,7 @@ func New(cfg Config, transport Transport, cipher Cipher, local LocalDataset, sta
 	}
 	return &Engine{
 		cfg:       cfg,
-		transport: transport,
+		transport: currentClientTransport{transport},
 		cipher:    cipher,
 		local:     local,
 		state:     state,

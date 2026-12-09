@@ -16,6 +16,11 @@ const (
 	MethodBlobSyncWatch         = "/cashflux.v2.BlobSync/Watch"
 )
 
+// ClientProtocolRecordSync marks a request from a client that syncs record by
+// record with head-checked appends. A workspace such a client has written to
+// refuses whole-copy writes from older clients, which omit the marker.
+const ClientProtocolRecordSync = 2
+
 // BlobChange carries one opaque encrypted change and its server-assigned sequence.
 type BlobChange struct {
 	ChangeID string `json:"changeId"`
@@ -40,6 +45,9 @@ type AppendChangesRequest struct {
 	// RequireHead enforces the ExpectedHead check even when ExpectedHead is 0,
 	// so a client can append only to a workspace that has no changes yet.
 	RequireHead bool `json:"requireHead,omitempty"`
+	// ClientProtocol is ClientProtocolRecordSync from a current client, and
+	// absent (0) from an older one.
+	ClientProtocol int `json:"clientProtocol,omitempty"`
 }
 
 // AppendChangesResponse returns the stable sequence for each requested change.
@@ -54,6 +62,8 @@ type ListChangesRequest struct {
 	Limit     int    `json:"limit"`
 	// Owner addresses a shared workspace by its owner; empty means the caller.
 	Owner string `json:"owner,omitempty"`
+	// ClientProtocol is ClientProtocolRecordSync from a current client.
+	ClientProtocol int `json:"clientProtocol,omitempty"`
 }
 
 // ListChangesResponse returns changes and the current workspace head.
@@ -74,6 +84,8 @@ type PutSnapshotRequest struct {
 	Blob      []byte `json:"blob"`
 	// Owner addresses a shared workspace by its owner; empty means the caller.
 	Owner string `json:"owner,omitempty"`
+	// ClientProtocol is ClientProtocolRecordSync from a current client.
+	ClientProtocol int `json:"clientProtocol,omitempty"`
 }
 
 // PutSnapshotResponse reports whether the snapshot advanced the stored cursor.

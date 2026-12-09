@@ -82,7 +82,7 @@ func TestBlobSyncAppendExpectedHead(t *testing.T) {
 			svc := NewBlobSyncService(openTestStore(t), Config{})
 			ctx := blobSyncContext("u")
 			seedHead(t, svc, ctx, "default", tc.seed)
-			resp, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("new"), ExpectedHead: tc.expected, RequireHead: tc.require})
+			resp, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: headTestChange("new"), ExpectedHead: tc.expected, RequireHead: tc.require})
 			if tc.wantErr {
 				assertHeadMoved(t, err, int64(tc.seed))
 			} else if err != nil {
@@ -106,7 +106,7 @@ func TestBlobSyncAppendHeadMovedWritesNothing(t *testing.T) {
 		{ChangeID: "a", DeviceID: "dev", Blob: []byte("a")},
 		{ChangeID: "b", DeviceID: "dev", Blob: []byte("b")},
 	}
-	_, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: batch, ExpectedHead: 1})
+	_, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: batch, ExpectedHead: 1})
 	assertHeadMoved(t, err, 2)
 	var n int
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM change_log WHERE user_id='u' AND workspace_id='default' AND change_id IN ('a','b')`).Scan(&n); err != nil {
@@ -116,7 +116,7 @@ func TestBlobSyncAppendHeadMovedWritesNothing(t *testing.T) {
 		t.Fatalf("rejected batch left %d rows", n)
 	}
 	// A rejection on a workspace that had no head row must not create one.
-	_, err = svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "fresh", Changes: batch, ExpectedHead: 5})
+	_, err = svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "fresh", Changes: batch, ExpectedHead: 5})
 	assertHeadMoved(t, err, 0)
 	if err := store.db.QueryRow(`SELECT COUNT(*) FROM ws_head WHERE user_id='u' AND workspace_id='fresh'`).Scan(&n); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestBlobSyncAppendSameExpectedHeadExactlyOneWins(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange(fmt.Sprintf("racer-%d", i)), ExpectedHead: 5})
+			_, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: headTestChange(fmt.Sprintf("racer-%d", i)), ExpectedHead: 5})
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -173,16 +173,16 @@ func TestBlobSyncAppendConditionalResendIsIdempotent(t *testing.T) {
 		{ChangeID: "x", DeviceID: "dev", Blob: []byte("x")},
 		{ChangeID: "y", DeviceID: "dev", Blob: []byte("y")},
 	}
-	first, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: batch, ExpectedHead: 1})
+	first, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: batch, ExpectedHead: 1})
 	if err != nil {
 		t.Fatalf("first append: %v", err)
 	}
 	// Another writer moves the head past the original batch.
-	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("other"), ExpectedHead: 3}); err != nil {
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: headTestChange("other"), ExpectedHead: 3}); err != nil {
 		t.Fatal(err)
 	}
 	// The client never saw the first response and re-sends with the stale head.
-	again, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: batch, ExpectedHead: 1})
+	again, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: batch, ExpectedHead: 1})
 	if err != nil {
 		t.Fatalf("idempotent resend: %v", err)
 	}
@@ -191,9 +191,9 @@ func TestBlobSyncAppendConditionalResendIsIdempotent(t *testing.T) {
 	}
 	// A batch mixing a re-sent ID with a new one is checked like any new append.
 	mixed := append([]backendrpc.BlobChange{batch[0]}, headTestChange("z")...)
-	_, err = svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: mixed, ExpectedHead: 1})
+	_, err = svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: mixed, ExpectedHead: 1})
 	assertHeadMoved(t, err, 4)
-	resp, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: mixed, ExpectedHead: 4})
+	resp, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: mixed, ExpectedHead: 4})
 	if err != nil {
 		t.Fatalf("mixed append at head: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestBlobSyncAppendExpectedHeadSharedEditor(t *testing.T) {
 	if got := headOf(t, f.sync, editor, sharingTestWorkspace, f.owner); got != 1 {
 		t.Fatalf("shared head = %d, want 1", got)
 	}
-	resp, err := f.sync.AppendChanges(editor, backendrpc.AppendChangesRequest{Workspace: sharingTestWorkspace, Owner: f.owner, Changes: headTestChange("editor-1"), ExpectedHead: 1})
+	resp, err := f.sync.AppendChanges(editor, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: sharingTestWorkspace, Owner: f.owner, Changes: headTestChange("editor-1"), ExpectedHead: 1})
 	if err != nil {
 		t.Fatalf("editor append at head: %v", err)
 	}
@@ -217,10 +217,10 @@ func TestBlobSyncAppendExpectedHeadSharedEditor(t *testing.T) {
 		t.Fatalf("editor seqs = %v, want [2]", resp.Seqs)
 	}
 	// The owner, based on the old head, is now rejected against the same log.
-	_, err = f.sync.AppendChanges(authCtx(f.owner), backendrpc.AppendChangesRequest{Workspace: sharingTestWorkspace, Changes: headTestChange("owner-1"), ExpectedHead: 1})
+	_, err = f.sync.AppendChanges(authCtx(f.owner), backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: sharingTestWorkspace, Changes: headTestChange("owner-1"), ExpectedHead: 1})
 	assertHeadMoved(t, err, 2)
 	// The editor's own (unshared) workspace of the same name is a separate log.
-	_, err = f.sync.AppendChanges(editor, backendrpc.AppendChangesRequest{Workspace: sharingTestWorkspace, Changes: headTestChange("own-1"), RequireHead: true})
+	_, err = f.sync.AppendChanges(editor, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: sharingTestWorkspace, Changes: headTestChange("own-1"), RequireHead: true})
 	if err != nil {
 		t.Fatalf("editor append to own empty workspace: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestBlobSyncAppendExpectedHeadSharedEditor(t *testing.T) {
 
 func TestBlobSyncAppendRejectsNegativeExpectedHead(t *testing.T) {
 	svc := NewBlobSyncService(openTestStore(t), Config{})
-	_, err := svc.AppendChanges(blobSyncContext("u"), backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("n"), ExpectedHead: -1})
+	_, err := svc.AppendChanges(blobSyncContext("u"), backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "default", Changes: headTestChange("n"), ExpectedHead: -1})
 	if status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("err = %v, want InvalidArgument", err)
 	}
@@ -252,7 +252,7 @@ func TestBlobSyncAppendExpectedHeadOverBridge(t *testing.T) {
 	defer conn.Close()
 	appendAt := func(id string, expected int64, require bool) (backendrpc.AppendChangesResponse, error) {
 		var resp backendrpc.AppendChangesResponse
-		err := conn.Invoke(ctx, backendrpc.MethodBlobSyncAppendChanges, backendrpc.AppendChangesRequest{Workspace: "ws", Changes: headTestChange(id), ExpectedHead: expected, RequireHead: require}, &resp, grpccodec.CallOptions()...)
+		err := conn.Invoke(ctx, backendrpc.MethodBlobSyncAppendChanges, backendrpc.AppendChangesRequest{ClientProtocol: backendrpc.ClientProtocolRecordSync, Workspace: "ws", Changes: headTestChange(id), ExpectedHead: expected, RequireHead: require}, &resp, grpccodec.CallOptions()...)
 		return resp, err
 	}
 	if resp, err := appendAt("first", 0, true); err != nil || len(resp.Seqs) != 1 || resp.Seqs[0] != 1 {

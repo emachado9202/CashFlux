@@ -263,7 +263,7 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 		}
 		batch[i] = storedChange{ChangeID: c.ChangeID, DeviceID: c.DeviceID, Blob: c.Blob}
 	}
-	cond := headCondition{Enforce: req.RequireHead || req.ExpectedHead > 0, Expected: req.ExpectedHead}
+	cond := headCondition{Enforce: req.RequireHead || req.ExpectedHead > 0, Expected: req.ExpectedHead, Current: req.ClientProtocol >= backendrpc.ClientProtocolRecordSync}
 	seqs, err := s.store.appendBlobChanges(ctx, owner, ws, u.ID, batch, cond, time.Now().UTC())
 	if err != nil {
 		return backendrpc.AppendChangesResponse{}, mapBlobSyncError(err)

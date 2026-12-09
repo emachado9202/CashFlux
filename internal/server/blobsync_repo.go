@@ -37,6 +37,8 @@ type headCondition struct {
 	// Expected is the head (last assigned seq, 0 for an empty log) the
 	// caller based its batch on.
 	Expected int64
+	// Current is true for a request marked ClientProtocolRecordSync.
+	Current bool
 }
 
 // errHeadMoved reports that a conditional append found the workspace head
@@ -49,15 +51,18 @@ func (e errHeadMoved) Error() string {
 	return fmt.Sprintf("head-moved: head=%d", e.Head)
 }
 
-// errClientUpgradeRequired refuses an unconditional append to a workspace
-// that a git-like client has already written to. Such an append comes from
-// an older app version, which uploads its whole copy without knowing what is
+// errClientUpgradeRequired refuses a write from an older app version (a
+// request without the ClientProtocolRecordSync marker) to a workspace flagged
+// head_checked. Such a client uploads its whole copy without knowing what is
 // on the server: exactly how a stale device erased other devices' work.
 var errClientUpgradeRequired = errors.New("client-upgrade-required: this workspace is synced by a newer CashFlux; update the app on this device")
 
-// migrateTo24 adds ws_head.head_checked, set once a client appends with a
-// head check. Existing workspaces start at 0, so older clients keep working
-// until a newer one has written to the workspace.
+// migrateTo24 adds ws_head.head_checked and flags EVERY existing workspace,
+// including one that so far exists only as a whole-copy (v1) workspace: from
+// this version on only current clients may write to them, and an older app
+// is told to update. A workspace created later starts flagged when a current
+// client creates it. ws_snapshot.client_protocol records which snapshots a
+// current client wrote, so log pruning never trusts an older client's one.
 func (s *Store) migrateTo24() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -71,6 +76,24 @@ func (s *Store) migrateTo24() error {
 	if present == 0 {
 		if _, err := tx.Exec(`ALTER TABLE ws_head ADD COLUMN head_checked INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("server store: migrate v24 add head_checked: %w", err)
+		}
+	}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('ws_snapshot') WHERE name='client_protocol'`).Scan(&present); err != nil {
+		return fmt.Errorf("server store: migrate v24 inspect ws_snapshot: %w", err)
+	}
+	if present == 0 {
+		if _, err := tx.Exec(`ALTER TABLE ws_snapshot ADD COLUMN client_protocol INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("server store: migrate v24 add client_protocol: %w", err)
+		}
+	}
+	for _, stmt := range []string{
+		`UPDATE ws_head SET head_checked = 1`,
+		`INSERT INTO ws_head(user_id, workspace_id, next_seq, head_checked)
+		 SELECT w.user_id, w.id, 1, 1 FROM workspaces w
+		 WHERE w.deleted = 0 AND NOT EXISTS (SELECT 1 FROM ws_head h WHERE h.user_id = w.user_id AND h.workspace_id = w.id)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("server store: migrate v24 flag workspaces: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -113,7 +136,12 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		return nil, errWorkspaceDeleted
 	}
 	if err == sql.ErrNoRows {
-		if _, err := conn.ExecContext(ctx, `INSERT INTO ws_head(user_id,workspace_id,next_seq) VALUES(?,?,1)`, userID, workspaceID); err != nil {
+		// A current client's new workspace is flagged from its first write.
+		created := 0
+		if cond.Current || cond.Enforce {
+			created = 1
+		}
+		if _, err := conn.ExecContext(ctx, `INSERT INTO ws_head(user_id,workspace_id,next_seq,head_checked) VALUES(?,?,1,?)`, userID, workspaceID, created); err != nil {
 			return nil, fmt.Errorf("blob sync: create workspace head: %w", err)
 		}
 	}
@@ -137,7 +165,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		fresh[i] = true
 		anyFresh = true
 	}
-	if anyFresh && !cond.Enforce && headChecked != 0 {
+	if anyFresh && !cond.Current && headChecked != 0 {
 		return nil, errClientUpgradeRequired
 	}
 	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
@@ -158,7 +186,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 	}
 	if advanced {
 		checked := headChecked
-		if cond.Enforce {
+		if cond.Enforce || cond.Current {
 			checked = 1
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=? WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {

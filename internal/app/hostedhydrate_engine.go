@@ -44,7 +44,7 @@ func probeHostedV2(ctx context.Context, pr prefs.Prefs, workspaceID string) (hos
 		}
 	}
 	var page backendrpc.ListChangesResponse
-	if err := invokeAuthed(ctx, pr, backendrpc.MethodBlobSyncListChanges, backendrpc.ListChangesRequest{Workspace: workspaceID, Since: 0, Limit: 1}, &page); err != nil {
+	if err := invokeAuthed(ctx, pr, backendrpc.MethodBlobSyncListChanges, backendrpc.ListChangesRequest{Workspace: workspaceID, Since: 0, Limit: 1, ClientProtocol: backendrpc.ClientProtocolRecordSync}, &page); err != nil {
 		return out, err
 	}
 	if page.Head > 0 || len(page.Changes) > 0 {
