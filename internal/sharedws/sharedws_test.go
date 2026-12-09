@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,7 +177,9 @@ func newWorld(t *testing.T) *world {
 // binding after approval.
 func (w *world) invite(t *testing.T) PendingInvite {
 	t.Helper()
-	inv, err := CreateInvite(context.Background(), w.s.as("alice"), w.owner.Keys, w.ownerB, "https://cash.example", w.state, time.Now())
+	inv, err := CreateInvite(context.Background(), w.s.as("alice"), w.owner.Keys, w.ownerB, func(tok, sec string) string {
+		return JoinLink("https://cash.example", "https://cash.example/", tok, sec)
+	}, w.state, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,4 +489,32 @@ type keyringKey = keyring.WorkspaceKey
 
 func removeReq(member string) backendrpc.RemoveMemberRequest {
 	return backendrpc.RemoveMemberRequest{Workspace: "default", MemberUserID: member}
+}
+
+func TestJoinLinkCarriesServerOnlyWhenDifferent(t *testing.T) {
+	tests := []struct {
+		name, origin, server, wantPrefix, wantServer string
+	}{
+		{"same origin", "https://cash.example", "https://cash.example/", "https://cash.example/join#", ""},
+		{"separate server", "http://127.0.0.1:8099", "http://127.0.0.1:9000", "http://127.0.0.1:8099/join?server=http%3A%2F%2F127.0.0.1%3A9000#", "http://127.0.0.1:9000"},
+		{"no server", "https://cash.example", "", "https://cash.example/join#", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			link := JoinLink(tc.origin, tc.server, "tok", "sec")
+			if !strings.HasPrefix(link, tc.wantPrefix) || !strings.HasSuffix(link, "#tok.sec") {
+				t.Fatalf("link = %s", link)
+			}
+			q := ""
+			if i := strings.Index(link, "?"); i >= 0 {
+				q = link[i+1 : strings.Index(link, "#")]
+			}
+			if got := JoinServer(q); got != tc.wantServer {
+				t.Fatalf("server = %q, want %q", got, tc.wantServer)
+			}
+		})
+	}
+	if JoinServer("server=javascript:alert(1)") != "" {
+		t.Fatal("non-http server accepted")
+	}
 }

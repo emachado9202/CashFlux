@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -48,9 +49,9 @@ type InviteStore interface {
 
 // CreateInvite creates an invite link to the owner's workspace. The invite
 // (with its secret) is saved locally before the server learns about it, so a
-// crash can never leave a server invite whose secret is lost. linkBase is
-// the address the invitee opens; "/join#token.secret" is appended.
-func CreateInvite(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Binding, linkBase string, store InviteStore, now time.Time) (PendingInvite, error) {
+// crash can never leave a server invite whose secret is lost. link builds
+// the address the invitee opens from the token and secret (see JoinLink).
+func CreateInvite(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Binding, link func(token, secret string) string, store InviteStore, now time.Time) (PendingInvite, error) {
 	if !b.IsOwner() {
 		return PendingInvite{}, fmt.Errorf("%w: only the owner can invite", ErrInvalidBinding)
 	}
@@ -63,7 +64,7 @@ func CreateInvite(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Bin
 		Token:       token,
 		Secret:      secret,
 		WorkspaceID: b.WorkspaceID,
-		Link:        sharing.InviteLink(linkBase, token, secret),
+		Link:        link(token, secret),
 		CreatedAt:   now.UTC(),
 		ExpiresAt:   now.UTC().Add(7 * 24 * time.Hour),
 	}
@@ -86,6 +87,35 @@ func CreateInvite(ctx context.Context, rpc RPC, self *sharing.AccountKeys, b Bin
 		}
 	}
 	return p, nil
+}
+
+// JoinLink is the invite link "<appOrigin>/join#token.secret". When the app
+// is not served by the sync server itself, the server address is added as a
+// "server" query parameter so a fresh browser knows where to connect. The
+// secret stays in the fragment, which browsers never send anywhere.
+func JoinLink(appOrigin, serverURL, token, secret string) string {
+	link := sharing.InviteLink(appOrigin, token, secret)
+	appOrigin = strings.TrimRight(appOrigin, "/")
+	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if serverURL == "" || strings.EqualFold(serverURL, appOrigin) {
+		return link
+	}
+	return strings.Replace(link, "/join#", "/join?server="+url.QueryEscape(serverURL)+"#", 1)
+}
+
+// JoinServer returns the server address carried by a join link's query, or
+// "" when the link names none (the app's own server is meant).
+func JoinServer(rawQuery string) string {
+	q, err := url.ParseQuery(strings.TrimPrefix(rawQuery, "?"))
+	if err != nil {
+		return ""
+	}
+	server := strings.TrimSpace(q.Get("server"))
+	u, err := url.Parse(server)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return strings.TrimRight(server, "/")
 }
 
 // Approval reports one accepted invite the owner device processed.
