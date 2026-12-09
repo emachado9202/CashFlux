@@ -477,17 +477,18 @@ func TestOlderClientWholeCopyNeverDeletesItHoldsWhatItLacks(t *testing.T) {
 	}
 	a.sync()
 	b.sync()
-	// An older client publishes its whole copy: one renamed account. Its
-	// edits arrive like any other edit.
+	// An older client publishes its whole copy: one renamed account. The
+	// rename waits for a decision instead of overwriting this device's value.
 	ds, _ := a.local.ExportRedactedJSON()
 	renamed := strings.Replace(string(ds), `"name": "Checking"`, `"name": "Old client name"`, 1)
 	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "old-copy", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: json.RawMessage(renamed)})
 	b.sync()
-	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Old client name" {
-		t.Fatalf("an edit in a whole copy was not taken: %q", acc.Name)
+	b.assertInvariant()
+	if acc, _, _ := b.local.db.GetAccount("acc-1"); acc.Name != "Checking" {
+		t.Fatalf("an edit in a whole copy overwrote this device's record: %q", acc.Name)
 	}
-	if len(b.held()) != 0 {
-		t.Fatalf("a whole copy lacking nothing held %d records", len(b.held()))
+	if held := b.held(); len(held) != 1 || held[0].ID != "acc-1" || held[0].Kind != syncconflict.KindEditEdit {
+		t.Fatalf("a whole copy's edit was not held for a decision: %+v", held)
 	}
 	// A stale older client publishes a copy missing every bulk category and
 	// with an older account name.
@@ -1014,5 +1015,44 @@ func TestWaitingDecisionStaysInTheStatusWhileSyncing(t *testing.T) {
 		if s.Conflicts == 1 && s.Message != ConflictsMessage(1) {
 			t.Errorf("%s status with a waiting decision says %q, want %q", s.Phase, s.Message, ConflictsMessage(1))
 		}
+	}
+}
+
+// The incident shape: a device that is up to date edits a record, then an
+// older app version uploads its stale whole copy holding the record's older
+// value and a record of its own. The newer value stays on every device until
+// someone decides; the older client's new record arrives; nothing is pushed
+// over the newer edit.
+func TestOlderClientStaleCopyNeverOverwritesNewerWork(t *testing.T) {
+	server, a, b := twoDevices(t)
+	staleJSON, _ := a.local.ExportRedactedJSON()
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Newer name") })
+	a.sync()
+	b.sync()
+	stale := strings.Replace(string(staleJSON), `"categories": [`, `"categories": [{"id": "old-only", "name": "From the older app", "kind": "expense"},`, 1)
+	if stale == string(staleJSON) {
+		t.Fatal("setup: could not add a record to the stale copy")
+	}
+	server.appendRaw(t, ChangeBatch{Version: BatchFormatVersion, ChangeID: "stale", WorkspaceID: testScope.WorkspaceID, DeviceID: "old", Kind: BatchKindSnapshot, SnapshotJSON: json.RawMessage(stale)})
+	before := batchesFrom(t, server, "a") + batchesFrom(t, server, "b")
+	for _, d := range []*testDevice{a, b} {
+		d.sync()
+		d.assertInvariant()
+		if acc, _, _ := d.local.db.GetAccount("acc-1"); acc.Name != "Newer name" {
+			t.Fatalf("%s: the stale copy overwrote the newer name with %q", d.name, acc.Name)
+		}
+		held := d.held()
+		if len(held) != 1 || held[0].ID != "acc-1" || held[0].Kind != syncconflict.KindEditEdit {
+			t.Fatalf("%s: held = %+v, want the account's edit waiting for a decision", d.name, held)
+		}
+		if !strings.Contains(string(held[0].Theirs), "Checking") || !strings.Contains(strings.Join(held[0].ConflictingFields, ","), "name") {
+			t.Fatalf("%s: the decision does not show the older value: theirs %s, fields %v", d.name, held[0].Theirs, held[0].ConflictingFields)
+		}
+		if !d.has("categories", "old-only") {
+			t.Fatalf("%s: the older client's new record did not arrive", d.name)
+		}
+	}
+	if got := batchesFrom(t, server, "a") + batchesFrom(t, server, "b"); got != before {
+		t.Fatalf("the devices pushed %d batches while the stale copy waited for a decision", got-before)
 	}
 }

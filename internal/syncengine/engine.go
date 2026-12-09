@@ -911,13 +911,14 @@ func (e *Engine) decryptSnapshotRows(ctx context.Context, blob []byte) ([]store.
 
 // rebasePagesLocked walks the log from page onward, in order, folding this
 // device's own accepted commits and rebasing everyone else's. With
-// holdWholeCopyDeletes a whole copy in the log never deletes a record: what
-// it lacks is held for the user to decide (the shape of a stale device, or an
-// older app version, publishing its entire copy).
-func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopyDeletes bool) (int, int64, error) {
+// holdWholeCopies a whole copy in the log never deletes or overwrites a
+// record: what it lacks or holds differently waits for the user to decide
+// (the shape of a stale device, or an older app version, publishing its
+// entire copy); only the records it adds arrive.
+func (e *Engine) rebasePagesLocked(ctx context.Context, w *workset, page backendrpc.ListChangesResponse, holdWholeCopies bool) (int, int64, error) {
 	wholeCopyMode := serverStateExact
-	if holdWholeCopyDeletes {
-		wholeCopyMode = serverStateHoldDeletes
+	if holdWholeCopies {
+		wholeCopyMode = serverStateHoldDifferences
 	}
 	head := page.Head
 	pos := w.baseSeq
