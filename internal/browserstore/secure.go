@@ -450,6 +450,32 @@ func UnlockRecoverySecure(code string, done func(error)) {
 	unlockSecure(func(s *atrest.KeyService) error { return s.UnlockRecovery(code) }, done)
 }
 
+// UnlockPasskeySecure opens the keyring with a passkey's PRF output, for the
+// passkey registered under credentialID, then publishes the decrypted cache.
+func UnlockPasskeySecure(credentialID, prfOutput []byte, done func(error)) {
+	unlockSecure(func(s *atrest.KeyService) error { return s.UnlockPasskey(credentialID, prfOutput) }, done)
+}
+
+// AddPasskeySecure durably wraps the unlocked WDK for a passkey.
+func AddPasskeySecure(credentialID, prfSalt, prfOutput []byte, done func(error)) {
+	keyAction(func(s *atrest.KeyService) error { return s.AddPasskey(credentialID, prfSalt, prfOutput) }, done)
+}
+
+// RemovePasskeysSecure durably deletes every passkey wrap; the passcode wrap
+// is untouched.
+func RemovePasskeysSecure(done func(error)) {
+	keyAction(func(s *atrest.KeyService) error { return s.RemovePasskeys() }, done)
+}
+
+// SecurePasskeys lists the registered passkey wraps. Their credential IDs and
+// PRF salts are public, so the lock screen can offer the passkey at cold boot.
+func SecurePasskeys() []keyring.WrapEntry {
+	if secureKeys == nil {
+		return nil
+	}
+	return secureKeys.Passkeys()
+}
+
 // RepairDeviceSecure explicitly repairs a device key after successful unlock.
 // The same WDK and existing ciphertext are retained; errors never reset data.
 func RepairDeviceSecure(done func(error)) {

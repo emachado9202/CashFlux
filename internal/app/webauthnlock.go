@@ -2,10 +2,12 @@
 
 //go:build js && wasm
 
-// WebAuthn PRF passkeys wrap the legacy session passcode. Same-page unlock
-// recovers it from a page-memory metadata snapshot, then unlocks the secure WDK
-// before hydration. Cold-boot PRF unlock needs a key-service passkey-wrap API.
-// All three persisted passkey records are protected by browserstore.
+// WebAuthn PRF passkeys unlock App Lock two ways. The key service holds a
+// passkey wrap of the WDK whose credential ID and PRF salt are public, so the
+// lock screen can offer the passkey at cold boot; the PRF output then opens the
+// WDK. The three protected records hold a vault of the session passcode, which
+// sync encryption still needs, and serve same-page unlock from a page-memory
+// snapshot. Registration requires an unlocked session, so the passcode first.
 package app
 
 import (
@@ -50,6 +52,9 @@ func rememberPasskeyForLock() {
 // hasPasskey reports whether all three passkey state keys are present in
 // the protected store or page-memory lock snapshot. True iff a credential was successfully registered.
 func hasPasskey() bool {
+	if len(browserstore.SecurePasskeys()) > 0 {
+		return true
+	}
 	return (lockedPasskey[0] != "" && lockedPasskey[1] != "" && lockedPasskey[2] != "") || lsGet(webauthnCredKey) != "" &&
 		lsGet(webauthnSaltKey) != "" &&
 		lsGet(webauthnVaultKey) != ""
@@ -58,6 +63,18 @@ func hasPasskey() bool {
 // clearPasskeyThen invalidates all PRF metadata atomically, acknowledging only
 // the durable encrypted commit. Failed removal retains the session snapshot.
 func clearPasskeyThen(done func(error)) {
+	browserstore.RemovePasskeysSecure(func(err error) {
+		if err != nil {
+			if done != nil {
+				done(err)
+			}
+			return
+		}
+		clearPasskeyRecordsThen(done)
+	})
+}
+
+func clearPasskeyRecordsThen(done func(error)) {
 	browserstore.SetSecureBatch(map[string]string{
 		webauthnCredKey: "", webauthnSaltKey: "", webauthnVaultKey: "",
 	}, nil, func(err error) {
@@ -132,11 +149,25 @@ func registerPasskey(onDone func(err error)) {
 					onDone(errors.New("webauthn register: passcode changed during registration"))
 					return
 				}
-				browserstore.SetSecureBatch(map[string]string{
-					webauthnCredKey:  base64.StdEncoding.EncodeToString(credentialID),
-					webauthnSaltKey:  saltB64,
-					webauthnVaultKey: string(vaultJSON),
-				}, nil, onDone)
+				// Wrap the WDK first so a cold boot can open storage, then
+				// store the vault that recovers the passcode. A failed vault
+				// write removes the wrap again: half a registration is none.
+				browserstore.AddPasskeySecure(credentialID, salt, prf32, func(err error) {
+					if err != nil {
+						onDone(fmt.Errorf("webauthn register: key wrap: %w", err))
+						return
+					}
+					browserstore.SetSecureBatch(map[string]string{
+						webauthnCredKey:  base64.StdEncoding.EncodeToString(credentialID),
+						webauthnSaltKey:  saltB64,
+						webauthnVaultKey: string(vaultJSON),
+					}, nil, func(err error) {
+						if err != nil {
+							browserstore.RemovePasskeysSecure(nil)
+						}
+						onDone(err)
+					})
+				})
 			})
 		})
 	})
@@ -155,7 +186,7 @@ func unlockWithPasskey(doc, gate js.Value, onDone func(err error)) {
 	}
 
 	if credB64 == "" || saltB64 == "" || vaultRaw == "" {
-		onDone(errors.New("webauthn unlock: passkey not registered"))
+		unlockWithPasskeyAtBoot(onDone)
 		return
 	}
 
@@ -340,4 +371,41 @@ func wirePasskeyMgrButtons(doc js.Value, registered, available bool) {
 		return nil
 	})
 	registerBtn.Call("addEventListener", "click", registerCb)
+}
+
+// unlockWithPasskeyAtBoot opens App Lock after a reload, when the protected
+// passkey records cannot be read yet. The PRF output opens the WDK through the
+// key service's passkey wrap; the now-readable vault then restores the session
+// passcode. Without a usable vault the session continues as after a recovery
+// code: storage is open, and features that need the passcode ask for it.
+func unlockWithPasskeyAtBoot(onDone func(err error)) {
+	passkeys := browserstore.SecurePasskeys()
+	if len(passkeys) == 0 {
+		onDone(errors.New("webauthn unlock: passkey not registered"))
+		return
+	}
+	entry := passkeys[0]
+	webauthn.GetPRF(webauthnRPID(), entry.CredentialID, entry.PRFSalt, func(prf32 []byte, err error) {
+		if err != nil {
+			onDone(fmt.Errorf("webauthn unlock: GetPRF: %w", err))
+			return
+		}
+		browserstore.UnlockPasskeySecure(entry.CredentialID, prf32, func(err error) {
+			if err != nil {
+				onDone(fmt.Errorf("webauthn unlock: protected storage: %w", err))
+				return
+			}
+			vaultRaw := lsGet(webauthnVaultKey)
+			if vaultRaw == "" {
+				finishProtectedUnlock("", onDone)
+				return
+			}
+			decryptVaultWithPRF([]byte(vaultRaw), prf32, func(passcode string, err error) {
+				if err != nil {
+					passcode = ""
+				}
+				finishProtectedUnlock(passcode, onDone)
+			})
+		})
+	})
 }

@@ -1,3 +1,27 @@
+## 2026-12-08 — Unlock App Lock with a passkey after a reload
+
+A registered passkey only worked for same-page re-unlock. After any reload the gate asked for the
+passcode, because the passkey records live in protected storage that only the passcode opened.
+The keyring already had a complete passkey wrap kind (HKDF of the PRF output, public credential ID
+and PRF salt) that nothing used.
+
+How it works now:
+
+- **Key service:** `atrest.KeyService` gains `AddPasskey`, `UnlockPasskey`, `RemovePasskeys` and
+  `Passkeys`, with browserstore wrappers.
+- **Registration:** it now wraps the WDK for the passkey first, then writes the passcode vault. A
+  failed vault write removes the wrap again.
+- **Cold boot:** the lock screen offers the passkey when the keyring holds a passkey wrap. The PRF
+  output opens the WDK, and the now-readable vault restores the session passcode that sync
+  encryption needs. Without the vault, the session continues as after a recovery code.
+- **Invalidation:** changing the passcode or disabling App Lock drops passkey wraps in the same
+  keyring commit, and removing the passkey drops both the wrap and the records.
+
+Registration still needs an unlocked session, so the passcode first.
+
+Not changed: the vault still uses the raw PRF output as its AES key, while the wrap uses HKDF of
+it, so the two keys are distinct.
+
 ## 2026-12-08 — Let signed-in devices take each other's edits
 
 Two signed-in devices (a PC and a phone) kept raising "Review sync copies" on every edit. Since

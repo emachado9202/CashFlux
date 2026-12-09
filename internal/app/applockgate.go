@@ -157,7 +157,7 @@ func showProtectedStorageGate(cause error, onReady func()) {
 	passkey.Set("type", "button")
 	passkey.Set("className", "btn btn-secondary")
 	passkey.Get("style").Set("display", "none")
-	if lockedPasskey[0] != "" {
+	if lockedPasskey[0] != "" || len(browserstore.SecurePasskeys()) > 0 {
 		passkey.Get("style").Set("display", "block")
 	}
 
