@@ -843,7 +843,9 @@ var (
 )
 
 func pushActiveWorkspaceToBackend(dataset []byte, updatedAt time.Time) {
-	if syncApplyPaused {
+	if syncApplyPaused || activeWorkspaceIsMemberShared() {
+		// A workspace shared with this account syncs through v2 only; a v1
+		// snapshot would copy the household into this account's storage.
 		return
 	}
 	pr := uistate.LoadPrefs().Normalize()
@@ -1709,6 +1711,13 @@ func adoptRemoteWorkspaceIfUntouched(remote []backendrpc.Workspace) bool {
 
 func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 	if hostedHydrationPullHeld() {
+		return
+	}
+	if activeWorkspaceIsMemberShared() {
+		// Shared with this account by its owner: v2 only, never a v1 pull
+		// (which would seed this account's own copy on "not found").
+		markHostedHydrationReady()
+		requestV2Sync()
 		return
 	}
 	if hostedHydrationRequired() && mergingRemoteWorkspaces && !mergedRemoteWorkspaces {
