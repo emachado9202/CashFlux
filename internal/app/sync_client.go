@@ -46,6 +46,18 @@ import (
 // The incoming dataset may have been created by an older client, so retain the
 // device's credential and connection settings regardless of its contents.
 func importRemoteDataset(app *appstate.App, dataset []byte) ([]byte, error) {
+	var local []byte
+	err := withoutCapturingRemoteApply(func() error {
+		var err error
+		local, err = importRemoteDatasetRows(app, dataset)
+		return err
+	})
+	return local, err
+}
+
+// importRemoteDatasetRows replaces the store with a server dataset while
+// keeping this device's connection preferences and on-device OpenAI key.
+func importRemoteDatasetRows(app *appstate.App, dataset []byte) ([]byte, error) {
 	keep := strings.TrimSpace(app.Settings().OpenAIKey)
 	connection := uistate.LoadPrefs().Normalize()
 	if err := app.ImportJSONWithBlobs(dataset); err != nil {
