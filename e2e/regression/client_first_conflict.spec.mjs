@@ -199,7 +199,10 @@ test("established client takes an edit made on another device", async ({ app, br
   }
   const state = await syncState(app);
   expect(state.state, state.message).toBe("synced");
-  expect(await savedConflictCopies(app)).toEqual([]);
+  // Taking the edit is not a conflict: no copy of this transaction was saved
+  // aside. (A first sign-in can save an unrelated copy of the empty household.)
+  const saved = await savedConflictCopies(app);
+  expect(saved.filter(copy => (copy.transactions || []).some(t => t.id === transactionID))).toEqual([]);
 });
 
 // Both devices edit the same transaction offline. Owner decision 2026-12-08:
