@@ -305,7 +305,14 @@ func openSharedLocalWorkspace(localID, name string) {
 	if r.Has(localID) {
 		if r.ActiveID != localID {
 			switchWorkspace(localID)
+			return
 		}
+		// Already open: this is someone joining again after a removal ended
+		// their access. Forget the "no longer shared" status and reload on the
+		// household, so sync and live updates start again from boot.
+		setSyncStatus(syncStatus{State: "syncing"})
+		js.Global().Get("history").Call("replaceState", nil, "", uistate.RoutePath("/"))
+		reloadPage()
 		return
 	}
 	current := bundleCurrent()
