@@ -15,7 +15,7 @@ function logErrors(page, label) {
   page.on("console", msg => {
     const text = msg.text();
     if (/ERR_CONNECTION_REFUSED/.test(text)) return;
-    if (label === "guest" && process.env.SHARED_E2E_VERBOSE) { console.log(`${label}:`, text); return; }
+    if (process.env.SHARED_E2E_VERBOSE) { console.log(`${label}:`, text); return; }
     if (msg.type() === "error" || msg.type() === "warning" || /area=| WARN | ERROR |quarantin|unreadable|identity/i.test(text)) console.log(`${label}:`, text);
   });
 }
@@ -154,9 +154,12 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     console.log("shared: owner removed the guest");
 
     await guestPage.reload();
+    let lastState = "";
     await expect.poll(async () => {
       await unlockGuest(guestPage);
-      return guestPage.getByTestId("sync-pulse").getAttribute("data-sync-state").catch(() => "");
+      const state = await guestPage.getByTestId("sync-pulse").getAttribute("data-sync-state", { timeout: 2_000 }).catch(() => "");
+      if (state !== lastState) { console.log("shared: removed guest sync state", state); lastState = state; }
+      return state;
     }, { timeout: 120_000, intervals: [1000, 2000] }).toBe("error");
     await nav(guestPage, "/transactions");
     await expect(guestPage.getByText(`After removal ${suffix}`, { exact: true })).toHaveCount(0);
