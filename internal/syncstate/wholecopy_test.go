@@ -57,3 +57,22 @@ func TestDecideHostedFirstOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestSampleDeviceNeverUploadsTheSample(t *testing.T) {
+	cases := []struct {
+		name       string
+		appliedSeq int64
+		hasRecords bool
+		want       SampleDeviceRoute
+	}{
+		{"server has the household: clone it", 0, true, SampleClonesServer},
+		{"record log empty: take the older copy once", 0, false, SampleTakesLegacyCopy},
+		{"already synced: the sample stays", 4, true, SampleStays},
+		{"already synced, server empty: the sample stays", 4, false, SampleStays},
+	}
+	for _, tc := range cases {
+		if got := DecideSampleDevice(tc.appliedSeq, tc.hasRecords); got != tc.want {
+			t.Errorf("%s: DecideSampleDevice(%d, %v) = %v, want %v", tc.name, tc.appliedSeq, tc.hasRecords, got, tc.want)
+		}
+	}
+}

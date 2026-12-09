@@ -87,3 +87,32 @@ func DecideHostedFirstOpen(p HostedFirstOpenProbe) HostedFirstOpenRoute {
 		return HostedOpenThroughEngine
 	}
 }
+
+// SampleDeviceRoute is what a device still showing the seeded sample does
+// once it is connected to a server with record-level sync.
+type SampleDeviceRoute int
+
+const (
+	// SampleStays keeps the sample and sends nothing.
+	SampleStays SampleDeviceRoute = iota
+	// SampleClonesServer replaces the sample with the server's records.
+	SampleClonesServer
+	// SampleTakesLegacyCopy replaces the sample with the account's older
+	// whole copy, once, because the record-level log is still empty.
+	SampleTakesLegacyCopy
+)
+
+// DecideSampleDevice picks the route for a device showing the sample. The
+// sample is never uploaded: a device that has already synced record by record
+// (appliedSeq > 0) and somehow shows the sample again stays as it is, since
+// syncing it would send the sample's records as edits.
+func DecideSampleDevice(appliedSeq int64, serverHasRecords bool) SampleDeviceRoute {
+	switch {
+	case appliedSeq > 0:
+		return SampleStays
+	case serverHasRecords:
+		return SampleClonesServer
+	default:
+		return SampleTakesLegacyCopy
+	}
+}

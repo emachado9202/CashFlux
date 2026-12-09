@@ -910,6 +910,10 @@ func requestV2Sync() {
 		return
 	}
 	if pushBlockedReason() != "" {
+		if uistate.SampleActive() && !hostedHydrationRequired() {
+			replaceSampleThroughEngine(eng)
+			return
+		}
 		settleSampleSyncStatus()
 		return
 	}
@@ -931,6 +935,64 @@ func requestV2Sync() {
 			return
 		}
 		noteBlobSyncAvailable()
+	}()
+}
+
+// sampleReplaceRunning keeps one sample replacement in flight at a time.
+var sampleReplaceRunning atomic.Bool
+
+// replaceSampleThroughEngine is how a device still showing the seeded sample
+// takes the account's household once it signs in to a server with
+// record-level sync (see syncstate.DecideSampleDevice). The sample is never
+// uploaded: the device clones the server's records, or takes the account's
+// older whole copy once while the record log is still empty, and otherwise
+// keeps the sample and sends nothing.
+func replaceSampleThroughEngine(eng *syncengine.Engine) {
+	scope, ok := currentV2Scope()
+	if !ok || !sampleReplaceRunning.CompareAndSwap(false, true) {
+		return
+	}
+	pr := uistate.LoadPrefs().Normalize()
+	go func() {
+		defer sampleReplaceRunning.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		cursor, err := (v2BrowserStateStore{}).LoadCursor(scope)
+		if err != nil {
+			logSyncError("sample replacement could not read the sync record", err)
+			settleSampleSyncStatus()
+			return
+		}
+		probe, err := probeHostedV2(ctx, pr, scope.WorkspaceID)
+		if err != nil {
+			if rpcprotocol.IsCode(err, "Unimplemented") && !activeWorkspaceIsMemberShared() {
+				if noteBlobSyncMissing() {
+					pullActiveWorkspaceFromBackend(true)
+				}
+				return
+			}
+			logSyncError("sample replacement could not look at the server", err)
+			settleSampleSyncStatus()
+			return
+		}
+		noteBlobSyncAvailable()
+		switch syncstate.DecideSampleDevice(cursor.AppliedSeq, probe.HasRecords) {
+		case syncstate.SampleClonesServer:
+			if err := eng.RequestSync(ctx); err != nil {
+				logSyncError("sample replacement clone failed", err)
+				return
+			}
+			uistate.SetSampleActive(false)
+			uistate.BumpDataRevision()
+			startV2Watch()
+		case syncstate.SampleTakesLegacyCopy:
+			r := loadRegistry()
+			if w, ok := r.Active(); ok && w.ID == scope.WorkspaceID {
+				pullLegacyWholeCopy(pr, r, w, true, true)
+			}
+		default:
+			settleSampleSyncStatus()
+		}
 	}()
 }
 
