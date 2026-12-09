@@ -394,6 +394,12 @@ func (w *workset) foldOwn(changeID string, changes []store.RecordChange, meta re
 		out = append(out, e)
 	}
 	w.outbox, w.rebasedIndex = out, rebased
+	// These values were written on this device: their device-local parts are
+	// already this device's own, and localizing them against the older base
+	// would put stale device fields back.
+	localize := w.localize
+	w.localize = nil
+	defer func() { w.localize = localize }()
 	for _, c := range store.CoalesceChanges(changes) {
 		if err := w.applyRemote(RecordKey{Table: c.Table, ID: c.ID}, c.After, meta); err != nil {
 			return err

@@ -689,10 +689,10 @@ func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
 			a := newDevice(t, server, "A")
 			seedHousehold(t, a.local.db)
 			a.sync()
-			var kept []StoredConflict
+			var kept [][]byte
 			b := newDevice(t, server, "B", func(c *Config) {
-				c.ArchiveLegacyConflict = func(_ context.Context, sc StoredConflict) error {
-					kept = append(kept, sc)
+				c.KeepLocalCopy = func(_ context.Context, local, _ []byte) error {
+					kept = append(kept, local)
 					return tc.archiveErr
 				}
 			})
@@ -712,7 +712,7 @@ func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
 			if got := len(kept) > 0; got != tc.wantKept {
 				t.Fatalf("earlier copy kept = %v, want %v", got, tc.wantKept)
 			}
-			if tc.wantKept && !strings.Contains(string(kept[0].LocalJSON), "b-own") {
+			if tc.wantKept && !strings.Contains(string(kept[0]), "b-own") {
 				t.Fatal("the kept copy does not hold the device's own record")
 			}
 			if !tc.wantClone {
@@ -731,5 +731,70 @@ func TestNewDeviceWithItsOwnDataClonesAndKeepsItsEarlierCopy(t *testing.T) {
 			}
 			assertConverged(t, a, b)
 		})
+	}
+}
+
+// keepDeviceField is a test LocalizeRecord: in the preferences record (a JSON
+// string holding an object), the "device" field always keeps this device's
+// value, like sharedws.LocalizeDevicePrefs does for real device fields.
+func keepDeviceField(c *Config) {
+	c.LocalizeRecord = func(table, id string, incoming, local json.RawMessage) (json.RawMessage, error) {
+		if table != "settingskv" || id != "prefs" || incoming == nil || local == nil {
+			return incoming, nil
+		}
+		var in, mine string
+		if err := json.Unmarshal(incoming, &in); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(local, &mine); err != nil {
+			return nil, err
+		}
+		var inObj, mineObj map[string]any
+		if err := json.Unmarshal([]byte(in), &inObj); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(mine), &mineObj); err != nil {
+			return nil, err
+		}
+		inObj["device"] = mineObj["device"]
+		out, err := json.Marshal(inObj)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(string(out))
+	}
+}
+
+func TestDeviceFieldsStayOnTheirDevice(t *testing.T) {
+	server := newMemBlobSyncServer()
+	a := newDevice(t, server, "A", keepDeviceField)
+	seedHousehold(t, a.local.db)
+	a.sync()
+	b := newDevice(t, server, "B", fresh, keepDeviceField)
+	b.sync()
+	setPrefs := func(theme, device string) func(db *store.SQLiteStore) error {
+		return func(db *store.SQLiteStore) error {
+			v, _ := json.Marshal(fmt.Sprintf(`{"device":%q,"theme":%q}`, device, theme))
+			return db.ReplayChanges([]store.RecordChange{{Table: "settingskv", ID: "prefs", After: v}})
+		}
+	}
+	prefs := func(d *testDevice) string { return d.rows()["settingskv/prefs"] }
+	a.edit(setPrefs("light", "device A"))
+	a.sync()
+	b.sync()
+	b.edit(setPrefs("light", "device B"))
+	b.sync()
+	a.sync()
+	a.edit(setPrefs("dark", "device A"))
+	a.sync()
+	b.sync()
+	if got := prefs(a); !strings.Contains(got, `device A`) || !strings.Contains(got, `dark`) {
+		t.Fatalf("A prefs = %s", got)
+	}
+	if got := prefs(b); !strings.Contains(got, `device B`) || !strings.Contains(got, `dark`) {
+		t.Fatalf("B prefs = %s, want B's own device field with A's theme", got)
+	}
+	if len(a.held())+len(b.held()) != 0 {
+		t.Fatal("a device field was held as a conflict")
 	}
 }
