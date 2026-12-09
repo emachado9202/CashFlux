@@ -312,6 +312,22 @@ func TestSyncConflictsResolveErrorIsPlainEnglish(t *testing.T) {
 	mustTestID(t, f, "sync-conflict-row-accounts-a1")
 }
 
+func TestSyncConflictsSelectingRowKeepsSaveInProgress(t *testing.T) {
+	fake := &fakeConflictResolver{items: conflictFixtureItems()}
+	installFakeResolver(t, fake)
+	f := conflictsFixture(t, uic.CreateElement(SyncConflictsScreen))
+	syncConflictsUI.Set(syncConflictsUIState{Busy: true, Err: "old"})
+	f.Stabilize()
+	mustTestID(t, f, "sync-conflict-row-transactions-t1").Click()
+	f.Stabilize()
+	if st := syncConflictsUI.Get(); !st.Busy || st.Err != "" {
+		t.Fatalf("status after selecting = %+v, want busy with no error", st)
+	}
+	if !mustTestID(t, f, "sync-conflict-keep-ours").Property("disabled").(bool) {
+		t.Error("decision buttons enabled while a save is running")
+	}
+}
+
 func TestSyncConflictsBadgeCount(t *testing.T) {
 	installFakeResolver(t, nil)
 	f := conflictsFixture(t, uic.CreateElement(SyncConflictsBadge))

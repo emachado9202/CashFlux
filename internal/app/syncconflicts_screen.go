@@ -66,7 +66,9 @@ func SyncConflictsScreen() uic.Node {
 
 	onSelect := func(key string) {
 		selected.Set(key)
-		syncConflictsUI.Set(syncConflictsUIState{})
+		syncConflictsUI.Update(func(s syncConflictsUIState) syncConflictsUIState {
+			return syncConflictsUIState{Busy: s.Busy} // keep a running save visible
+		})
 	}
 	onPick := func(key, field string, side syncconflict.Side) {
 		next := make(syncConflictPicks, len(allPicks)+1)
@@ -128,7 +130,7 @@ func SyncConflictsScreen() uic.Node {
 			uic.CreateElement(syncConflictDetail, syncConflictDetailProps{
 				Item:     current,
 				Detail:   syncconflictview.BuildDetail(current, o),
-				Picks:    allPicks[currentKey],
+				Picks:    syncconflictview.CurrentPicks(current, allPicks[currentKey]),
 				Busy:     status.Busy,
 				OnPick:   onPick,
 				OnDecide: onDecide,
@@ -213,7 +215,7 @@ func syncConflictRow(p syncConflictRowProps) uic.Node {
 	}
 	return Li(
 		Button(ClassStr(cls), Type("button"), Attr("data-testid", p.Row.TestID), Attr("aria-current", current),
-			Attr("aria-label", uistate.T("syncConflicts.selectRow", p.Row.Title)), OnClick(onClick),
+			OnClick(onClick),
 			Span(ClassStr("sync-conflicts-rowtitle"), p.Row.Title),
 			Span(ClassStr("sync-conflicts-rowkind"), p.Row.Summary),
 			Span(ClassStr("sync-conflicts-rowwhen"),

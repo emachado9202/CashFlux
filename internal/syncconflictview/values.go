@@ -140,8 +140,11 @@ func asMoney(obj map[string]any) (money.Money, bool) {
 // for anything else.
 func FormatValue(field string, v any, o Options) string {
 	if isUnset(v) {
-		if b, ok := v.(bool); ok && !b {
+		switch x := v.(type) {
+		case bool:
 			return tr(o.T, "syncConflicts.valueNo")
+		case json.Number:
+			return x.String()
 		}
 		return tr(o.T, "syncConflicts.valueNotSet")
 	}

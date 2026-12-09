@@ -180,6 +180,7 @@ func TestFormatValue(t *testing.T) {
 		{"note", `""`, "Not set"},
 		{"note", `null`, "Not set"},
 		{"dueDayOfMonth", `15`, "15"},
+		{"dueDayOfMonth", `0`, "0"},
 		{"custom", `{"k":1}`, `{"k":1}`},
 	} {
 		v := decodeValue(t, tc.raw)
@@ -357,6 +358,10 @@ func TestDecideAndValidate(t *testing.T) {
 	both["amount"] = syncconflict.SideTheirs // the resolution owns a copy
 	if r.Fields["amount"] != syncconflict.SideOurs {
 		t.Error("DecideFields shares the caller's map")
+	}
+	stale := map[string]syncconflict.Side{"amount": "ours", "categoryId": "theirs", "desc": "ours"}
+	if _, err := DecideFields(ee, CurrentPicks(ee, stale)); err != nil {
+		t.Errorf("DecideFields with pruned stale picks = %v", err)
 	}
 	if got := MissingPicks(ee, map[string]syncconflict.Side{"categoryId": "ours"}); !reflect.DeepEqual(got, []string{"amount"}) {
 		t.Errorf("MissingPicks = %v", got)

@@ -28,6 +28,10 @@ func registerSyncConflicts() {
 	)
 	rule(".sync-conflicts-badge:hover", borderColor("var(--warn)"))
 	rule(".sync-conflicts-badge:focus-visible", outline("2px solid var(--warn)"), outlineOffset("2px"))
+	// On a phone-width top bar only the amber dot shows; the link keeps its full
+	// sentence as its accessible name and tooltip.
+	ruleMedia("(max-width: 640px)", ".sync-conflicts-badge-label", display("none"))
+	ruleMedia("(max-width: 640px)", ".sync-conflicts-badge", padding("var(--space-2)"))
 	rule(".sync-conflicts-badge-dot",
 		width("8px"), height("8px"), borderRadius("var(--radius-pill)"), background("var(--warn)"),
 	)

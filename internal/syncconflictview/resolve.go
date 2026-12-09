@@ -56,6 +56,18 @@ func DecideFields(it syncconflict.Item, picks map[string]syncconflict.Side) (syn
 	return r, nil
 }
 
+// CurrentPicks keeps only the picks for fields that still need a decision, so a
+// pick made before a pull narrowed the conflict can never block "Apply".
+func CurrentPicks(it syncconflict.Item, picks map[string]syncconflict.Side) map[string]syncconflict.Side {
+	out := make(map[string]syncconflict.Side, len(it.ConflictingFields))
+	for _, f := range it.ConflictingFields {
+		if s, ok := picks[f]; ok {
+			out[f] = s
+		}
+	}
+	return out
+}
+
 // MissingPicks lists, sorted, the conflicting fields that have no valid pick.
 func MissingPicks(it syncconflict.Item, picks map[string]syncconflict.Side) []string {
 	var missing []string

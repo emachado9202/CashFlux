@@ -33,9 +33,9 @@ func SyncConflictsBadge() uic.Node {
 	}
 	label := syncConflictsBadgeLabel(len(items))
 	return A(ClassStr("sync-conflicts-badge"), Href(uistate.RoutePath(syncConflictsPath)),
-		Attr("data-testid", "sync-conflicts-badge"), Attr("data-count", itoa(len(items))), Title(label),
+		Attr("data-testid", "sync-conflicts-badge"), Attr("data-count", itoa(len(items))), Title(label), Attr("aria-label", label),
 		Span(ClassStr("sync-conflicts-badge-dot"), Attr("aria-hidden", "true")),
-		Span(label),
+		Span(ClassStr("sync-conflicts-badge-label"), label),
 	)
 }
 

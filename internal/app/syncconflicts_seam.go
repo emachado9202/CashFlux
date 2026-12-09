@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/syncconflict"
 	"github.com/monstercameron/CashFlux/internal/syncconflictview"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -119,6 +120,9 @@ func syncConflictNameLookup(table, id string) (string, bool) {
 			}
 		}
 	case "members":
+		if id == domain.GroupOwnerID {
+			return uistate.T("syncConflicts.valueHousehold"), true
+		}
 		for _, x := range a.Members() {
 			if x.ID == id {
 				return x.Name, true

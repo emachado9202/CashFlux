@@ -49,7 +49,6 @@ var syncConflictsKeys = Catalog{
 	"syncConflicts.whenUnknown":        "unknown time",
 	"syncConflicts.oursWhen":           "This device: %s",
 	"syncConflicts.theirsWhen":         "Incoming: %s",
-	"syncConflicts.selectRow":          "Review %s",
 
 	// Detail pane.
 	"syncConflicts.detailHint":       "Pick an item on the left to compare the two versions.",
@@ -76,10 +75,11 @@ var syncConflictsKeys = Catalog{
 	"syncConflicts.applyFieldsHint":  "Choose a value for each highlighted detail to apply your choices.",
 
 	// Values.
-	"syncConflicts.valueNotSet":  "Not set",
-	"syncConflicts.valueDeleted": "Deleted",
-	"syncConflicts.valueYes":     "Yes",
-	"syncConflicts.valueNo":      "No",
+	"syncConflicts.valueNotSet":    "Not set",
+	"syncConflicts.valueDeleted":   "Deleted",
+	"syncConflicts.valueYes":       "Yes",
+	"syncConflicts.valueNo":        "No",
+	"syncConflicts.valueHousehold": "The whole household",
 
 	// Errors.
 	"syncConflicts.errMissingField": "Choose a value for every highlighted detail first.",
