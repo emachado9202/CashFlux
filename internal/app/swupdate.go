@@ -449,11 +449,11 @@ func swBannerButton(doc js.Value, label, aria string, stale, primary bool, actio
 	return button
 }
 
-// requestSafeSWReload guards reloading when a sync conflict review is open or
-// local changes are still pending persistence, confirming before discarding
-// in-flight state.
+// requestSafeSWReload guards reloading when local changes are still pending
+// persistence, confirming before discarding in-flight state. Records waiting
+// for a sync decision are saved and survive a reload.
 func requestSafeSWReload() {
-	if activeV2Conflict() != nil || pendingEnvelopeRaw != "" || autosaveBlocked() {
+	if pendingEnvelopeRaw != "" || autosaveBlocked() {
 		uistate.ConfirmModal(uistate.T("swupdate.confirmReloadBusy"), false, func(ok bool) {
 			if ok {
 				applySWUpdate()

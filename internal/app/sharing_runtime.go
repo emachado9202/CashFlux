@@ -437,6 +437,13 @@ func rememberUsernames(members []backendrpc.WorkspaceMember) {
 
 // lastChangeAuthor returns the username (or id) of the newest change's
 // author in a local workspace, if known.
+// sharingAuthorName is a member's username, or "" when it is not known.
+func sharingAuthorName(userID string) string {
+	sharingRT.mu.Lock()
+	defer sharingRT.mu.Unlock()
+	return sharingRT.authors[userID]
+}
+
 func lastChangeAuthor(localID string) string {
 	sharingRT.mu.Lock()
 	defer sharingRT.mu.Unlock()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one Playwright regression spec locally with Chromium.
 #
-#   e2e/run-local.sh e2e/regression/client_first_conflict.spec.mjs [extra playwright args]
+#   e2e/run-local.sh e2e/regression/git_like_sync.spec.mjs [extra playwright args]
 #
 # Installs the e2e dependencies and Chromium when missing, builds the wasm apps and
 # the sync server (e2e/build.mjs), then runs the spec on ports that avoid the
