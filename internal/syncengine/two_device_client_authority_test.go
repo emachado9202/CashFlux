@@ -304,3 +304,51 @@ func TestResavedCopiesDoNotBounceBetweenDevices(t *testing.T) {
 		}
 	}
 }
+
+// TestQueuedEditCrossesAResavedCopy covers an edit queued on one device while
+// the other device uploads its save of the first device's earlier edit. That
+// copy holds only what the first device last synced, so its queued edit must
+// go out on top of it: no saved conflict copies, no whole-copy republish, and
+// no "another device keeps changing the server copy" pause on a later edit.
+func TestQueuedEditCrossesAResavedCopy(t *testing.T) {
+	srv := newMemBlobSyncServer()
+	scope := conflictcheckpoint.Scope{ServerID: "srv-1", AccountID: "acct-1", WorkspaceID: "ws-default"}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	pc := newAppDevice(t, srv, scope, "pc", now, true)
+	pc.resaveAfterApply = true
+	pc.sync(t, "pc first sync")
+	phone := newAppDevice(t, srv, scope, "phone", now, false)
+	phone.resaveAfterApply = true
+	phone.sync(t, "phone bootstrap")
+	pc.sync(t, "pc sees the phone's resave")
+
+	pc.addTransaction(t, "pc-1", "tx-pc", "First PC edit", now)
+	pc.sync(t, "pc pushes its first edit")
+	phone.sync(t, "phone takes the edit and uploads its save")
+	pc.addTransaction(t, "pc-2", "tx-pc-2", "Second PC edit", now)
+	pc.sync(t, "pc pushes its second edit across the phone's save")
+	phone.sync(t, "phone takes the second edit")
+	phone.addTransaction(t, "phone-1", "tx-phone", "Phone edit", now)
+	phone.sync(t, "phone pushes its edit")
+	pc.sync(t, "pc takes the phone edit")
+
+	head := srv.head[scope.WorkspaceID]
+	for i := 0; i < 3; i++ {
+		pc.sync(t, "pc idle")
+		phone.sync(t, "phone idle")
+	}
+	if after := srv.head[scope.WorkspaceID]; after != head {
+		t.Fatalf("devices kept uploading: head %d -> %d", head, after)
+	}
+	for name, d := range map[string]*appDevice{"pc": pc, "phone": phone} {
+		for _, id := range []string{"tx-pc", "tx-pc-2", "tx-phone"} {
+			if !d.hasTransaction(t, id) {
+				t.Errorf("%s is missing %s", name, id)
+			}
+		}
+		if d.preserved != 0 {
+			t.Errorf("%s preserved %d conflict copies, want 0", name, d.preserved)
+		}
+	}
+}
