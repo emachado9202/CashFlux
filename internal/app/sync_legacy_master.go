@@ -81,7 +81,12 @@ func reconcileLegacyClientConflict(ctx context.Context, pr prefs.Prefs, item que
 	if current, valid := currentV2Scope(); !valid || !current.Same(scope) || appstate.Default != app || app.Rev() != localRevision || tabSuperseded() {
 		return errors.New("client data changed while comparing copies; retry with the latest data")
 	}
-	if matches && (item.Hash == "" || item.Hash == localHash) {
+	if matches {
+		// This device already holds exactly the server copy: nothing needs
+		// protecting. A queued copy older than the current one (queued before
+		// this device took the other device's edit) is superseded by it, and
+		// saving the current copy aside would only store a duplicate of the
+		// server copy.
 		if item.Hash != "" {
 			removeQueuedSyncMutationFor(item.UserID, item.WorkspaceID, item.Hash)
 		}
