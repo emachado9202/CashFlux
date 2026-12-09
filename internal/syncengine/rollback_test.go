@@ -183,3 +183,38 @@ func keysOf(m map[string]*HeldConflict) []string {
 	}
 	return out
 }
+
+// After "yes", a record only the restored server holds (this device deleted
+// it, unsent, before the loss) is held for a decision, never deleted.
+func TestUploadAfterLostHistoryHoldsWhatOnlyTheServerHas(t *testing.T) {
+	server, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error { return renameAccount(db, "acc-1", "Renamed before the loss") })
+	a.sync()
+	b.sync()
+	b.edit(func(db *store.SQLiteStore) error {
+		_, err := db.DeleteCategory("cat-1")
+		return err
+	})
+	server.rollbackTo(testScope.WorkspaceID, 1)
+	if err := b.engine.SyncOnce(context.Background()); !errors.Is(err, ErrServerHistoryLost) {
+		t.Fatalf("err = %v, want ErrServerHistoryLost", err)
+	}
+	deletesBefore := len(deletesFrom(t, server, "B"))
+	if err := b.engine.UploadAfterLostHistory(context.Background()); err != nil {
+		t.Fatalf("UploadAfterLostHistory: %v", err)
+	}
+	if got := len(deletesFrom(t, server, "B")); got != deletesBefore {
+		t.Fatalf("B sent %d deletions after the loss", got-deletesBefore)
+	}
+	if held := b.held(); len(held) != 1 || held[0].ID != "cat-1" {
+		t.Fatalf("held = %+v, want cat-1 held for a decision", held)
+	}
+	d := newDevice(t, server, "d", fresh)
+	d.sync()
+	if !d.has("categories", "cat-1") {
+		t.Fatal("the server lost cat-1")
+	}
+	if acc, _, _ := d.local.db.GetAccount("acc-1"); acc.Name != "Renamed before the loss" {
+		t.Fatalf("B's edit was not uploaded: %q", acc.Name)
+	}
+}
