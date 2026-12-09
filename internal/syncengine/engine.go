@@ -633,17 +633,26 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 	return w
 }
 
-// autoResolvePolicy settles Activity rows without asking: they are this
-// device's own history, so a same-ID clash keeps both and anything else takes
-// the incoming row.
+// autoResolvePolicy settles, without asking, conflicts on rows the app writes
+// by itself, which no person could judge:
+//   - Activity rows are this device's own history, so a same-ID clash keeps
+//     both and anything else takes the incoming row;
+//   - app bookkeeping (appkv) and stored preferences (settingskv) already
+//     merge field by field, so only a same-field clash gets here, and it
+//     takes the incoming value, as whole-copy sync always did.
+//
+// Everything else, household settings included, waits for the person.
 func autoResolvePolicy(h HeldConflict) (syncconflict.Choice, bool) {
-	if h.Table != "audit_log" {
-		return "", false
+	switch h.Table {
+	case "audit_log":
+		if h.Kind == syncconflict.KindCreateCreate {
+			return syncconflict.ChoiceBoth, true
+		}
+		return syncconflict.ChoiceTheirs, true
+	case "appkv", "settingskv":
+		return syncconflict.ChoiceTheirs, true
 	}
-	if h.Kind == syncconflict.KindCreateCreate {
-		return syncconflict.ChoiceBoth, true
-	}
-	return syncconflict.ChoiceTheirs, true
+	return "", false
 }
 
 // commitWorksetLocked applies the step to the local store (guarded against

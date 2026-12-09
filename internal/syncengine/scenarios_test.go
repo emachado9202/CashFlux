@@ -649,3 +649,21 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+func TestAppBookkeepingClashTakesTheIncomingValue(t *testing.T) {
+	_, a, b := twoDevices(t)
+	put := func(v string) func(db *store.SQLiteStore) error {
+		return func(db *store.SQLiteStore) error {
+			return db.ReplayChanges([]store.RecordChange{{Table: "appkv", ID: "cashflux:last-screen", After: json.RawMessage(fmt.Sprintf("%q", v))}})
+		}
+	}
+	a.edit(put("budgets"))
+	a.sync()
+	b.edit(put("goals"))
+	b.sync()
+	if len(b.held()) != 0 {
+		t.Fatalf("app bookkeeping was held for a decision: %+v", b.held())
+	}
+	a.sync()
+	assertConverged(t, a, b)
+}
