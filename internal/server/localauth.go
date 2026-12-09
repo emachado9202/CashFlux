@@ -59,6 +59,23 @@ func (s *Store) CreateLocalUser(username, passwordHash, recoveryCodeHash string,
 // insert and authorization role atomic prevents a partially-created account when
 // role persistence fails.
 func (s *Store) CreateLocalUserWithRole(username, passwordHash, recoveryCodeHash, role string, now time.Time) (User, error) {
+	return s.createLocalUser(username, passwordHash, recoveryCodeHash, role, now, nil)
+}
+
+// CreateLocalUserForInvite creates a member account admitted by the
+// shared-workspace invite whose token hashes to inviteTokenHash, and binds
+// the invite to the new account in the same transaction. If the invite is
+// not pending or was already used to create an account, nothing is created
+// and the error wraps ErrInviteUnavailable; one invite admits one account.
+func (s *Store) CreateLocalUserForInvite(username, passwordHash, recoveryCodeHash, inviteTokenHash string, now time.Time) (User, error) {
+	return s.createLocalUser(username, passwordHash, recoveryCodeHash, RoleMember, now, func(tx *sql.Tx, userID string) error {
+		return bindInviteRegistrationTx(tx, inviteTokenHash, userID, now)
+	})
+}
+
+// createLocalUser inserts a local account and, when bind is set, runs bind
+// inside the same transaction; a bind error rolls the account back.
+func (s *Store) createLocalUser(username, passwordHash, recoveryCodeHash, role string, now time.Time, bind func(tx *sql.Tx, userID string) error) (User, error) {
 	if s == nil || s.db == nil {
 		return User{}, fmt.Errorf("server store: not configured")
 	}
@@ -96,6 +113,11 @@ VALUES(?, 'local', ?, '', ?, ?, ?, ?, ?)`,
 	// the two can never disagree.
 	if err := clearAccountTombstoneTx(tx, id); err != nil {
 		return User{}, fmt.Errorf("server store: clear account tombstone: %w", err)
+	}
+	if bind != nil {
+		if err := bind(tx, id); err != nil {
+			return User{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, fmt.Errorf("server store: commit create local user: %w", err)

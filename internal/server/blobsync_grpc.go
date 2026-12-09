@@ -108,12 +108,26 @@ func (s *BlobSyncService) Watch(req backendrpc.WatchRequest, stream grpc.ServerS
 	defer unsubscribe()
 
 	cursor := req.Since
+	// stillMember re-checks a shared watch's membership before every send, so
+	// a member removed while the stream is open receives no further heads.
+	stillMember := func() error {
+		if !shared {
+			return nil
+		}
+		if _, _, err := s.store.ResolveWorkspaceAccess(stream.Context(), user.ID, req.Owner, req.Workspace, false); err != nil {
+			return workspaceAccessStatus(err)
+		}
+		return nil
+	}
 	emitIfAdvanced := func() error {
 		_, head, err := s.store.listBlobChanges(stream.Context(), owner, req.Workspace, cursor, 1)
 		if err != nil {
 			return mapBlobSyncError(err)
 		}
 		if head > cursor {
+			if err := stillMember(); err != nil {
+				return err
+			}
 			if err := stream.SendMsg(&backendrpc.WatchEvent{Workspace: req.Workspace, Head: head}); err != nil {
 				return err
 			}
@@ -136,6 +150,9 @@ func (s *BlobSyncService) Watch(req backendrpc.WatchRequest, stream grpc.ServerS
 				return status.Error(codes.FailedPrecondition, "workspace has been deleted")
 			}
 			if head > cursor {
+				if err := stillMember(); err != nil {
+					return err
+				}
 				if err := stream.SendMsg(&backendrpc.WatchEvent{Workspace: req.Workspace, Head: head}); err != nil {
 					return err
 				}

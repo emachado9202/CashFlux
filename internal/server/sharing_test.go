@@ -320,7 +320,7 @@ func TestSharingInviteExpiryRevocationAndOwnership(t *testing.T) {
 
 	// TTL is capped at 7 days.
 	before := time.Now().UTC()
-	long, err := f.sharing.CreateInvite(ctx, backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: "long-token-0123456789", OwnerProof: []byte("p"), TTLSeconds: 30 * 24 * 3600})
+	long, err := f.sharing.CreateInvite(ctx, backendrpc.CreateInviteRequest{Workspace: sharingTestWorkspace, Token: "long-token-0123456789ab", OwnerProof: []byte("p"), TTLSeconds: 30 * 24 * 3600})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,10 +356,10 @@ func TestSharingInviteExpiryRevocationAndOwnership(t *testing.T) {
 	}
 
 	// An accepted invite cannot be revoked; the member must be removed.
-	if _, err := f.sharing.AcceptInvite(authCtx(f.editor), backendrpc.AcceptInviteRequest{Token: "long-token-0123456789", InviteeSignPublic: f.editorSign, InviteeKEMPublic: f.editorKEM, InviteeProof: []byte("p")}); err != nil {
+	if _, err := f.sharing.AcceptInvite(authCtx(f.editor), backendrpc.AcceptInviteRequest{Token: "long-token-0123456789ab", InviteeSignPublic: f.editorSign, InviteeKEMPublic: f.editorKEM, InviteeProof: []byte("p")}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.sharing.RevokeInvite(ctx, backendrpc.RevokeInviteRequest{Workspace: sharingTestWorkspace, TokenHash: inviteTokenHash("long-token-0123456789")})
+	_, err = f.sharing.RevokeInvite(ctx, backendrpc.RevokeInviteRequest{Workspace: sharingTestWorkspace, TokenHash: inviteTokenHash("long-token-0123456789ab")})
 	wantCode(t, "revoke accepted invite", err, codes.FailedPrecondition)
 }
 
@@ -479,9 +479,12 @@ func TestBlobSyncSharedWorkspaceEditorAndStranger(t *testing.T) {
 	if _, err := f.sync.PutKeyring(owner, backendrpc.PutKeyringRequest{Workspace: sharingTestWorkspace, Blob: []byte("ring")}); err != nil {
 		t.Fatal(err)
 	}
-	if ring, err := f.sync.GetKeyring(editor, backendrpc.GetKeyringRequest{Owner: f.owner, Workspace: sharingTestWorkspace}); err != nil || string(ring.Blob) != "ring" {
-		t.Fatalf("editor GetKeyring = %+v, %v", ring, err)
+	if ring, err := f.sync.GetKeyring(owner, backendrpc.GetKeyringRequest{Workspace: sharingTestWorkspace}); err != nil || string(ring.Blob) != "ring" {
+		t.Fatalf("owner GetKeyring = %+v, %v", ring, err)
 	}
+	// Members get the workspace key through their wraps, never the owner's keyring.
+	_, err = f.sync.GetKeyring(editor, backendrpc.GetKeyringRequest{Owner: f.owner, Workspace: sharingTestWorkspace})
+	wantCode(t, "editor GetKeyring", err, codes.PermissionDenied)
 
 	_, err = f.sync.PutKeyring(editor, backendrpc.PutKeyringRequest{Owner: f.owner, Workspace: sharingTestWorkspace, ExpectedVersion: 1, Blob: []byte("x")})
 	wantCode(t, "editor PutKeyring", err, codes.PermissionDenied)
@@ -532,8 +535,9 @@ func TestBlobSyncSharedWorkspaceEditorAndStranger(t *testing.T) {
 	if del, err := f.sync.DeleteWorkspace(owner, backendrpc.BlobSyncDeleteWorkspaceRequest{Workspace: sharingTestWorkspace}); err != nil || !del.Deleted {
 		t.Fatalf("owner DeleteWorkspace = %+v, %v", del, err)
 	}
+	// Deleting the workspace also ends its memberships.
 	_, err = f.sync.ListChanges(editor, backendrpc.ListChangesRequest{Owner: f.owner, Workspace: sharingTestWorkspace})
-	wantCode(t, "editor after owner deletes", err, codes.FailedPrecondition)
+	wantCode(t, "editor after owner deletes", err, codes.NotFound)
 }
 
 func TestBlobSyncSharedWorkspaceFollowsOwnerEntitlement(t *testing.T) {
@@ -626,14 +630,21 @@ func TestRegisterWithInviteWhileRegistrationClosed(t *testing.T) {
 	if role, err := f.store.UserRole(user.ID); err != nil || role != RoleMember {
 		t.Fatalf("created user role = %q, %v; want %q", role, err, RoleMember)
 	}
-	// The invite is not consumed by registration.
+	// Registration binds the invite to the new account but leaves it pending
+	// until that account accepts it.
 	if got, _ := f.sharing.GetInvite(context.Background(), backendrpc.GetInviteRequest{Token: f.token}); got.Status != backendrpc.InviteStatusPending {
 		t.Fatalf("invite status after registration = %q", got.Status)
 	}
 	_, err = auth.RegisterWithInvite(context.Background(), backendrpc.RegisterWithInviteRequest{Token: f.token, Username: "carla", Password: "correct-horse-battery", DeviceLabel: "carla-tablet"})
-	wantCode(t, "duplicate username", err, codes.AlreadyExists)
+	wantCode(t, "second registration with the token (same name)", err, codes.FailedPrecondition)
 
-	f.accept(f.editor)
+	// Only carla can accept the invite she registered with.
+	_, err = f.sharing.AcceptInvite(authCtx(f.editor), backendrpc.AcceptInviteRequest{Token: f.token, InviteeSignPublic: f.editorSign, InviteeKEMPublic: f.editorKEM, InviteeProof: []byte("invitee-proof")})
+	wantCode(t, "accept by an account other than the registered one", err, codes.FailedPrecondition)
+	mustPublishKeys(t, f.sharing, user.ID, sharingKey(9), sharingKey(10))
+	if _, err := f.sharing.AcceptInvite(authCtx(user.ID), backendrpc.AcceptInviteRequest{Token: f.token, InviteeSignPublic: sharingKey(9), InviteeKEMPublic: sharingKey(10), InviteeProof: []byte("invitee-proof")}); err != nil {
+		t.Fatalf("AcceptInvite by the registered account: %v", err)
+	}
 	_, err = auth.RegisterWithInvite(context.Background(), backendrpc.RegisterWithInviteRequest{Token: f.token, Username: "dora", Password: "correct-horse-battery", DeviceLabel: "dora-phone"})
 	wantCode(t, "accepted invite", err, codes.FailedPrecondition)
 }

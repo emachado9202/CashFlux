@@ -95,6 +95,12 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 		if err == io.EOF {
 			return status.Error(codes.InvalidArgument, "upload stream ended before a header was sent")
 		}
+		// A status error is a decision (for example the entitlement check
+		// CloudEntitlementStreamInterceptor runs on this first message), not a
+		// transport failure: pass it through so the client sees why.
+		if _, isStatus := status.FromError(err); isStatus {
+			return err
+		}
 		return status.Error(codes.Internal, "upload stream read failed")
 	}
 	if first.Header == nil {
