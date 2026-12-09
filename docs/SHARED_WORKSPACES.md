@@ -298,8 +298,25 @@ ALTER TABLE change_log ADD COLUMN author_user_id TEXT
 - **AuthService: `RegisterWithInvite{Token, Username, Password, DeviceLabel}`.** It is
   **pre-auth**, works even when `REGISTRATION_OPEN=false`, and needs a pending, unexpired invite.
   It creates the local account with role `member` and returns exactly what `Register` returns. It
-  does not consume the invite; `AcceptInvite` does. It uses the same password policy and rate
+  binds the invite to that account in the same transaction, so one link admits exactly one
+  account and only that account may call `AcceptInvite`. It uses the same password policy and rate
   limits as `Register`.
 - **Account deletion.** Deleting a member removes their memberships, wraps and pending
   acceptances. Deleting an owner removes the members' access to the owner's workspaces, which
   the existing per-user delete already does for the data.
+
+## Revision 2 — security review (2026-12-09)
+
+- **Invites:** tokens must be at least 22 URL-safe characters (128 bits). An owner can have at most
+  20 pending invites. Invite sign-up and lookup are rate limited per client address (behind the
+  trusted proxies) and per token.
+- **Keyring:** `GetKeyring` is owner-only. Members get the workspace key only through their wraps.
+- **Billing:** the owner pays. Member calls on a shared workspace check the owner's plan, not the
+  member's.
+- **Removal:** deleting a workspace or removing a member cuts access immediately. That covers the
+  watch stream, key visibility and every sharing row.
+- **Account keys:** replaced versions are kept in `account_keys_history`. After 32 versions,
+  further replacements are refused.
+- **Open item:** payloads aren't bound to their sequence position, so the server could reorder or
+  replay batches within one key version. A later change will bind `seq` or a snapshot generation
+  into the envelope.
