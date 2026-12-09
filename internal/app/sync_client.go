@@ -1728,7 +1728,10 @@ func pullActiveWorkspaceFromBackend(reloadOnApply bool) {
 	if activeWorkspaceIsMemberShared() {
 		// Shared with this account by its owner: v2 only, never a v1 pull
 		// (which would seed this account's own copy on "not found").
+		// The live watch is (re)started here too: one started at boot behind
+		// the App Lock gate stops at once, and this runs after unlocking.
 		markHostedHydrationReady()
+		startV2Watch()
 		requestV2Sync()
 		return
 	}
