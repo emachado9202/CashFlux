@@ -274,13 +274,32 @@ func showProtectedStorageGate(cause error, onReady func()) {
 		protectedGateCallbacks = append(protectedGateCallbacks, cb)
 	}
 	listen(unlock, "click", attempt)
-	listen(passkey, "click", func() {
+	// startPasskey runs the passkey ceremony. A failure is logged with its
+	// reason and shown in plain words; an automatic attempt that the browser
+	// refuses (some require a tap first) quietly leaves the button for the
+	// person to press, instead of reporting a failed unlock.
+	startPasskey := func(automatic bool) {
 		if busy || explicitlyUnlocked {
 			return
 		}
+		attemptStarted = time.Now()
 		setBusy(true)
-		unlockWithPasskey(doc, gate, completed)
-	})
+		unlockWithPasskey(doc, gate, func(err error) {
+			if err == nil {
+				completed(nil)
+				return
+			}
+			slog.Warn("applock passkey unlock failed", "automatic", automatic, "error", err.Error())
+			setBusy(false)
+			if automatic {
+				message.Set("textContent", protectedGateText("enc31.passkeyTap"))
+				passkey.Call("focus")
+				return
+			}
+			message.Set("textContent", protectedGateText("enc31.passkeyFailed")+" ("+err.Error()+")")
+		})
+	}
+	listen(passkey, "click", func() { startPasskey(false) })
 	listen(recovery, "click", func() {
 		if busy || recovery.Get("disabled").Bool() {
 			return
@@ -343,6 +362,11 @@ func showProtectedStorageGate(cause error, onReady func()) {
 	gate.Call("addEventListener", "keydown", key)
 	protectedGateCallbacks = append(protectedGateCallbacks, key)
 	doc.Get("body").Call("appendChild", gate)
+	// A device with a passkey for this lock opens it straight away, so the
+	// passcode is only the fallback.
+	if !legacy && !pendingChange && !needsRepair && passkey.Get("style").Get("display").String() != "none" {
+		startPasskey(true)
+	}
 	if root := doc.Call("getElementById", "app"); root.Truthy() {
 		root.Set("inert", true)
 	}

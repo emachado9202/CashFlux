@@ -13,6 +13,8 @@ func init() {
 		"enc31.passcode":      "Passcode",
 		"enc31.unlock":        "Unlock",
 		"enc31.passkey":       "Unlock with passkey",
+		"enc31.passkeyTap":    "Tap Unlock with passkey to continue, or enter your passcode.",
+		"enc31.passkeyFailed": "Your passkey could not unlock CashFlux. You can try again or enter your passcode.",
 		"enc31.recovery":      "Use recovery key",
 		"enc31.recoveryLabel": "Recovery key",
 		"enc31.usePasscode":   "Use passcode",
