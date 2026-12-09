@@ -381,6 +381,16 @@ func Run() {
 		})
 		return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{Content: content})
 	})
+	// /join is the invite page. It sits outside HostedAuthGate: an invitee
+	// arrives signed out and creates or signs in to an account right there.
+	r.Register(uistate.RoutePath("/join"), func(router.Attrs) *router.Element {
+		return ui.CreateElement(Shell, ShellProps{
+			Title:      uistate.T("join.title"),
+			Subtitle:   uistate.T("join.subtitle"),
+			ActivePath: "/join",
+			View:       func() ui.Node { return ui.CreateElement(JoinScreen) },
+		})
+	})
 	// Unknown paths fall back to the dashboard, still inside the Shell.
 	r.Register("*", func(router.Attrs) *router.Element {
 		home := screens.All()[0]

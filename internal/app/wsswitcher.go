@@ -209,6 +209,7 @@ type wsMenuItemProps struct {
 // hook stays stable across the list (the On*-hooks-in-loops rule).
 func wsMenuItem(props wsMenuItemProps) uic.Node {
 	id := props.ID
+	label := sharedWorkspaceLabel(workspace.Workspace{ID: id})
 	cls := tw.Fold(tw.WFull, tw.TextLeft, tw.Px2, tw.Py15, tw.Rounded, tw.HoverBgHover, tw.Flex, tw.ItemsCenter, tw.JustifyBetween, tw.Gap2)
 	if props.Active {
 		cls += " " + tw.Fold(tw.BgHover, tw.TextFg, tw.FontMedium)
@@ -218,6 +219,7 @@ func wsMenuItem(props wsMenuItemProps) uic.Node {
 		Span(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, tw.MinW0),
 			wsColorDot(props.Color),
 			Span(css.Class(tw.Truncate), props.Name),
+			If(label != "", Span(css.Class(tw.FontXS, tw.TextDim, tw.Truncate), Attr("data-testid", "ws-shared-label"), label)),
 		),
 		If(props.Active, Span(css.Class(tw.TextUp), "✓")),
 	)

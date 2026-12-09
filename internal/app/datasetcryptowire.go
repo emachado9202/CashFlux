@@ -148,6 +148,7 @@ func finishProtectedUnlock(passcode string, done func(error)) {
 				pullActiveWorkspaceFromBackend(true)
 			}
 		}
+		sharingAfterUnlock()
 		done(nil)
 	}()
 }
@@ -440,7 +441,11 @@ func runSecureLockTransition(passcode string, config applock.Config, discardVaul
 	}); err != nil {
 		return err
 	}
-	return commitSecureLockTransition(t, journal)
+	if err := commitSecureLockTransition(t, journal); err != nil {
+		return err
+	}
+	resealSharingAccount(passcode)
+	return nil
 }
 
 func recoverSecureLockTransition() (string, bool, error) {
