@@ -1,3 +1,12 @@
+## 2026-12-09 — Revert "established devices take each other's edits"
+
+A stale device (offline since the previous evening) came online, published its old copy as the
+winner, and the owner's established PC adopted it under the new rule instead of defending its
+newer data. Hours of accounts and categories disappeared from the PC and every other device.
+The data was recovered from the Litestream point-in-time backup (00:19 local copy). The rule is
+reverted until a stale publisher can be told apart from a newer edit; established clients go back
+to defending their copy (the conflict dialog returns, but nothing is lost silently).
+
 ## 2026-12-09 — Stop the lock screen crashing when the passkey starts
 
 On a reload, the passkey never appeared. The browser console showed why:
