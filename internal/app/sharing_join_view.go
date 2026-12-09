@@ -54,7 +54,9 @@ func JoinScreen() uic.Node {
 		switch phase {
 		case joinWaiting:
 			delay = 5 * time.Second
-		case joinConnect, joinFailed:
+		case joinConnect, joinFailed, joinPasscode:
+			// Setting a passcode finishes asynchronously (its done callback
+			// does not report completion), so keep checking.
 			delay = 3 * time.Second
 		default:
 			return nil

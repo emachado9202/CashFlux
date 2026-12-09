@@ -230,8 +230,9 @@ func openSharedLocalWorkspace(localID, name string) {
 		return
 	}
 	next := r.Add(localID, name).SetActive(localID).SetColor(localID, paletteColor(len(r.Workspaces)))
-	data, err := store.Export(store.EmptyDataset())
+	data, err := sharedWorkspaceDataset()
 	if err != nil {
+		sharingLog().Warn("shared workspace could not be prepared", "err", err)
 		return
 	}
 	suspendAutosave = true
@@ -247,6 +248,24 @@ func openSharedLocalWorkspace(localID, name string) {
 		})
 	})
 }
+
+// sharedWorkspaceDataset is the starting dataset of a newly opened shared
+// workspace: empty until its first sync, but carrying this device's
+// preferences. Preferences live inside the dataset and hold the server
+// address and the sync switch, so without them the new workspace would point
+// at the default server and could never sync.
+func sharedWorkspaceDataset() ([]byte, error) {
+	ds := store.EmptyDataset()
+	encoded, err := json.Marshal(uistate.LoadPrefs().Normalize())
+	if err != nil {
+		return nil, err
+	}
+	ds.SettingsKV = map[string]string{sharedPrefsSettingKey: string(encoded)}
+	return store.Export(ds)
+}
+
+// sharedPrefsSettingKey is the dataset setting that stores preferences.
+const sharedPrefsSettingKey = "cashflux:prefs"
 
 // sharedWorkspaceLabel returns "Shared by <owner>" for a member workspace.
 func sharedWorkspaceLabel(w workspace.Workspace) string {
