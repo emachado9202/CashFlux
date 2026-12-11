@@ -12,6 +12,8 @@ Step 1: `GroupOf` maps every account type to one of six groups, declared in disp
 
 Step 2: `ui.Picker` learned group headings. Each run of options sharing a `Group` is wrapped in a `role="group"` labelled by its heading. Option indexes and ids stay global, so `aria-activedescendant` and arrow-key navigation did not change. The account selects being replaced also need three things the picker lacked: a "no account" / "all accounts" choice, a disabled state, and `aria-describedby`. The first cannot be an option with an empty value, because `FilterPickerOptions` treats that as a placeholder. It is a private sentinel value that `PickerCommitValue` maps back to "".
 
+Step 3: `internal/accountpicker` wraps the two. Screens pass the accounts they allow (already filtered, for example liquid sources only) plus the selected id, and get back an id. Grouping, ordering, archived retention and the duplicate-name type cue all happen in one place. It is a separate package because `internal/ui` must not import `domain`, and both `screens` and `app` (Quick add) need it. The open panel is portalled to `<body>`, outside the testkit fixture, so its wasm test covers the trigger; the grouped list is covered by `internal/ui`'s picker tests.
+
 ## 2026-12-09 — Shared households and git-like sync
 
 Two pieces of work ship together. **Shared households** (spec `docs/SHARED_WORKSPACES.md`) let the owner invite one more account as an editor. The data stays under the owner's account. Members get the household key wrapped to their own account key and signed by the owner. Every v2 sync handler goes through `ResolveWorkspaceAccess`. Removal rotates the key and ends access. A security review bound each invite to exactly one account and rate limited invite sign-up.
