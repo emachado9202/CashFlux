@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- The update banner's Reload button now always reaches the new version. Before, if the new version was still downloading, or its download had failed, Reload refreshed the page and the old offline copy loaded again, so the banner came straight back. Now Reload waits for a download in progress ("Downloading the update…") and then switches. If no download is coming, it removes the old offline copy and loads the new version from the server; offline, it keeps the old copy. `buildinfo.PlanApply` and `AfterInstall` decide each step and have unit tests. `swupdate.go` reads the service worker registration itself, and `index.html` drops `__cashfluxApplyUpdate` (`internal/buildinfo/apply.go`, `internal/app/swupdate.go`, `web/index.html`, `internal/i18n/en_swupdate.go`).
+
 ### Added
 - Shared households: invite one more account as an editor with a link and security code; both people edit the same household, every change is signed and encrypted end to end, and the owner can remove a member, which rotates the household key and ends their access.
 - Git-like sync: each device pulls, rebases its own edits, and pushes only those. A record changed on two devices waits for your decision while everything else keeps syncing.
