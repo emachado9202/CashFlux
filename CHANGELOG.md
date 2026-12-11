@@ -7,13 +7,15 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
-- Every screen that picks one account now uses the shared searchable, grouped account picker instead of a plain dropdown. That covers 33 screens: Quick add, transaction edit (account and "moved to"), payment links, transfer review, transfers and sweeps, workflows, the protected-balance panel, debt payoff, copy an existing account, settings and member defaults, recurring, plans, holdings, page scope, import, goals, rules and to-do links.
+- Every screen that picks one account now uses the shared searchable, grouped account picker instead of a plain dropdown. That covers 35 screens, including the Documents receipt and statement review: Quick add, transaction edit (account and "moved to"), payment links, transfer review, transfers and sweeps, workflows, the protected-balance panel, debt payoff, copy an existing account, settings and member defaults, recurring, plans, holdings, page scope, import, goals, rules and to-do links.
   - Archived accounts are no longer offered unless one is already chosen.
   - The picker opens on the chosen account, and its trigger keeps the field look of the dropdown it replaced.
   - Workflow pickers drop the raw " (credit_card)" type suffix, because the group headings already say the kind.
   - `accountselect` gains `TransferAccounts`, `SweepPairAccounts`, `ProtectableAccounts`, `Active` and `WithCurrency`, and `txnclassify` gains `CounterpartyAccounts`, so screens pass accounts rather than pre-built options.
   - Removed builders: `txnform.accountOptions`, `screens.TxnFormAccountOptions`, `acctTransferOptions`, `sweepAccountOptions`, `acctCopyOptions`, `goalAccountOptions`, `ruleBillAccountOptions` and `memberDefaultAccountOptions`.
   - `ui.Picker` gains `Selected`, `Required`, `Invalid` and `Class`.
+  - The Transactions account filter lists accounts in the same order: by kind, then A to Z.
+  - A closed picker no longer mounts its overlay, which kept a hidden overlay on the shared stack and broke other overlays opened from the same form.
 
 ### Fixed
 - Opening or closing a picker no longer changes its hook order (`GWC-RUNTIME-HOOK-ORDER`, "32 hooks last render, 33 now"), and its option rows are keyed. The framework's `Overlay` calls one more hook while open, so `pickerOverlay` now hosts it in a component of a different type while open and while closed (`internal/ui/picker.go`, `picker_hooks_wasm_test.go`).
