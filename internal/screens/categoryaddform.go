@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/categorytree"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
@@ -90,17 +91,7 @@ func categoryAddForm(props CategoryAddFormProps) ui.Node {
 		{Value: string(domain.KindIncome), Label: uistate.T("category.income")},
 	}
 
-	// Parent options: existing categories of the chosen kind, indented by depth.
-	var kindCats []domain.Category
-	for _, c := range app.Categories() {
-		if string(c.Kind) == kind.Get() {
-			kindCats = append(kindCats, c)
-		}
-	}
-	parentOpts := []uiw.SelectOption{{Value: "", Label: uistate.T("categories.noParentTop")}}
-	for _, f := range categorytree.Flatten(kindCats) {
-		parentOpts = append(parentOpts, uiw.SelectOption{Value: f.Category.ID, Label: uiw.IndentLabel(f.Depth) + f.Category.Name})
-	}
+	cats := app.Categories()
 
 	return Form(css.Class("form-grid"), Attr("id", "category-add-form"), Attr("data-testid", "category-add-form"), OnSubmit(add),
 		Input(append(append([]any{css.Class("field"), Attr("id", "cat-add"), Type("text"), Attr("aria-required", "true"), Placeholder(uistate.T("common.name")), OnInput(onName)}, errAttrs("cat-err", errMsg.Get())...), uiw.FieldValue(name.Get()))...),
@@ -112,11 +103,14 @@ func categoryAddForm(props CategoryAddFormProps) ui.Node {
 				AriaLabel: uistate.T("categories.kindAria"),
 			})),
 		uiw.FormField(uistate.T("categories.parentOptional"),
-			uiw.SelectInput(uiw.SelectInputProps{
-				Options:   parentOpts,
-				Selected:  parentID.Get(),
-				OnChange:  func(v string) { parentID.Set(v) },
-				AriaLabel: uistate.T("categories.parentOptional"),
+			categorypicker.Picker(categorypicker.Props{
+				ID:         "cat-add-parent",
+				Label:      uistate.T("categories.parentOptional"),
+				Categories: cats,
+				Offered:    categorytree.ParentCandidates(cats, "", domain.CategoryKind(kind.Get())),
+				Selected:   parentID.Get(),
+				OnChange:   func(id string) { parentID.Set(id) },
+				ClearLabel: uistate.T("categories.noParentTop"),
 			})),
 		Input(css.Class("color-input"), Type("color"), Attr("title", uistate.T("categories.color")), Attr("aria-label", uistate.T("categories.color")), OnInput(onColor), uiw.FieldValue(color.Get())),
 		Label(css.Class("checkbox-label"), Attr("title", uistate.T("categories.deductibleTitle")),
