@@ -164,13 +164,6 @@ func TestInspect(t *testing.T) {
 	if d.Name != "Custom" {
 		t.Fatal(d)
 	}
-	opts := CategoryOptions(categories(), bs, "monthly", domain.GroupOwnerID)
-	if len(opts) != 4 || !opts[0].Disabled || opts[1].Disabled {
-		t.Fatal(opts)
-	}
-	if len(CategoryOptions(nil, nil, "", "")) != 0 {
-		t.Fatal("nil options")
-	}
 }
 func TestPrepareValidation(t *testing.T) {
 	for _, tc := range []struct {
@@ -529,5 +522,35 @@ func TestCategoryOrderIsStableAndDoesNotMutateRecords(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ids, []string{"a1", "a2", "b", "z"}) || !reflect.DeepEqual(cats, before) {
 		t.Fatal(ids, cats)
+	}
+}
+
+func TestOfferedCategories(t *testing.T) {
+	food := domain.Budget{ID: "b", CategoryID: "food", Period: domain.PeriodMonthly, OwnerID: domain.GroupOwnerID, Scope: domain.ScopeShared}
+	ids := func(cs []domain.Category) []string {
+		out := []string{}
+		for _, c := range cs {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name          string
+		budgets       []domain.Budget
+		period, owner string
+		want          []string
+	}{
+		{"no budgets offers all", nil, "monthly", domain.GroupOwnerID, []string{"food", "child", "pay", "other"}},
+		{"same period and owner is withheld", []domain.Budget{food}, "monthly", domain.GroupOwnerID, []string{"child", "pay", "other"}},
+		{"another period is still offered", []domain.Budget{food}, "weekly", domain.GroupOwnerID, []string{"food", "child", "pay", "other"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ids(OfferedCategories(categories(), tc.budgets, tc.period, tc.owner)); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := OfferedCategories(nil, nil, "", ""); len(got) != 0 {
+		t.Fatalf("nil categories offered %v", got)
 	}
 }

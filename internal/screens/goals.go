@@ -211,16 +211,6 @@ func goalLinkAccounts(accounts []domain.Account, selected string) []domain.Accou
 	return out
 }
 
-// goalCategoryOptions builds the linked-category SelectOptions for a goal/fund,
-// with a leading "no link" choice. Used by goaladdform and the inline edit (C192).
-func goalCategoryOptions(categories []domain.Category, selected string) []uiw.SelectOption {
-	opts := []uiw.SelectOption{{Value: "", Label: uistate.T("goals.noCategoryLink")}}
-	for _, c := range categories {
-		opts = append(opts, uiw.SelectOption{Value: c.ID, Label: c.Name})
-	}
-	return opts
-}
-
 // accountName returns an account's name by id, or "" when not found.
 func accountName(accounts []domain.Account, id string) string {
 	if a, ok := domain.AccountByID(accounts, id); ok {
