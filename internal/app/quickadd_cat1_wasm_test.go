@@ -6,6 +6,7 @@ package app
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -45,7 +46,18 @@ func TestQuickAddCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	}
 	findAppTestID(f, "input", "catpick-search").Input("Repairs")
 	f.Stabilize()
-	findAppTestID(f, "select", "catpick-parent").Change("cat-add-home")
+	f.ByID("catpick-parent").Dispatch("onkeydown", render.Event{Key: "ArrowDown"})
+	f.Stabilize()
+	for n := 0; ; n++ {
+		option := f.ByID("catpick-parent-option-" + strconv.Itoa(n))
+		if !option.Exists() {
+			t.Fatal("the parent picker does not offer Home")
+		}
+		if option.Attr("data-value") == "cat-add-home" {
+			option.Dispatch("onclick", render.Event{})
+			break
+		}
+	}
 	f.Stabilize()
 	findAppTestID(f, "button", "catpick-create").Click()
 	f.Stabilize()

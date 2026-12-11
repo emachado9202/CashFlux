@@ -194,13 +194,12 @@ test.describe("review surface: category picker", () => {
     await expect(make).toContainText(/Cold Brew/);
 
     // Nest it under an existing parent, which no inline quick-add could do before.
-    const parent = app.getByTestId("catpick-parent");
-    const parentOpts = await parent.locator("option").evaluateAll((els) =>
-      els.map((e) => ({ v: e.value, t: e.textContent.trim() })),
-    );
-    const inside = parentOpts.find((o) => o.v !== "");
-    expect(inside, "there should be a top-level category to nest under").toBeTruthy();
-    await parent.selectOption(inside.v);
+    // The parent is chosen in the shared category picker: open it and take the
+    // first real category (option 0 is "as a top-level category").
+    await app.getByTestId("catpick-parent").click();
+    const inside = app.locator('#catpick-parent-listbox [role="option"][aria-disabled="false"]').nth(1);
+    await expect(inside, "there should be a category to nest under").toBeVisible();
+    await inside.click();
     await app.getByTestId("catpick-create").click();
 
     // The picker closes and the new category is selected on the row.

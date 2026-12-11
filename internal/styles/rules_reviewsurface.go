@@ -545,7 +545,9 @@ func registerReviewSurface() {
 		padding("var(--space-1) 0"),
 	)
 	rule(".catpick-opt",
-		display("block"),
+		display("flex"),
+		alignItems("baseline"),
+		gap("var(--space-2)"),
 		width("100%"),
 		background("none"),
 		border("0"),
@@ -556,7 +558,20 @@ func registerReviewSurface() {
 		cursor("pointer"),
 	)
 	rule(".catpick-opt:hover", background("var(--hover)"))
-	rule(".catpick-opt.is-child", paddingLeft("var(--space-6)"))
+	// A sub-category is indented per level (inline padding) and names its
+	// parents in a quieter line beside it; a parent listed only to hold its
+	// sub-categories is greyed and not clickable.
+	rule(".catpick-opt-name", flexShrink("0"))
+	rule(".catpick-opt-path",
+		minWidth("0"),
+		overflow("hidden"),
+		textOverflow("ellipsis"),
+		whiteSpace("nowrap"),
+		color("var(--text-dim)"),
+		fontSize("var(--font-size-xs)"),
+		fontWeight("var(--font-weight-regular)"),
+	)
+	rule(".catpick-opt:disabled", color("var(--text-dim)"), cursor("default"), background("none"))
 	rule(".catpick-opt.is-sel", color("var(--accent)"), fontWeight("var(--font-weight-semibold)"))
 	rule(".catpick-empty",
 		padding("var(--space-4) var(--space-3)"),

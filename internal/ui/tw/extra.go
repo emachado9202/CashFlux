@@ -96,6 +96,7 @@ var (
 	LeftFull = raw("left", "100%")
 	Right0   = raw("right", "0")
 	Ml1      = raw("margin-left", "0.25rem")
+	Ml4      = raw("margin-left", "1rem")
 	Z40      = raw("z-index", "40")
 
 	// flex child sizing

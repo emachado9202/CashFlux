@@ -5,6 +5,7 @@
 package screens
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
@@ -18,4 +19,24 @@ func pickerFixtureTarget(t *testing.T, f *render.Fixture) {
 	previous := categoryPickerPortal
 	categoryPickerPortal = ui.PortalTarget{Node: f.Target()}
 	t.Cleanup(func() { categoryPickerPortal = previous })
+}
+
+// chooseSharedPickerOption opens the shared picker whose trigger id is id and
+// clicks the option whose value is value. The picker portals its list to
+// <body>, so the rendered tree must sit inside a Body element.
+func chooseSharedPickerOption(t *testing.T, f *render.Fixture, id, value string) {
+	t.Helper()
+	f.ByID(id).Dispatch("onkeydown", render.Event{Key: "ArrowDown"})
+	f.Stabilize()
+	for n := 0; ; n++ {
+		option := f.ByID(id + "-option-" + strconv.Itoa(n))
+		if !option.Exists() {
+			t.Fatalf("picker %s has no option with value %q", id, value)
+		}
+		if option.Attr("data-value") == value {
+			option.Dispatch("onclick", render.Event{})
+			f.Stabilize()
+			return
+		}
+	}
 }

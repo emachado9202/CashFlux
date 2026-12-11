@@ -418,7 +418,7 @@ type pickerOptionRowProps struct {
 }
 
 // pickerOptionRow renders one option. The option is wrapped once per level of depth, so it
-// indents with its place in the tree. Indentation is capped at 24 levels.
+// indents one step (1rem) per level of the tree. Indentation is capped at 24 levels.
 func pickerOptionRow(props pickerOptionRowProps) uic.Node {
 	option := Button(css.Class("cf-picker-option", pickerOptionStyles),
 		Attr("id", props.ID), Attr("type", "button"), Attr("role", "option"), Attr("aria-selected", boolAttr(props.Active)),
@@ -428,10 +428,10 @@ func pickerOptionRow(props pickerOptionRowProps) uic.Node {
 				props.OnChoose(props.Option.Value)
 			}
 		}),
-		Attr("data-depth", props.Depth), props.Option.Label, If(props.Option.Secondary != "", Span(css.Class("cf-picker-secondary", secondaryTextStyles), props.Option.Secondary)),
+		Attr("data-depth", props.Depth), Attr("data-value", props.Option.Value), props.Option.Label, If(props.Option.Secondary != "", Span(css.Class("cf-picker-secondary", secondaryTextStyles), props.Option.Secondary)),
 	)
 	for range min(props.Depth, 24) {
-		option = Div(css.Class("cf-picker-indent", css.New(tw.Ml1)), option)
+		option = Div(css.Class("cf-picker-indent", css.New(tw.Ml4)), option)
 	}
 	return option
 }

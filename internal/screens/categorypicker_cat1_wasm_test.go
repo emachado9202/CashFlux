@@ -11,6 +11,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
+	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -34,7 +35,7 @@ func TestEditCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	f := render.New(t)
 	pickerFixtureTarget(t, f)
 	defer f.Cleanup()
-	f.Render(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{TxnID: txn.ID}))
+	f.Render(Body(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{TxnID: txn.ID})))
 	selectNode := findByTestID(f, "select", "txn-edit-category")
 	if selectNode == nil || !strings.Contains(selectNode.Text(), "Home > Utilities") || strings.Contains(selectNode.Text(), "Pay") {
 		t.Fatalf("expense options should be kind-filtered and full-path: %#v / %q", selectNode, selectNode.Text())
@@ -52,8 +53,7 @@ func TestEditCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	}
 	findByTestID(f, "input", "catpick-search").Input("Side work")
 	f.Stabilize()
-	findByTestID(f, "select", "catpick-parent").Change("cat-income")
-	f.Stabilize()
+	chooseSharedPickerOption(t, f, "catpick-parent", "cat-income")
 	findByTestID(f, "button", "catpick-create").Click()
 	f.Stabilize()
 	var created domain.Category

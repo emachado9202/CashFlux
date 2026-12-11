@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
+- The "Choose a category" panel (search and create) shows the category tree: each sub-category is indented one step per level, with its parents named beside it in a quieter line, and searching a parent's name lists its sub-categories. A new category can now go inside any category of its kind at any depth, chosen in the shared category picker, not only under a top-level one. Shared picker options indent 1rem per level and carry `data-value` (`internal/screens/categorypicker.go`, `internal/styles/rules_reviewsurface.go`, `internal/ui/picker.go`).
 - Every screen that picks one account now uses the shared searchable, grouped account picker instead of a plain dropdown. That covers 35 screens, including the Documents receipt and statement review: Quick add, transaction edit (account and "moved to"), payment links, transfer review, transfers and sweeps, workflows, the protected-balance panel, debt payoff, copy an existing account, settings and member defaults, recurring, plans, holdings, page scope, import, goals, rules and to-do links.
   - Archived accounts are no longer offered unless one is already chosen.
   - The picker opens on the chosen account, and its trigger keeps the field look of the dropdown it replaced.
