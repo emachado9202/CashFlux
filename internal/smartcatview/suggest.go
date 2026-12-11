@@ -5,8 +5,6 @@ package smartcatview
 import (
 	"strings"
 
-	"github.com/monstercameron/CashFlux/internal/categorytree"
-	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/catsuggest"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/reviewqueue"
@@ -106,20 +104,6 @@ func MerchantWrites(txn domain.Transaction, txns []domain.Transaction, categoryI
 		ids = append(ids, t.ID)
 	}
 	return writes, ids
-}
-
-// Option is a plain picker option, independent of the rendering framework.
-type Option struct{ Value, Label string }
-
-// CategoryOptions builds the placeholder and qualified options in category-tree order.
-func CategoryOptions(cats []domain.Category, kind domain.CategoryKind, placeholder string) []Option {
-	out := []Option{{Label: placeholder}}
-	for _, f := range categorytree.Flatten(cats) {
-		if f.Category.Kind == kind {
-			out = append(out, Option{Value: f.Category.ID, Label: catname.Label(cats, f.Category)})
-		}
-	}
-	return out
 }
 
 // TransactionLabel prefers a trimmed payee and otherwise uses the description.

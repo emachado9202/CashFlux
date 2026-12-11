@@ -12,6 +12,7 @@ package screens
 
 import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/catsuggest"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -169,9 +170,10 @@ func catSuggestForm(p catSuggestFormProps) ui.Node {
 		}),
 		uiw.FormField(uistate.T("catSuggest.pickLabel"),
 			Div(css.Class("csug-pick-row", tw.Flex, tw.ItemsCenter, tw.Gap2),
-				uiw.SelectInput(uiw.SelectInputProps{
-					AriaLabel: uistate.T("catSuggest.pickLabel"), Selected: p.Chosen,
-					Options: catSuggestOptions(p.Categories, kind), OnChange: p.OnPick, TestID: "catsuggest-pick",
+				categorypicker.Picker(categorypicker.Props{
+					ID: "catsuggest-pick", TestID: "catsuggest-pick", Label: uistate.T("catSuggest.pickLabel"),
+					Categories: p.Categories, Offered: categorypicker.OfKind(p.Categories, kind),
+					Selected: p.Chosen, ClearLabel: uistate.T("review.choose"), OnChange: p.OnPick,
 				}),
 				TxnNewCategoryAction("catsuggest-new-category", p.PickerOpen, newCategory),
 				ui.CreateElement(catSuggestAIAction, catSuggestAIActionProps{Enabled: p.AIEnabled, Loading: p.Loading, OnAsk: p.OnAsk}),
@@ -230,16 +232,6 @@ func catSuggestBatch(p catSuggestBatchProps) ui.Node {
 	return If(p.Others > 0, Label(css.Class("csug-batch", tw.Flex, tw.ItemsCenter, tw.Gap2, "txn-check-row"),
 		Input(append([]any{css.Class("cf-check"), Type("checkbox"), Attr("data-testid", "catsuggest-batch"), option}, checkedAttr(p.Checked)...)...),
 		Span(css.Class(tw.FontSM), uistate.T("catSuggest.batchLabel", p.Others))))
-}
-
-// catSuggestOptions adapts the pure option values to the framework's props.
-func catSuggestOptions(cats []domain.Category, kind domain.CategoryKind) []uiw.SelectOption {
-	options := smartcatview.CategoryOptions(cats, kind, uistate.T("review.choose"))
-	out := make([]uiw.SelectOption, 0, len(options))
-	for _, o := range options {
-		out = append(out, uiw.SelectOption{Value: o.Value, Label: o.Label})
-	}
-	return out
 }
 
 // applyCatSuggestionToMerchant persists one undoable, merchant-scoped confirmation. It returns the

@@ -20,6 +20,8 @@ Step 2, split lines. Each line's picker builds from all categories and offers th
 
 Step 3, Review. Both category selects (bulk merchant rows and the single card) are pickers that offer the charge's kind. "Choose a category" stays as the clear choice, so clearing a pick still works as before. Merchant keys are free text with spaces, which is not a safe element id (the picker derives `#id` selectors and `aria-controls` from it), so the row's id is the hex-encoded key and the test id keeps `review-cat-<key>`. The hand-set marker cannot ride on the picker as `data-manual`, so it is now an `is-manual` class on the trigger. The style rule in `rules_reviewsurface.go` still targets `.rvs-cat[data-manual="true"]` and needs `.rvs-cat.is-manual`. That file is not this task's. `categorySelectNodes` in `screens/categorypicker.go` has no callers left, and that file belongs to the tree agent.
 
+Step 4, the "Suggest a category" dialog. The picker replaces `SelectInput`, with the same kind filter and the same "Choose a category" clear choice. Its option builder, `smartcatview.CategoryOptions` (and `Option`), had no other caller and is removed.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.
