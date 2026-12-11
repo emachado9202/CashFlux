@@ -35,6 +35,9 @@ type Props struct {
 	ClearLabel string
 	// Placeholder is shown while nothing is chosen. Empty means "Choose a category".
 	Placeholder string
+	// Unavailable lists offered categories that are shown greyed out and cannot
+	// be chosen, each with the reason shown beside it.
+	Unavailable map[string]string
 	// GroupByKind splits a list holding both spending and income categories
 	// into a section for each.
 	GroupByKind bool
@@ -58,7 +61,7 @@ func Picker(p Props) uic.Node {
 	if p.GroupByKind {
 		heading = KindHeading
 	}
-	options := Options(p.Categories, p.Offered, heading)
+	options := MarkUnavailable(Options(p.Categories, p.Offered, heading), p.Unavailable)
 	class := "field cf-category-picker"
 	if p.Class != "" {
 		class = p.Class + " cf-category-picker"

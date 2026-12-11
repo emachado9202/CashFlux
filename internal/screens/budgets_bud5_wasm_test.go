@@ -85,6 +85,9 @@ func TestBudgetAddCategoryPickerWithholdsExistingPeriodBudgets(t *testing.T) {
 			t.Fatalf("a spending budget offers the %s category %q", c.Kind, c.Name)
 		}
 	}
+	if got := p.TakenCategories["c-transport"]; got != "Already budgeted for this period" {
+		t.Fatalf("Transportation is not listed as taken with its reason: %q", got)
+	}
 }
 
 func TestBudgetAddCategorySelectionDefaultsName(t *testing.T) {

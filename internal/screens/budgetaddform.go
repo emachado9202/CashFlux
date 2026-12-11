@@ -93,9 +93,13 @@ type budgetAddViewProps struct {
 	// OfferedCategories are the categories this budget may track: its kind,
 	// and not already budgeted for the period and owner.
 	OfferedCategories []domain.Category
-	CopyOptions       []uiw.SelectOption
-	Template          budgetAddTemplateMemo
-	Suggestion        budgetform.Suggestion
+	// TakenCategories are the categories of this budget's kind that already have
+	// a budget for the period and owner, each with the reason it cannot be
+	// chosen. The picker lists them greyed out.
+	TakenCategories map[string]string
+	CopyOptions     []uiw.SelectOption
+	Template        budgetAddTemplateMemo
+	Suggestion      budgetform.Suggestion
 }
 
 func budgetAddFormReady(cp budgetAddFormComponentProps) ui.Node {
@@ -273,6 +277,16 @@ func budgetAddMessages(p budgetAddViewProps) budgetAddViewProps {
 		p.SuggestScope = uistate.T("budgets.suggestScoped", uistate.T("budgets.scopeNoteCats", p.Suggestion.ScopePath))
 	}
 	p.OfferedCategories = budgetform.OfferedCategories(v.Categories, p.Budgets, p.Draft.Period, p.Draft.Owner)
+	p.TakenCategories = map[string]string{}
+	offered := make(map[string]bool, len(p.OfferedCategories))
+	for _, c := range p.OfferedCategories {
+		offered[c.ID] = true
+	}
+	for _, c := range v.Categories {
+		if !offered[c.ID] {
+			p.TakenCategories[c.ID] = uistate.T("budgets.categoryAlreadyBudgeted")
+		}
+	}
 	p.CopyOptions = []uiw.SelectOption{{Value: "", Label: uistate.T("budgets.copyExisting")}}
 	for _, b := range p.Budgets {
 		p.CopyOptions = append(p.CopyOptions, uiw.SelectOption{Value: b.ID, Label: b.Name})
@@ -515,7 +529,7 @@ func budgetAddCategory(p budgetAddViewProps) ui.Node {
 				Control: func(a uiw.FieldA11y) ui.Node {
 					return categorypicker.Picker(categorypicker.Props{
 						ID: a.ID, Label: a.Label, Placeholder: uistate.T("budgets.chooseCategory"),
-						Categories: p.Categories, Offered: p.OfferedCategories,
+						Categories: p.Categories, Offered: p.Preview.Categories, Unavailable: p.TakenCategories,
 						Selected: p.Draft.CategoryID, OnChange: p.Actions.Category,
 						DescribedBy: a.DescribedBy, Required: a.Required, Invalid: a.Invalid,
 						TestID: "budget-existing-cat",

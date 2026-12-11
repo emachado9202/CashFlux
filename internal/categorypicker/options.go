@@ -137,6 +137,33 @@ func kindOrder(kinds map[domain.CategoryKind]bool) []domain.CategoryKind {
 	return out
 }
 
+// MarkUnavailable greys out the options whose id is in reasons and adds the
+// reason after the parents' path ("Auto · Already budgeted for this period"),
+// so a person sees the category is there and why it cannot be chosen.
+func MarkUnavailable(options []ui.PickerOption, reasons map[string]string) []ui.PickerOption {
+	if len(reasons) == 0 {
+		return options
+	}
+	out := make([]ui.PickerOption, len(options))
+	copy(out, options)
+	for i, o := range out {
+		reason, ok := reasons[o.Value]
+		if !ok {
+			continue
+		}
+		out[i].Disabled = true
+		if reason == "" {
+			continue
+		}
+		if o.Secondary == "" {
+			out[i].Secondary = reason
+		} else {
+			out[i].Secondary = o.Secondary + " · " + reason
+		}
+	}
+	return out
+}
+
 // SelectedLabel is the trigger text for selected: its full path ("Auto > Gas"),
 // so a closed picker always says where the chosen category lives. It returns
 // clearLabel when nothing is selected, and "" for an unknown id so the picker

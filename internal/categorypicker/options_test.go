@@ -123,3 +123,31 @@ func TestSelectedLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkUnavailable(t *testing.T) {
+	options := Options(testCats, OfKind(testCats, domain.KindExpense), nil)
+	got := rows(MarkUnavailable(options, map[string]string{"car": "Taken", "util": "Taken", "i9": ""}))
+	for _, r := range got {
+		switch r.Value {
+		case "car":
+			if !r.Disabled || r.Secondary != "Auto · Taken" {
+				t.Errorf("car = %+v", r)
+			}
+		case "util":
+			if !r.Disabled || r.Secondary != "Taken" {
+				t.Errorf("util = %+v", r)
+			}
+		case "i9":
+			if !r.Disabled || r.Secondary != "" {
+				t.Errorf("i9 = %+v", r)
+			}
+		default:
+			if r.Disabled {
+				t.Errorf("%s disabled", r.Value)
+			}
+		}
+	}
+	if options[1].Disabled {
+		t.Fatal("MarkUnavailable changed its input")
+	}
+}
