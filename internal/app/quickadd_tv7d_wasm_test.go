@@ -39,45 +39,22 @@ func TestQuickAddTV7DCategoryOptionsFollowDirection(t *testing.T) {
 	f.Render(Body(ID("tv7d-body"), ui.CreateElement(QuickAddHost)))
 	uistate.SetQuickAdd(true)
 	f.Render(Body(ID("tv7d-body"), ui.CreateElement(QuickAddHost)))
-	categorySelect := findAppTestID(f, "select", "txn-add-category")
-	if categorySelect == nil {
-		t.Fatalf("Quick Add category selector is missing: %q", f.Text())
+	if findAppTestID(f, "button", "txn-add-category") == nil {
+		t.Fatalf("Quick Add category picker is missing: %q", f.Text())
 	}
-	if !hasCategoryOption(f, "groceries") || hasCategoryOption(f, "salary") {
-		t.Fatalf("Money out should offer expense categories only; form=%q options=%v", f.Text(), categoryOptionValues(f))
+	if values := pickerValues(t, f, "txn-add-category"); !hasValue(values, "groceries") || hasValue(values, "salary") {
+		t.Fatalf("Money out should offer expense categories only; options=%v", values)
 	}
-	categorySelect.Change("groceries")
-	f.Stabilize()
+	choosePickerValue(t, f, "txn-add-category", "groceries")
 
 	findAppTestID(f, "button", "txn-add-direction-income").Click()
 	f.Stabilize()
-	if hasCategoryOption(f, "groceries") || !hasCategoryOption(f, "salary") {
-		t.Fatal("Money in should offer income categories only")
+	if values := pickerValues(t, f, "txn-add-category"); hasValue(values, "groceries") || !hasValue(values, "salary") {
+		t.Fatalf("Money in should offer income categories only; options=%v", values)
 	}
-	blankSelected := false
-	for _, option := range f.AllByTag("option") {
-		blankSelected = blankSelected || option.Property("value") == "" && option.Property("selected") == true
+	if got := f.ByID("txn-add-category").Text(); got != uistate.T("quickAdd.noCategory") {
+		t.Fatalf("changing direction must clear the now-invalid selected category; picker shows %q", got)
 	}
-	if !blankSelected {
-		t.Fatal("changing direction must clear the now-invalid selected category")
-	}
-}
-
-func hasCategoryOption(f *render.Fixture, value string) bool {
-	for _, option := range f.AllByTag("option") {
-		if option.Property("value") == value {
-			return true
-		}
-	}
-	return false
-}
-
-func categoryOptionValues(f *render.Fixture) []string {
-	var values []string
-	for _, option := range f.AllByTag("option") {
-		values = append(values, option.Property("value").(string)+":"+option.Text())
-	}
-	return values
 }
 
 func TestQuickAddTV7DCategoryValidityFollowsDirection(t *testing.T) {

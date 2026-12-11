@@ -180,32 +180,11 @@ func TestSuggestionTransaction(t *testing.T) {
 	}
 }
 
-func TestCategories(t *testing.T) {
-	cats := []domain.Category{{ID: "ten", Name: "Item 10", Kind: domain.KindExpense}, {ID: "nine", Name: "Item 9", Kind: domain.KindExpense}, {ID: "child", Name: "Child", ParentID: "nine", Kind: domain.KindExpense}, {ID: "income", Kind: domain.KindIncome}, {ID: "equal", Name: "Item 9", Kind: domain.KindExpense}}
-	for _, tc := range []struct {
-		dir  string
-		kind domain.CategoryKind
-		ids  []string
-	}{{"out", domain.KindExpense, []string{"nine", "equal", "child", "ten"}}, {"in", domain.KindIncome, []string{"income"}}} {
-		opts, kind := Categories(cats, tc.dir)
-		var ids []string
-		for _, o := range opts {
-			ids = append(ids, o.Value)
+func TestCategoryKind(t *testing.T) {
+	for dir, want := range map[string]domain.CategoryKind{"in": domain.KindIncome, "out": domain.KindExpense, "": domain.KindExpense} {
+		if got := CategoryKind(dir); got != want {
+			t.Fatalf("CategoryKind(%q) = %v, want %v", dir, got, want)
 		}
-		if kind != tc.kind || !reflect.DeepEqual(ids, tc.ids) {
-			t.Fatalf("options=%+v kind=%v", opts, kind)
-		}
-	}
-	if opts, _ := Categories(nil, ""); len(opts) != 0 {
-		t.Fatal(opts)
-	}
-	huge := make([]domain.Category, 2048)
-	for i := range huge {
-		huge[i] = domain.Category{ID: "a", Name: "Same", Kind: domain.KindExpense}
-	}
-	opts, _ := Categories(huge, "out")
-	if len(opts) != len(huge) {
-		t.Fatal(len(opts))
 	}
 }
 

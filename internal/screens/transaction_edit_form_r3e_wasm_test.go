@@ -55,7 +55,7 @@ func TestR3EEditFormUsesSharedOrderAndKeepsBodyActions(t *testing.T) {
 		t.Fatalf("bank text must be absent without an original-descriptor field: %q", text)
 	}
 	for _, check := range []struct{ tag, id string }{
-		{"button", "txn-edit-account"}, {"select", "txn-edit-category"}, {"button", "txn-edit-direction-expense"}, {"button", "txn-edit-direction-income"},
+		{"button", "txn-edit-account"}, {"button", "txn-edit-category"}, {"button", "txn-edit-direction-expense"}, {"button", "txn-edit-direction-income"},
 		{"div", "txn-edit-splits"}, {"button", "txn-edit-delete"},
 	} {
 		if findByTestID(fixture, check.tag, check.id) == nil {
@@ -101,11 +101,6 @@ func TestR3EEditFormUsesSharedOrderAndKeepsBodyActions(t *testing.T) {
 	}
 	if editGrid == nil || !strings.Contains(editGrid.Attr("class"), "txn-form-edit") {
 		t.Fatalf("Edit form is missing shared grid class: %#v", editGrid)
-	}
-	categoryOptions := findByTestID(fixture, "select", "txn-edit-category").Children()
-	newCategory := categoryOptions[len(categoryOptions)-1]
-	if newCategory.Text() != uistate.T("transactions.newCategoryOption") || newCategory.Property("value") != txnEditNewCategoryOption {
-		t.Fatalf("New category must be the labelled final category option: %#v", newCategory)
 	}
 	findByTestID(fixture, "button", "txn-edit-more-actions").Click()
 	for _, id := range []string{"txn-edit-split-toggle", "txn-edit-attach"} {

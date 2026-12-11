@@ -11,6 +11,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/catsuggest"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/icon"
@@ -617,48 +618,43 @@ func txnEditDirection(props txnEditDirectionProps) ui.Node {
 }
 
 type txnEditCategoryProps struct {
-	App              *appstate.App
-	Options          []uiw.SelectOption
-	Kind             domain.CategoryKind
-	Selected         string
-	Open             bool
-	Suggestion       ui.Node
-	OnOpen, OnClose  func()
-	OnSelect, OnPick func(string)
+	App *appstate.App
+	// Categories is every category; Offered is the kind the amount's direction allows.
+	Categories, Offered []domain.Category
+	Kind                domain.CategoryKind
+	Selected            string
+	Open                bool
+	Suggestion          ui.Node
+	OnOpen, OnClose     func()
+	OnSelect, OnPick    func(string)
 }
 
+// txnEditCategoryID names the edit form's category picker; there is one per form.
+const txnEditCategoryID = "txn-edit-category"
+
 func txnEditCategory(props txnEditCategoryProps) ui.Node {
-	selectID := ui.UseId()
-	selectGeneration := ui.UseState(0)
-	onCategory := func(value string) {
-		if value == txnEditNewCategoryOption {
-			// Selecting the command mutates the browser's live value even though
-			// the category state did not change. Remount just the select, keyed by
-			// the generation, so dismissing or reopening the picker retains the
-			// real category.
-			selectGeneration.Set(selectGeneration.Get() + 1)
-			props.OnOpen()
-		} else {
-			props.OnSelect(value)
-		}
-	}
+	// newName pre-fills the create panel with the name typed in the picker. The
+	// picker's create row is the form's only way in (TV7D: no bare plus button).
+	newName := ui.UseState("")
 	app := props.App
 	if app == nil {
 		app = appstate.Default
 	}
 	return Div(css.Class("labeled-field", "txn-edit-category-field"),
 		Div(css.Class("txn-edit-category-label"),
-			Label(For(selectID), css.Class("t-caption", tw.TextDim), uistate.T("quickAdd.category"))),
+			Label(For(txnEditCategoryID), css.Class("t-caption", tw.TextDim), uistate.T("quickAdd.category"))),
 		Div(css.Class("txn-cat-picker"),
 			Div(css.Class("txn-cat-row"),
-				WithKey(Div(css.Class("txn-cat-select"), ui.CreateElement(uiw.SelectInput, uiw.SelectInputProps{
-					Options: props.Options, Selected: props.Selected, OnChange: onCategory,
-					AriaLabel: uistate.T("quickAdd.category"), TestID: "txn-edit-category", ID: selectID, SyncValue: true,
-				})), selectGeneration.Get()),
+				Div(css.Class("txn-cat-select"), categorypicker.Picker(categorypicker.Props{
+					ID: txnEditCategoryID, TestID: txnEditCategoryID, Label: uistate.T("quickAdd.category"),
+					Categories: props.Categories, Offered: props.Offered, Selected: props.Selected,
+					ClearLabel: uistate.T("transactions.noCategory"), OnChange: props.OnSelect,
+					OnCreate: func(name string) { newName.Set(name); props.OnOpen() },
+				})),
 			),
 			props.Suggestion,
 			If(props.Open && app != nil, ui.CreateElement(categoryPickerComponent, categoryPickerComponentProps{App: app, Props: CategoryPickerProps{
-				Kind: props.Kind, Selected: props.Selected,
+				Kind: props.Kind, Selected: props.Selected, InitialQuery: newName.Get(),
 				OnPick:  func(categoryID string) { props.OnPick(categoryID) },
 				OnClose: func() { props.OnClose() },
 			}})),
@@ -680,12 +676,7 @@ func (s txnEditState) categoryNode() ui.Node {
 		suggested, ok := reviewSuggestion(s.app, candidate)
 		return txnEditSuggestion{Suggestion: suggested, Found: ok}
 	}, s.app, s.app.Rev(), revision, s.txn.ID, d.Amount, d.Direction)
-	options, kind := txnform.Categories(s.categories, d.Direction)
-	catOpts := []uiw.SelectOption{{Value: "", Label: uistate.T("transactions.noCategory")}}
-	for _, o := range options {
-		catOpts = append(catOpts, uiw.SelectOption{Value: o.Value, Label: o.Label})
-	}
-	catOpts = append(catOpts, uiw.SelectOption{Value: txnEditNewCategoryOption, Label: uistate.T("transactions.newCategoryOption")})
+	kind := txnform.CategoryKind(d.Direction)
 	name, show := txnform.SuggestionName(s.categories, proposal.Suggestion.CategoryID, d.CategoryID, proposal.Found)
 	var suggestion ui.Node
 	if show {
@@ -696,7 +687,7 @@ func (s txnEditState) categoryNode() ui.Node {
 			}})
 	}
 	setCategory := s.setText(func(d *txnform.Draft) *string { return &d.CategoryID })
-	return ui.CreateElement(txnEditCategory, txnEditCategoryProps{App: s.app, Options: catOpts, Kind: kind, Selected: d.CategoryID, Open: s.categoryPickerOpen.Get(), Suggestion: suggestion,
+	return ui.CreateElement(txnEditCategory, txnEditCategoryProps{App: s.app, Categories: s.categories, Offered: categorypicker.OfKind(s.categories, kind), Kind: kind, Selected: d.CategoryID, Open: s.categoryPickerOpen.Get(), Suggestion: suggestion,
 		OnOpen: func() { s.categoryPickerOpen.Set(true); s.showProblem("") }, OnClose: func() { s.categoryPickerOpen.Set(false) }, OnSelect: setCategory,
 		OnPick: func(id string) { setCategory(id); s.categoryPickerOpen.Set(false) }})
 }
@@ -962,9 +953,8 @@ func txnEditDeleteButton(props txnEditDeleteButtonProps) ui.Node {
 // Transaction direction values for the edit form's sign control. They are the
 // form's own vocabulary, not persisted — the stored truth is the amount's sign.
 const (
-	txnDirOut                = "out"
-	txnDirIn                 = "in"
-	txnEditNewCategoryOption = "__txn_edit_new_category__"
+	txnDirOut = "out"
+	txnDirIn  = "in"
 )
 
 // accountField renders the "which account is this on" picker — the correction

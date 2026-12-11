@@ -7,12 +7,10 @@ package txnform
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/amountmath"
-	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -243,24 +241,13 @@ func SuggestionTransaction(t domain.Transaction, raw, direction string) domain.T
 // Option is a UI-independent picker value and label.
 type Option struct{ Value, Label string }
 
-// Categories filters by direction and sorts full paths in stable natural order.
-func Categories(categories []domain.Category, direction string) ([]Option, domain.CategoryKind) {
-	kind := domain.KindExpense
+// CategoryKind is the kind of category a draft moving money in direction can
+// take: income for "in", spending otherwise.
+func CategoryKind(direction string) domain.CategoryKind {
 	if direction == "in" {
-		kind = domain.KindIncome
+		return domain.KindIncome
 	}
-	matching := make([]domain.Category, 0, len(categories))
-	for _, c := range categories {
-		if c.Kind == kind {
-			matching = append(matching, c)
-		}
-	}
-	options := make([]Option, 0, len(matching))
-	for _, c := range matching {
-		options = append(options, Option{c.ID, catname.Path(matching, c)})
-	}
-	sort.SliceStable(options, func(i, j int) bool { return catname.Less(options[i].Label, options[j].Label) })
-	return options, kind
+	return domain.KindExpense
 }
 
 // SplitLine is a resolved read-only split line. Empty Category means uncategorized.

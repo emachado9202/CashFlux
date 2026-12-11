@@ -14,6 +14,8 @@ Step 1 is the pure builder `categorypicker.Options(all, offered, heading)`:
 
 The search-and-create panel (`screens.CategoryPicker`) now lists `categorypicker.Options` through `ui.FilterPickerOptions`, so it reads like the picker and searches the parents' path. Its "where does it go" select allowed only top-level parents, to keep the tree two deep. Nothing in the data model enforces that, and the owner asked for sub-sub-categories, so it is now the shared picker over every category of the kind. Screen tests drive the shared picker through the `data-value` now on each option (`chooseSharedPickerOption`).
 
+Transaction screens, step 1: Quick add and the edit form now use `categorypicker.Picker`. The edit form's "New category…" sentinel option is gone. The picker's create row (offered once a typed name matches no category) opens the existing create panel with that name, so creating stays one step away, and TV7D's "no bare plus button on Edit" still holds. Quick add keeps its "+" button too. The direction-to-kind rule shrank to `txnform.CategoryKind`, because the picker builds its own options.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.
