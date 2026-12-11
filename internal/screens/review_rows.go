@@ -5,12 +5,14 @@
 package screens
 
 import (
+	"encoding/hex"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/merchantstats"
 	"github.com/monstercameron/CashFlux/internal/money"
@@ -44,7 +46,6 @@ func reviewGroupRow(props reviewGroupRowProps) ui.Node {
 	key := props.Row.Group.Key
 	toggleOpen := ui.UseEvent(func() { props.OnToggleOpen(key) })
 	toggleSel := ui.UseEvent(func() { props.OnToggleSelect(key) })
-	onCat := ui.UseEvent(func(e ui.Event) { props.OnCategory(key, e.GetValue()) })
 	onNewCat := ui.UseEvent(func() { props.OnCategory(key, catSelectNew) })
 
 	g := props.Row.Group
@@ -52,12 +53,19 @@ func reviewGroupRow(props reviewGroupRowProps) ui.Node {
 	if len(g.Items) > 0 && g.Items[0].Amount.Amount > 0 {
 		kind = domain.KindIncome
 	}
-	selArgs := []any{css.Class("rvs-cat"), Attr("data-testid", "review-cat-"+key),
-		Attr("aria-label", uistate.T("review.categoryLabel")), OnChange(onCat)}
+	catClass := "rvs-cat"
 	if props.Manual {
-		selArgs = append(selArgs, Attr("data-manual", "true"))
+		catClass += " is-manual"
 	}
-	selArgs = append(selArgs, categorySelectNodes(props.App.Categories(), kind, props.CategoryID)...)
+	categories := props.App.Categories()
+	catPicker := categorypicker.Picker(categorypicker.Props{
+		// The merchant key holds spaces and punctuation, so the element id is
+		// derived from it; the test id keeps the readable key.
+		ID: reviewCategoryPickerID(key), TestID: "review-cat-" + key, Label: uistate.T("review.categoryLabel"),
+		Categories: categories, Offered: categorypicker.OfKind(categories, kind), Selected: props.CategoryID,
+		ClearLabel: uistate.T("review.choose"), Class: catClass,
+		OnChange: func(id string) { props.OnCategory(key, id) },
+	})
 
 	cls := "rvs-grp"
 	if props.Selected {
@@ -84,7 +92,7 @@ func reviewGroupRow(props reviewGroupRowProps) ui.Node {
 	// Deliberately NOT memoized. Memoizing this subtree was measured and made no
 	// difference (472ms vs 468ms per interaction) because the cost is not here —
 	// and any memo key cheap enough to be worth it omitted the category list,
-	// which would leave a newly created category missing from this select.
+	// which would leave a newly created category missing from this picker.
 	return Div(css.Class(cls),
 		Div(css.Class("rvs-grp-row"),
 			// Named, not just testable: an icon-only checkbox in a list of 30
@@ -101,7 +109,7 @@ func reviewGroupRow(props reviewGroupRowProps) ui.Node {
 			),
 			Div(css.Class("rvs-grp-right"),
 				Span(css.Class("rvs-dot "+tierMod(props.Row.Tier))),
-				Select(selArgs...),
+				catPicker,
 				Button(css.Class("rvs-newcat"), Type("button"),
 					Attr("data-testid", "review-newcat-"+key),
 					Attr("aria-label", uistate.T("review.newCategory")),
@@ -124,6 +132,12 @@ func reviewGroupRow(props reviewGroupRowProps) ui.Node {
 			If(extra > 0, P(css.Class("rvs-more"), uistate.T("review.showOther", extra))),
 		)),
 	)
+}
+
+// reviewCategoryPickerID is a merchant row's category picker id. Merchant keys
+// are free text, so the key is hex-encoded into a valid, unique element id.
+func reviewCategoryPickerID(key string) string {
+	return "review-cat-" + hex.EncodeToString([]byte(key))
 }
 
 // reviewContextBandProps drives the single-mode "what else this is tied to" band.

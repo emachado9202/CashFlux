@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/catsuggest"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/prefs"
@@ -66,7 +67,7 @@ func csrevSnapshotArgs(t *testing.T) reviewSingleArgs {
 	return reviewSingleArgs{App: app, Index: reviewIndex{Rows: []reviewRow{row}, Total: 1}, Row: row, Txn: txn,
 		CatFor: func(reviewRow) string { return "cat-food" }, GroupSize: 1, Targets: 1, Commit: reviewscope.CommitCharge,
 		Confirm: func() {}, Skip: func() {}, Dismiss: func() {}, NewCat: func() {}, CancelAll: func() {},
-		ToCategories: func(ui.Event) {}, ToRules: func(ui.Event) {}, PickCategory: func(ui.Event) {}, OnCommitScope: func(string) {},
+		ToCategories: func(ui.Event) {}, ToRules: func(ui.Event) {}, PickCategory: func(string) {}, OnCommitScope: func(string) {},
 	}
 }
 
@@ -159,12 +160,14 @@ func reviewSingleViewBeforeCSREV(a reviewSingleArgs) (ui.Node, ui.Node) {
 	}
 	reason := reviewqueue.ReasonFor(cur)
 	canCategorize := reviewqueue.CanAssignCategory(cur)
-	selArgs := []any{css.Class("field"), Attr("data-testid", "review-category-select"),
-		Attr("aria-label", uistate.T("review.categoryLabel")), OnChange(a.PickCategory)}
-	if !canCategorize {
-		selArgs = append(selArgs, Attr("disabled", "disabled"))
-	}
-	selArgs = append(selArgs, categorySelectNodes(app.Categories(), kind, catFor(row))...)
+	// The category control moved to the shared category picker after this
+	// fixture was frozen; it renders the same picker the product does.
+	catPicker := categorypicker.Picker(categorypicker.Props{
+		ID: "review-category-select", TestID: "review-category-select", Label: uistate.T("review.categoryLabel"),
+		Categories: app.Categories(), Offered: categorypicker.OfKind(app.Categories(), kind),
+		Selected: catFor(row), ClearLabel: uistate.T("review.choose"), Disabled: !canCategorize,
+		OnChange: a.PickCategory,
+	})
 	scopeLine := []any{css.Class("rvs-cscope"), Attr("data-testid", "review-commit-scope")}
 	if a.GroupSize > 1 {
 		scopeLine = append(scopeLine, uiw.Segmented(uiw.SegmentedProps{
@@ -214,7 +217,7 @@ func reviewSingleViewBeforeCSREV(a reviewSingleArgs) (ui.Node, ui.Node) {
 			Div(css.Class("rvs-assign"),
 				Div(css.Class("rvw-assign-label"), uistate.T("review.categoryLabel")),
 				Div(css.Class("rvs-assign-row"),
-					Select(selArgs...),
+					catPicker,
 					Button(css.Class("btn btn-sm rvs-newcat"), Type("button"),
 						Attr("data-testid", "review-new-category"),
 						Attr("aria-label", uistate.T("review.newCategoryAria")),
