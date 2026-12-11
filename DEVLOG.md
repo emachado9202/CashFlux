@@ -34,6 +34,22 @@ Validation on the combined branch:
 - The screens suite now prints effect-panic diagnostics from overlays (`flipPanel`, the category picker) in five tests that host the edit form or workflows with the picker's list portalled into the mock DOM's `<body>`; every test passes. The same flows in Chrome have no console errors. Quick add with a filtered pick, the edit form's account picker, and the edit form's category picker are all opened in the same dialog. Swapping the account picker for a plain div made them disappear, and so did a bare `ui.Picker` with no options. So the cause was the picker, not the fixture. A closed `uic.AccessibleOverlay` still joins the framework's overlay stack, and that broke the category picker's overlay in the same form. The picker now mounts its overlay only while open, and the suite is back to 0 panic lines.
 - The e2e specs that drove the old selects were rewritten but not run here.
 
+## 2026-12-11 — Reload on the update banner brought back the old version
+
+With a single window open, pressing Reload on the update banner sometimes reloaded the same old version. The stale banner appears as soon as `build.json` names a newer build, even before the new service worker has finished installing, or when its install failed. In those cases `__cashfluxApplyUpdate` found no waiting worker, so the click fell back to `location.reload()`. The old stamped worker then answered the navigation with the shell it had cached. That is by design, because a stamped worker never mixes builds, but the result was the old app and the same banner again. A plain browser refresh never activates a waiting worker in a single tab either, so the banner's button is the way to update.
+
+The click now goes through a pure decision, `buildinfo.PlanApply`:
+- **a worker is waiting:** activate it, as before;
+- **a worker is still installing:** wait for it, then activate it, with a three-minute limit;
+- **no new worker is coming and the device is online:** unregister the old worker and reload, so the page loads the new build from the server;
+- **offline, or already on the new build:** plain reload.
+
+**Verified in Chrome** against a locally served stamped build:
+- **install fails (A → B):** a missing required asset made B's install fail. The tab showed the stale banner with no waiting worker. Reload now landed on B; the old code would have reloaded A.
+- **normal update (C → D):** D's worker was waiting, and Reload activated it and landed on D.
+
+One false alarm: `e2e/serve.go` answers `/index.html` with a 301, and Chrome refuses a cached redirected response for a navigation, so the test server showed an error page. Production serves `/index.html` with a 200, so the test used a copy of the server that does the same.
+
 ## 2026-12-09 — Shared households and git-like sync
 
 Two pieces of work ship together. **Shared households** (spec `docs/SHARED_WORKSPACES.md`) let the owner invite one more account as an editor. The data stays under the owner's account. Members get the household key wrapped to their own account key and signed by the owner. Every v2 sync handler goes through `ResolveWorkspaceAccess`. Removal rotates the key and ends access. A security review bound each invite to exactly one account and rate limited invite sign-up.

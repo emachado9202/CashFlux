@@ -19,6 +19,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 - Opening or closing a picker no longer changes its hook order (`GWC-RUNTIME-HOOK-ORDER`, "32 hooks last render, 33 now"), and its option rows are keyed. The framework's `Overlay` calls one more hook while open, so `pickerOverlay` now hosts it in a component of a different type while open and while closed (`internal/ui/picker.go`, `picker_hooks_wasm_test.go`).
+- The update banner's Reload button now always reaches the new version. Before, if the new version was still downloading, or its download had failed, Reload refreshed the page and the old offline copy loaded again, so the banner came straight back. Now Reload waits for a download in progress ("Downloading the update…") and then switches. If no download is coming, it removes the old offline copy and loads the new version from the server; offline, it keeps the old copy. `buildinfo.PlanApply` and `AfterInstall` decide each step and have unit tests. `swupdate.go` reads the service worker registration itself, and `index.html` drops `__cashfluxApplyUpdate` (`internal/buildinfo/apply.go`, `internal/app/swupdate.go`, `web/index.html`, `internal/i18n/en_swupdate.go`).
 
 ### Added
 - `accountpicker.Picker`, the one account picker every screen will use: a searchable list grouped by kind of account and sorted A to Z, with an optional "All accounts" / "No account" choice and per-screen label decoration; its option builder is pure and unit-tested, and its wasm tests run in CI (`internal/accountpicker/`, `.github/workflows/ci.yml`).
