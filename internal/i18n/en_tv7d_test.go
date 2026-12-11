@@ -17,7 +17,6 @@ func TestTV7DReviewCopyUsesPlainCommaMeta(t *testing.T) {
 		{key: "review.undoAvailable", want: "Undo stays available"},
 		{key: "review.keyboardHintBulkPlain", want: "j / k moves, Space selects, Enter marks reviewed, 1 for one at a time"},
 		{key: "review.keyboardHintSinglePlain", want: "j / k moves, Enter marks reviewed, s snoozes, d dismisses, b for several at once"},
-		{key: "transactions.newCategoryOption", want: "New category…"},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
 			got := english[tc.key]

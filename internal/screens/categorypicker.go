@@ -17,8 +17,6 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/categorypicker"
-	"github.com/monstercameron/CashFlux/internal/categorytree"
-	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -35,54 +33,12 @@ import (
 // app-wide and with ONE separator; this file's private " › " was the second
 // convention that made Review and the ledger disagree.
 
-// catOption is one row of the category list: a real category with its display
-// path and depth.
-type catOption struct {
-	ID    string
-	Path  string
-	Depth int
-	Kind  domain.CategoryKind
-}
-
-// categoryOptions flattens the tree into display order (parent before children),
-// filtered to kind. Sorted deterministically by categorytree.Flatten.
-func categoryOptions(cats []domain.Category, kind domain.CategoryKind) []catOption {
-	// C619: one naming rule for the whole app. This used to qualify EVERY nested
-	// category ("Transportation › Gas") while the ledger showed the bare leaf
-	// ("Gas"), so the same category read as two different things depending on the
-	// screen — and with a different separator than catname.Path used elsewhere.
-	// catname.Label qualifies only when the leaf name is genuinely ambiguous, so
-	// the label now depends on the DATA rather than on which surface is asking.
-	out := make([]catOption, 0, len(cats))
-	for _, f := range categorytree.Flatten(cats) {
-		if f.Category.Kind != kind {
-			continue
-		}
-		out = append(out, catOption{
-			ID: f.Category.ID, Path: catname.Label(cats, f.Category),
-			Depth: f.Depth, Kind: f.Category.Kind,
-		})
-	}
-	return out
-}
-
 // catSelectNew is the signal a row sends to open the picker. It is NOT an option
 // inside the select: a <select> is a controlled input the browser also mutates,
 // so a sentinel option could be committed as the element's live value and left
 // displayed as though it were a category. The escape hatch is a separate button,
 // which cannot be selected by accident.
 const catSelectNew = "__new__"
-
-// categorySelectNodes renders the <option> set for an inline category select:
-// every category as a full path, then the create escape hatch. Used by the bulk
-// rows, where switching a category must not cost a trip through a modal.
-func categorySelectNodes(cats []domain.Category, kind domain.CategoryKind, selected string) []any {
-	out := []any{Option(Value(""), SelectedIf(selected == ""), uistate.T("review.choose"))}
-	for _, o := range categoryOptions(cats, kind) {
-		out = append(out, Option(Value(o.ID), SelectedIf(selected == o.ID), o.Path))
-	}
-	return out
-}
 
 // CreateCategory makes a category, optionally nested under an existing parent,
 // and returns its id. Kind is inherited from the parent when there is one, so a

@@ -131,29 +131,6 @@ func TestSummaryFactsAndWidening(t *testing.T) {
 	}
 }
 
-func TestPickerSearchAndKeyboardTransitions(t *testing.T) {
-	options := []PickerOption{{Label: "placeholder"}, {Value: "a", Label: "Dining"}, {Value: "b", Label: "Car"}}
-	for _, tt := range []struct {
-		query   string
-		create  bool
-		want    int
-		created bool
-	}{{"", false, 2, false}, {" din ", false, 1, false}, {"missing", false, 0, false}, {"missing", true, 1, true}} {
-		got := PickerOptions(options, tt.query, tt.create, func(name string) string { return "Create " + name })
-		if len(got) != tt.want {
-			t.Fatal(got)
-		}
-		if tt.created && (got[0].Value != "__create_category__" || !got[0].Create || got[0].Label != "Create missing") {
-			t.Fatal(got)
-		}
-	}
-	for _, tt := range []struct{ index, count, step, want int }{{0, 0, 1, 0}, {-1, 3, 0, 0}, {9, 3, 0, 0}, {1, 3, 0, 1}, {1, 3, 1, 2}, {2, 3, 1, 0}, {0, 3, -1, 2}, {1, 3, -1, 0}} {
-		if got := PickerIndex(tt.index, tt.count, tt.step); got != tt.want {
-			t.Fatal(tt, got)
-		}
-	}
-}
-
 func TestSnapshotRequiresExactRevisionAndScope(t *testing.T) {
 	var nilSnapshot *Snapshot
 	if nilSnapshot.Matches(1, "scope") {

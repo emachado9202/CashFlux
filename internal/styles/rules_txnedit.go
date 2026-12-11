@@ -23,10 +23,6 @@ func registerTxnEditSurface() {
 		flex("1 1 auto"),
 		minWidth("0"),
 	)
-	// The keyed wrapper that remounts the category select adds no box of its own.
-	rule(".txn-cat-row > .txn-cat-select",
-		display("contents"),
-	)
 	rule(".txn-cat-new",
 		flexShrink("0"),
 		whiteSpace("nowrap"),

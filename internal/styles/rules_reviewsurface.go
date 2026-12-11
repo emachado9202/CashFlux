@@ -360,7 +360,7 @@ func registerReviewSurface() {
 	)
 	rule(".rvs-cat:hover", background("var(--hover)"))
 	// A category the user set by hand is marked, and auto-fill never overwrites it.
-	rule(".rvs-cat[data-manual=\"true\"]", borderColor("var(--accent)"))
+	rule(".rvs-cat.is-manual", borderColor("var(--accent)"))
 	// The escape hatch into the category picker. A BUTTON, not an option inside
 	// the select: a sentinel option can be committed as the select's live value
 	// and left displayed as though it were a real category.

@@ -118,7 +118,7 @@ func commitReviewAssignments(app *appstate.App, assignments map[string]string, d
 
 // reviewCatName names a category the way the picker the user chose from does.
 //
-// It used to return the bare leaf while `categorySelectNodes` renders every
+// It used to return the bare leaf while the review select rendered every
 // option through `catname.Label` — so a confirmation reading "as Home
 // maintenance" and an undo toast reading "Categorized 122 transactions as Home
 // maintenance" both dropped the parent the user had actually navigated, at

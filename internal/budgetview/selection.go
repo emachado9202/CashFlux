@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/budgeting"
-	"github.com/monstercameron/CashFlux/internal/categorypicker"
+	"github.com/monstercameron/CashFlux/internal/categorytree"
 	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -161,16 +161,17 @@ func CategoryOptions(cats []domain.Category, budgets []domain.Budget, exclude, q
 	if len(offered) == 0 {
 		return nil, hidden
 	}
-	options := categorypicker.Options(cats, offered, nil)
-	shown := make([]CategoryOption, 0, len(options))
-	for _, o := range options {
-		path := o.Label
-		if o.Secondary != "" {
-			path = o.Secondary + " > " + o.Label
+	rows := categorytree.Layout(cats, offered)
+	shown := make([]CategoryOption, 0, len(rows))
+	for _, r := range rows {
+		name := catname.Normalize(r.Category.Name)
+		path := name
+		if r.Parents != "" {
+			path = r.Parents + " > " + name
 		}
 		shown = append(shown, CategoryOption{
-			ID: o.Value, Name: o.Label, Parents: o.Secondary, Path: path,
-			AlsoIn: other[o.Value], Depth: o.Depth, Disabled: o.Disabled,
+			ID: r.Category.ID, Name: name, Parents: r.Parents, Path: path,
+			AlsoIn: other[r.Category.ID], Depth: r.Depth, Disabled: r.Context,
 		})
 	}
 	return shown, hidden

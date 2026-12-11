@@ -37,62 +37,22 @@ type HeadingFunc func(domain.CategoryKind) string
 // When heading is set and the options span more than one kind, they are split
 // into sections by kind, spending first.
 func Options(all, offered []domain.Category, heading HeadingFunc) []ui.PickerOption {
-	byID := make(map[string]domain.Category, len(all))
-	for _, c := range all {
-		byID[c.ID] = c
-	}
-	want := make(map[string]bool, len(all))
-	shown := make(map[string]bool, len(all))
-	if offered == nil {
-		offered = all
-	}
-	for _, c := range offered {
-		if _, ok := byID[c.ID]; !ok {
-			// Not in the household set: list it as a root of its own.
-			byID[c.ID] = c
-			all = append(all, c)
-		}
-		want[c.ID] = true
-		shown[c.ID] = true
-		// Mark its parents so the sub-category sits under them. seen stops a
-		// cycle in bad data from looping.
-		seen := map[string]bool{c.ID: true}
-		for id := c.ParentID; id != "" && !seen[id]; {
-			seen[id] = true
-			p, ok := byID[id]
-			if !ok {
-				break
-			}
-			shown[id] = true
-			id = p.ParentID
-		}
-	}
-
-	flat := categorytree.Flatten(all)
+	rows := categorytree.Layout(all, offered)
 	kinds := map[domain.CategoryKind]bool{}
-	out := make([]ui.PickerOption, 0, len(shown))
-	optionKind := make([]domain.CategoryKind, 0, len(shown))
-	for _, f := range flat {
-		c := f.Category
-		if !shown[c.ID] {
-			continue
+	out := make([]ui.PickerOption, 0, len(rows))
+	optionKind := make([]domain.CategoryKind, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ui.PickerOption{
+			Value:     r.Category.ID,
+			Label:     catname.Normalize(r.Category.Name),
+			Secondary: r.Parents,
+			Depth:     r.Depth,
+			Disabled:  r.Context,
+		})
+		optionKind = append(optionKind, r.Category.Kind)
+		if !r.Context {
+			kinds[r.Category.Kind] = true
 		}
-		option := ui.PickerOption{
-			Value:    c.ID,
-			Label:    catname.Normalize(c.Name),
-			Depth:    f.Depth,
-			Disabled: !want[c.ID],
-		}
-		if f.Depth > 0 {
-			if p, ok := byID[c.ParentID]; ok {
-				option.Secondary = catname.Path(all, p)
-			}
-		}
-		if want[c.ID] {
-			kinds[c.Kind] = true
-		}
-		out = append(out, option)
-		optionKind = append(optionKind, c.Kind)
 	}
 	if heading == nil || len(kinds) < 2 {
 		return out

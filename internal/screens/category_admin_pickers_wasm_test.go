@@ -16,7 +16,7 @@ import (
 
 // sharedPickerValues opens the picker whose trigger has id and returns the
 // values of the options that can be chosen, then closes it again.
-func sharedPickerValues(t *testing.T, f *render.Fixture, id string) map[string]bool {
+func sharedPickerValueSet(t *testing.T, f *render.Fixture, id string) map[string]bool {
 	t.Helper()
 	trigger := f.ByID(id)
 	if !trigger.Exists() {
@@ -48,7 +48,7 @@ func TestCategoryAddFormParentPicker(t *testing.T) {
 	f.Render(Body(ui.CreateElement(CategoryAddForm, CategoryAddFormProps{})))
 	f.Stabilize()
 
-	offered := sharedPickerValues(t, f, "cat-add-parent")
+	offered := sharedPickerValueSet(t, f, "cat-add-parent")
 	if !offered["c-auto"] || !offered["c-auto-gas"] || offered["c-salary"] {
 		t.Fatalf("spending parent picker offers %v, want spending categories only", offered)
 	}
@@ -84,7 +84,7 @@ func TestCategoryMergePanelPickers(t *testing.T) {
 	if got := f.ByID("cats-merge-source").Text(); got != "Zoo" {
 		t.Fatalf("source trigger = %q, want Zoo", got)
 	}
-	targets := sharedPickerValues(t, f, "cats-move-target")
+	targets := sharedPickerValueSet(t, f, "cats-move-target")
 	if targets["c-zoo"] || targets["c-salary"] || !targets["c-auto"] {
 		t.Fatalf("merge targets = %v, want spending categories other than Zoo", targets)
 	}

@@ -40,6 +40,8 @@ Step 6, the Documents draft editor.
 
 Layout follow-up: a picker is a block `div.cf-picker` wrapping its trigger, not a bare control. The flex rows in Quick add, the edit form, the suggest dialog and the Review card would have left it at content width. Each picker there now sits in a `Flex1`/`MinW0` wrapper so it fills the row, as the select did. Nothing has been checked in a browser yet.
 
+Integration of the transactions branch surfaced two problems. The budgets checklist imported `categorypicker`, and in the wasm build that package pulls `uistate`, which imports `appstate`, whose tests import `budgetview`: an import cycle. The tree layout now lives in `categorytree.Layout` (pure, tested), and both the picker and the checklist build on it. The workers also left builders, a CSS rule and six i18n keys with no callers; they are removed.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.

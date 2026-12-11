@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/workspace"
 )
 
@@ -14,20 +13,6 @@ import (
 type Choice struct {
 	Value, Label string
 	Selected     bool
-}
-
-// CategoryChoices retains unknown extracted categories as the final option.
-func CategoryChoices(categories []domain.Category, current string, translate Translate) []Choice {
-	options := []Choice{{Label: translate("transactions.noCategory"), Selected: current == ""}}
-	found := false
-	for _, category := range categories {
-		options = append(options, Choice{Value: category.Name, Label: category.Name, Selected: current == category.Name})
-		found = found || category.Name == current
-	}
-	if current != "" && !found {
-		options = append(options, Choice{Value: current, Label: current, Selected: true})
-	}
-	return options
 }
 
 // ColumnChoices retains the wizard's labels and zero-based column values.
