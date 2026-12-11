@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/split"
@@ -24,9 +25,6 @@ import (
 // the editor's save. Only used by the modal host (TxnSplitHost); the inline uses
 // leave FooterFormID empty and keep their own buttons.
 const SplitModalFormID = "txn-split-form"
-
-const splitNewCategoryOption = "__split_new_category__"
-const splitCategoryResetOption = "__split_category_reset__"
 
 type splitEditorProps struct {
 	Txn        domain.Transaction
@@ -118,9 +116,9 @@ func splitEditorContent(props splitEditorContentProps) ui.Node {
 	if app := appstate.Default; app != nil {
 		categories = app.Categories()
 	}
-	catOpts := append([]uiw.SelectOption{{Value: "", Label: uistate.T("transactions.noCategory")}},
-		CategoryPickOptions(splitdraft.CategoriesForKind(categories, splitdraft.CategoryKind(p.Txn)))...)
-	catOpts = append(catOpts, uiw.SelectOption{Value: splitNewCategoryOption, Label: uistate.T("v5form.splitNewCategory")})
+	offered := splitdraft.CategoriesForKind(categories, splitdraft.CategoryKind(p.Txn))
+	// newName pre-fills the create panel with the name typed in a row's picker.
+	newName := ui.UseState("")
 	ownerOpts := splitOwnerOptions(p.Members)
 	showOwner := splitdraft.ShowOwner(p.Members)
 	setCat := func(i int, v string) {
@@ -128,20 +126,23 @@ func splitEditorContent(props splitEditorContentProps) ui.Node {
 	}
 	setAmt := func(i int, v string) { props.Change(splitdraft.Action{Kind: splitdraft.SetAmount, Index: i, Value: v}) }
 	setOwner := func(i int, v string) { props.Change(splitdraft.Action{Kind: splitdraft.SetOwner, Index: i, Value: v}) }
-	openPicker := func(i int) { props.Change(splitdraft.Action{Kind: splitdraft.OpenPicker, Index: i}) }
+	openPicker := func(i int, name string) {
+		newName.Set(name)
+		props.Change(splitdraft.Action{Kind: splitdraft.OpenPicker, Index: i})
+	}
 	remove := func(i int) { props.Change(splitdraft.Action{Kind: splitdraft.Remove, Index: i}) }
 	var rows []ui.Node
 	for i, line := range draft.Lines {
 		rows = append(rows, ui.CreateElement(splitRow, splitRowProps{
-			Index: i, Cat: line.Cat, Amt: line.Amt, Owner: line.Owner, PickerOpen: draft.PickerLine == i,
-			CatOpts: catOpts, OwnerOpts: ownerOpts, ShowOwner: showOwner, Dec: currency.Decimals(p.Txn.Amount.Currency),
+			Index: i, Cat: line.Cat, Amt: line.Amt, Owner: line.Owner,
+			Categories: categories, Offered: offered, OwnerOpts: ownerOpts, ShowOwner: showOwner, Dec: currency.Decimals(p.Txn.Amount.Currency),
 			Percent: draft.Percent, OnCat: setCat, OnNewCategory: openPicker, OnAmt: setAmt, OnOwner: setOwner, OnRemove: remove,
 		}))
 	}
 	picker := Fragment()
 	if view.PickerOpen {
 		picker = ui.CreateElement(CategoryPicker, CategoryPickerProps{
-			Kind: splitdraft.CategoryKind(p.Txn), Selected: view.PickerCategory,
+			Kind: splitdraft.CategoryKind(p.Txn), Selected: view.PickerCategory, InitialQuery: newName.Get(),
 			OnPick: func(id string) {
 				props.Change(splitdraft.Action{Kind: splitdraft.PickCategory, Index: draft.PickerLine, Value: id})
 			},
@@ -334,19 +335,20 @@ func splitCellLabel(tx domain.Transaction) (label, tooltip string) {
 }
 
 type splitRowProps struct {
-	Index     int
-	Cat       string
-	Amt       string
-	Owner     string
-	CatOpts   []uiw.SelectOption
-	OwnerOpts []uiw.SelectOption
-	ShowOwner bool
-	Dec       int
+	Index int
+	Cat   string
+	Amt   string
+	Owner string
+	// Categories is every category; Offered is the kind the transaction allows.
+	Categories, Offered []domain.Category
+	OwnerOpts           []uiw.SelectOption
+	ShowOwner           bool
+	Dec                 int
 	// Percent renders the value input as a percentage entry (percent mode).
-	Percent       bool
-	PickerOpen    bool
-	OnCat         func(int, string)
-	OnNewCategory func(int)
+	Percent bool
+	OnCat   func(int, string)
+	// OnNewCategory opens the create panel for the row with the typed name.
+	OnNewCategory func(int, string)
 	OnAmt         func(int, string)
 	OnOwner       func(int, string)
 	OnRemove      func(int)
@@ -356,24 +358,6 @@ type splitRowProps struct {
 // component so its OnChange/OnInput/OnClick hooks live at stable positions per row
 // instead of inside the parent's variable-length loop (the framework gotcha).
 func splitRow(props splitRowProps) ui.Node {
-	selectedCategory := ui.UseState(props.Cat)
-	ui.UseEffect(func() func() {
-		selectedCategory.Set(props.Cat)
-		return nil
-	}, props.Cat, props.PickerOpen)
-	onCat := ui.UseEvent(func(e ui.Event) {
-		v := e.GetValue()
-		if v == splitNewCategoryOption {
-			// The sentinel opens the picker; it is not the split category. Move the
-			// controlled select away from the sentinel, then the picker-open render
-			// restores the current category before the overlay is dismissed.
-			selectedCategory.Set(splitCategoryResetOption)
-			props.OnNewCategory(props.Index)
-			return
-		}
-		selectedCategory.Set(v)
-		props.OnCat(props.Index, v)
-	})
 	onAmt := ui.UseEvent(func(v string) { props.OnAmt(props.Index, v) })
 	// TX16: on blur, evaluate an arithmetic entry ("12+8", "45.99*3") and replace
 	// it with the result; a plain number or a parse failure is left untouched.
@@ -392,13 +376,13 @@ func splitRow(props splitRowProps) ui.Node {
 	}
 	return Div(css.Class(rowClass), Attr("data-testid", "split-row"),
 		Div(css.Class("split-category-control"),
-			Select(append([]any{
-				css.Class("field"),
-				Value(selectedCategory.Get()),
-				Attr("aria-label", uistate.T("splitEditor.category")),
-				Attr("data-testid", "split-cat-"+strconv.Itoa(props.Index)),
-				OnChange(onCat),
-			}, splitCategoryOptionNodes(props.CatOpts, selectedCategory.Get())...)...),
+			categorypicker.Picker(categorypicker.Props{
+				ID: "split-cat-" + strconv.Itoa(props.Index), TestID: "split-cat-" + strconv.Itoa(props.Index),
+				Label: uistate.T("splitEditor.category"), Categories: props.Categories, Offered: props.Offered,
+				Selected: props.Cat, ClearLabel: uistate.T("transactions.noCategory"),
+				OnChange: func(id string) { props.OnCat(props.Index, id) },
+				OnCreate: func(name string) { props.OnNewCategory(props.Index, name) },
+			}),
 		),
 		// XC10: optional per-line owner. Only rendered for multi-member households;
 		// "Same as transaction" (empty) keeps the pre-XC10 payer attribution.
@@ -420,14 +404,6 @@ func splitRow(props splitRowProps) ui.Node {
 			Title(uistate.T("splitEditor.remove")), Attr("data-testid", "split-remove-"+strconv.Itoa(props.Index)),
 			OnClick(onRemove), "✕"),
 	)
-}
-
-func splitCategoryOptionNodes(options []uiw.SelectOption, selected string) []any {
-	nodes := make([]any, 0, len(options))
-	for _, option := range options {
-		nodes = append(nodes, Option(Value(option.Value), SelectedIf(selected == option.Value), option.Label))
-	}
-	return nodes
 }
 
 // splitAmtKey translates the pure input-label decision for existing callers.

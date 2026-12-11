@@ -16,6 +16,8 @@ The search-and-create panel (`screens.CategoryPicker`) now lists `categorypicker
 
 Transaction screens, step 1: Quick add and the edit form now use `categorypicker.Picker`. The edit form's "New category…" sentinel option is gone. The picker's create row (offered once a typed name matches no category) opens the existing create panel with that name, so creating stays one step away, and TV7D's "no bare plus button on Edit" still holds. Quick add keeps its "+" button too. The direction-to-kind rule shrank to `txnform.CategoryKind`, because the picker builds its own options.
 
+Step 2, split lines. Each line's picker builds from all categories and offers the transaction's kind (`splitdraft.CategoriesForKind`, unchanged). The create row hands the typed name to the line's create panel. A picker never holds a sentinel value, so the old reset-and-remount code for the `<select>` (`splitNewCategoryOption`, `splitCategoryResetOption`, the per-row mirrored state) is gone.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.
