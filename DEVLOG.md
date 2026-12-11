@@ -18,7 +18,7 @@ Rules, workflows and category management moved next. The rule forms mixed both k
 
 Budgets, goals, planning, recurring and the account balance update now use the shared picker. The add-budget picker used to list a category that already had a budget for the period as a disabled row explaining why. `categorypicker.Picker` has no per-option "disabled, with a reason", and inventing one belongs in that package, so `budgetform.OfferedCategories` now leaves those categories out instead (an already-budgeted parent with free children still shows, disabled). The "What this budget tracks" checklist stays a checklist, because it picks many categories and carries spend and "also in" notes. Its rows now come from `categorypicker.Options`: indented under their parent, the leaf name with the parents' path beside it, and the search matches the full path, so "Auto" finds "Auto > Gas". A sub-category matched by search keeps its parent above it as a disabled row.
 
-At integration, the add-budget picker got back what the move had dropped: categories that already have a budget for the period are listed greyed out with the reason, instead of disappearing. `categorypicker.MarkUnavailable` adds the reason after the parents' path, so it shows in the same quiet line.
+At integration, the add-budget picker got back what the move had dropped: categories that already have a budget for the period are listed greyed out with the reason, instead of disappearing. `categorypicker.MarkUnavailable` adds the reason after the parents' path, so it shows in the same quiet line. The goal, recurring and balance-update pickers offer both kinds, so they now use `GroupByKind`, like the rule forms.
 
 ## 2026-12-11 — Grouped, searchable account pickers
 

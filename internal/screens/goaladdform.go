@@ -422,13 +422,14 @@ func goalAddForm(props GoalAddFormProps) ui.Node {
 					If(financial, Div(css.Class("fg-span"),
 						labeledField(uistate.T("goals.linkedCategory"),
 							categorypicker.Picker(categorypicker.Props{
-								ID:         "goal-add-category",
-								Label:      uistate.T("goals.linkedCategory"),
-								Categories: app.Categories(),
-								Selected:   categoryID.Get(),
-								OnChange:   func(id string) { categoryID.Set(id) },
-								ClearLabel: uistate.T("goals.noCategoryLink"),
-								TestID:     "goal-add-category",
+								GroupByKind: true,
+								ID:          "goal-add-category",
+								Label:       uistate.T("goals.linkedCategory"),
+								Categories:  app.Categories(),
+								Selected:    categoryID.Get(),
+								OnChange:    func(id string) { categoryID.Set(id) },
+								ClearLabel:  uistate.T("goals.noCategoryLink"),
+								TestID:      "goal-add-category",
 							})))),
 					MapKeyed(goalDefs, func(d customfields.Def) any { return d.ID }, func(d customfields.Def) ui.Node {
 						return ui.CreateElement(CustomFieldInput, customFieldInputProps{Def: d, Value: customVals.Get()[d.Key], OnChange: onCustom})
