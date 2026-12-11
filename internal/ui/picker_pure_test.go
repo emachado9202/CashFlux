@@ -139,3 +139,23 @@ func TestPickerSelectedIndex(t *testing.T) {
 		t.Errorf("no clear choice and no selection = %d, want first option", got)
 	}
 }
+
+func TestPickerOffersCreate(t *testing.T) {
+	options := []PickerOption{{Value: "g", Label: "Gasoline"}, {Value: "f", Label: "Food"}}
+	cases := []struct {
+		query string
+		want  bool
+	}{
+		{"", false},
+		{"   ", false},
+		{"Gas", true},
+		{"food", false},
+		{" Food ", false},
+		{"Fun", true},
+	}
+	for _, c := range cases {
+		if got := PickerOffersCreate(options, c.query); got != c.want {
+			t.Errorf("PickerOffersCreate(%q) = %v, want %v", c.query, got, c.want)
+		}
+	}
+}

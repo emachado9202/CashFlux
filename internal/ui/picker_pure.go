@@ -138,3 +138,20 @@ func PickerSelectedIndex(options []PickerOption, selected string) int {
 func PickerOptionID(id string, index int) string {
 	return id + "-option-" + strconv.Itoa(index)
 }
+
+// PickerOffersCreate reports whether a picker with a create action should offer
+// to create query: when it is not blank and no listed option is already named
+// exactly that (ignoring case and surrounding spaces). Typing "Gas" while
+// "Gasoline" is listed still offers to create "Gas".
+func PickerOffersCreate(options []PickerOption, query string) bool {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return false
+	}
+	for _, option := range options {
+		if option.Value != "" && !option.Create && strings.EqualFold(strings.TrimSpace(option.Label), query) {
+			return false
+		}
+	}
+	return true
+}

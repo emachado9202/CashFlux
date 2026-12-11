@@ -577,9 +577,9 @@ func registerUIComponents() {
 		gap("var(--space-2) var(--space-3)"),
 	)
 
-	// Account pickers replace native selects, so their trigger keeps the select's
-	// look: the same height, padding, border and a chevron at the end.
-	rule(".cf-account-picker",
+	// Account and category pickers replace native selects, so their trigger keeps
+	// the select's look: the same height, padding, border and a chevron at the end.
+	rule(".cf-account-picker, .cf-category-picker",
 		minHeight("44px"),
 		padding("var(--space-2) var(--space-3)"),
 		background("var(--bg-elev)"),
@@ -589,13 +589,13 @@ func registerUIComponents() {
 		textAlign("left"),
 		cursor("pointer"),
 	)
-	rule(".cf-account-picker::after",
+	rule(".cf-account-picker::after, .cf-category-picker::after",
 		content("\"▾\""),
 		marginLeft("auto"),
 		color("var(--text-dim)"),
 		lineHeight("1"),
 	)
-	rule(".cf-account-picker:disabled",
+	rule(".cf-account-picker:disabled, .cf-category-picker:disabled",
 		opacity("0.6"),
 		cursor("not-allowed"),
 	)

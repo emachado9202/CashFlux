@@ -180,7 +180,7 @@ type PickerProps struct {
 	Searchable bool
 	// OnCommit receives the value of the option the reader chooses.
 	OnCommit func(value string)
-	// OnCreate, when set, offers to create a new item named by the query when nothing matches it.
+	// OnCreate, when set, offers to create a new item named by the query unless an option already has that exact name.
 	OnCreate func(query string)
 	// TestID is the data-testid of the trigger. Empty adds none.
 	TestID string
@@ -367,7 +367,7 @@ func pickerComponent(componentProps pickerComponentProps) uic.Node {
 		}
 		panelChildren := []any{search, Div(listArgs...)}
 		trimmedQuery := strings.TrimSpace(query.Get())
-		if props.OnCreate != nil && trimmedQuery != "" && len(filtered) == 0 {
+		if props.OnCreate != nil && PickerOffersCreate(props.Options, trimmedQuery) {
 			panelChildren = append(panelChildren, uic.CreateElement(pickerCreateRow, pickerCreateRowProps{
 				ID: props.ID + "-create", Query: trimmedQuery, OnCreate: props.OnCreate,
 				OnChoose: func() { open.Set(false); focusPickerID(props.ID) },

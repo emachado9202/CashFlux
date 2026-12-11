@@ -1,3 +1,17 @@
+## 2026-12-11 — Category pickers that show where a category lives
+
+The owner reported that category selectors list sub-categories flat, so there is no way to tell which parent a sub-category belongs to. They asked for the same treatment the account pickers got: one shared component, A to Z, and a visible origin for every category, sub-category and deeper level.
+
+The survey found more than 20 category selects built five different ways. Some show the bare name, some the full "A > B" path, some indent with spaces, and `catname.Label` qualifies a name only when it is ambiguous, which is exactly what leaves a closed select saying "Gas".
+
+Step 1 is the pure builder `categorypicker.Options(all, offered, heading)`:
+- **Order** comes from `categorytree.Flatten`, siblings A to Z by `catname.Less`. It deliberately does not sort by path string, which would put "Auto & Home" between "Auto" and "Auto > Gas".
+- **Each option** carries the leaf name as its label, its depth for indentation, and its parents' path as secondary text. The picker's search already matches the secondary text, so typing "Auto" finds everything under Auto, and a search hit still says where it lives.
+- **Two inputs.** Screens offer subsets (one kind, budget exclusions, split direction). Path and depth come from the full set, and a parent that is not offered but has offered children is listed disabled, so a child never turns into a fake root.
+- **`SelectedLabel`** is the full `catname.Path`, so a closed picker always says "Auto > Gas". `catname.Label` stays as it is for the ledger and other read-only surfaces.
+
+`ui.Picker`'s create row now shows whenever no option is named exactly the query. Before, it showed only when nothing matched, so "Gas" could not be created once "Gasoline" existed, a regression the category screens' always-visible "New category…" entries would otherwise have suffered.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.
