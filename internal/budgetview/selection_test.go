@@ -87,19 +87,54 @@ func TestCategoryAndTagOptions(t *testing.T) {
 	b := budget("b", 0)
 	b.CategoryID = "gas"
 	b.Name = "Travel"
+	type row struct {
+		id, name, parents, path string
+		depth                   int
+		disabled                bool
+	}
 	for _, tc := range []struct {
-		query     string
-		saving    bool
-		exclude   string
-		n, hidden int
-	}{{"", false, "", 2, 1}, {" AUTO ", false, "", 1, 1}, {"gas", false, "", 1, 1}, {"income", false, "", 0, 1}, {"income", true, "", 1, 0}, {"gas", false, "b", 1, 1}} {
+		query   string
+		saving  bool
+		exclude string
+		want    []row
+		hidden  int
+	}{
+		{"", false, "", []row{{"parent", "Auto", "", "Auto", 0, false}, {"gas", "Gas", "Auto", "Auto > Gas", 1, false}}, 1},
+		// Typing the parent's name finds its sub-categories too.
+		{" AUTO ", false, "", []row{{"parent", "Auto", "", "Auto", 0, false}, {"gas", "Gas", "Auto", "Auto > Gas", 1, false}}, 1},
+		// A sub-category match keeps its parent, disabled, so it sits under it.
+		{"gas", false, "", []row{{"parent", "Auto", "", "Auto", 0, true}, {"gas", "Gas", "Auto", "Auto > Gas", 1, false}}, 1},
+		{"income", false, "", nil, 1},
+		{"income", true, "", []row{{"i", "Income", "", "Income", 0, false}}, 0},
+		{"gas", false, "b", []row{{"parent", "Auto", "", "Auto", 0, true}, {"gas", "Gas", "Auto", "Auto > Gas", 1, false}}, 1},
+	} {
 		got, hidden := CategoryOptions(cats, []domain.Budget{b, budget("c", 0)}, tc.exclude, tc.query, tc.saving)
-		if len(got) != tc.n || hidden != tc.hidden {
-			t.Fatal(tc, got, hidden)
+		var rows []row
+		for _, o := range got {
+			rows = append(rows, row{o.ID, o.Name, o.Parents, o.Path, o.Depth, o.Disabled})
 		}
-		if tc.query == "gas" && tc.exclude == "" && got[0].AlsoIn != "Travel" {
-			t.Fatal(got)
+		if !reflect.DeepEqual(rows, tc.want) || hidden != tc.hidden {
+			t.Fatalf("%+v: got %+v hidden %d", tc, rows, hidden)
 		}
+		for _, o := range got {
+			wantAlso := ""
+			if o.ID == "gas" && tc.exclude == "" {
+				wantAlso = "Travel"
+			}
+			if o.AlsoIn != wantAlso {
+				t.Fatalf("%+v: %s AlsoIn = %q, want %q", tc, o.ID, o.AlsoIn, wantAlso)
+			}
+		}
+	}
+	// Siblings come out A to Z whatever the input order.
+	unsorted := []domain.Category{{ID: "z", Name: "Zoo", Kind: domain.KindExpense}, {ID: "10", Name: "Item 10", Kind: domain.KindExpense}, {ID: "9", Name: "Item 9", Kind: domain.KindExpense}}
+	got, _ := CategoryOptions(unsorted, nil, "", "", false)
+	var order []string
+	for _, o := range got {
+		order = append(order, o.ID)
+	}
+	if !reflect.DeepEqual(order, []string{"9", "10", "z"}) {
+		t.Fatalf("order = %v", order)
 	}
 	tags := DistinctTags([]domain.Transaction{{Tags: []string{" Z ", "a", "z", "", " A "}}})
 	if !reflect.DeepEqual(tags, []string{"a", "z"}) {

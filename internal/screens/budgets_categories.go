@@ -202,7 +202,8 @@ func budgetCategoryPicker(props budgetCategoryPickerProps) ui.Node {
 	keyOf := func(c budgetview.CategoryOption) any { return c.ID }
 	rows := MapKeyed(shown, keyOf, func(c budgetview.CategoryOption) ui.Node {
 		return ui.CreateElement(budgetCatRow, budgetCatRowProps{
-			CategoryID: c.ID, CategoryName: c.Name, Checked: props.Picked[c.ID],
+			CategoryID: c.ID, CategoryName: c.Name, Parents: c.Parents, Path: c.Path, Depth: c.Depth,
+			Disabled: c.Disabled, Checked: props.Picked[c.ID],
 			AlsoIn: c.AlsoIn, Meta: props.Meta[c.ID], OnToggle: props.OnToggle,
 		})
 	})
@@ -228,7 +229,11 @@ func budgetCategoryPicker(props budgetCategoryPickerProps) ui.Node {
 // budgetCatRowProps drives one selectable category in the picker.
 type budgetCatRowProps struct {
 	CategoryID   string
-	CategoryName string
+	CategoryName string // the category's own name
+	Parents      string // its parents' path ("Auto > Car"), "" for a top-level category
+	Path         string // the full path, for the accessible name
+	Depth        int    // indent, one step per level of the tree
+	Disabled     bool   // a parent listed only so its sub-categories sit under it
 	Checked      bool
 	AlsoIn       string // name of another budget already tracking this category ("" = none)
 	Meta         string // this-month "N · $X" spend metadata ("" = no spend this month)
@@ -237,25 +242,45 @@ type budgetCatRowProps struct {
 
 // budgetCatRow is one clean, one-line category checklist row: checkbox + name, with a
 // subtle right-aligned "in <budget>" tag only when the category is already budgeted
-// elsewhere. Its own component so its checkbox hook is never registered in a loop.
+// elsewhere. A sub-category is indented under its parent and names its parents beside
+// it, as in the shared category picker. Its own component so its checkbox hook is never
+// registered in a loop.
 func budgetCatRow(props budgetCatRowProps) ui.Node {
-	onToggle := ui.UseEvent(func() { props.OnToggle(props.CategoryID) })
+	onToggle := ui.UseEvent(func() {
+		if !props.Disabled {
+			props.OnToggle(props.CategoryID)
+		}
+	})
 	rowCls := budgetview.CheckedRowClass(props.Checked)
 	// Build a cleanly separated accessible name so adjacent spans never concatenate
 	// without spacing (e.g. "Mortgage · Bills · Mortgage" instead of "MortgageBills").
-	ariaParts := []string{props.CategoryName}
+	name := props.Path
+	if name == "" {
+		name = props.CategoryName
+	}
+	ariaParts := []string{name}
 	if props.Meta != "" {
 		ariaParts = append(ariaParts, props.Meta)
 	}
 	if props.AlsoIn != "" {
 		ariaParts = append(ariaParts, uistate.T("budgets.catsAlsoIn", props.AlsoIn))
 	}
-	return Label(ClassStr(rowCls),
-		Input(append([]any{css.Class("cf-check"), Type("checkbox"), Attr("data-testid", "budgetcat-pick-"+props.CategoryID), Attr("aria-label", strings.Join(ariaParts, " — ")), OnChange(onToggle)}, checkedAttr(props.Checked)...)...),
-		Span(css.Class("budgetcat-name"), props.CategoryName),
+	checkbox := []any{css.Class("cf-check"), Type("checkbox"), Attr("data-testid", "budgetcat-pick-"+props.CategoryID), Attr("aria-label", strings.Join(ariaParts, " — ")), OnChange(onToggle)}
+	checkbox = append(checkbox, checkedAttr(props.Checked)...)
+	if props.Disabled {
+		checkbox = append(checkbox, Disabled(true))
+	}
+	var row ui.Node = Label(ClassStr(rowCls), Attr("data-depth", props.Depth),
+		Input(checkbox...),
+		Span(css.Class("budgetcat-name"), Span(css.Class("budgetcat-leaf"), props.CategoryName),
+			If(props.Parents != "", Span(css.Class("budgetcat-parents", tw.TextFaint, tw.FontXS, tw.Ml1), Attr("data-testid", "budgetcat-parents-"+props.CategoryID), props.Parents))),
 		If(props.Meta != "", Span(css.Class("budgetcat-meta"), Attr("data-testid", "budgetcat-meta-"+props.CategoryID), props.Meta)),
 		If(props.AlsoIn != "", Span(css.Class("budgetcat-also"), uistate.T("budgets.catsAlsoIn", props.AlsoIn))),
 	)
+	for range min(props.Depth, 24) {
+		row = Div(css.Class(tw.Ml4), row)
+	}
+	return row
 }
 
 // distinctTxnTags returns every tag in use across the ledger, lowercased, deduped, and

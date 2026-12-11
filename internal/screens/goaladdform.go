@@ -11,6 +11,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -120,10 +121,7 @@ func goalAddForm(props GoalAddFormProps) ui.Node {
 			return
 		}
 	}
-	// onSinkingFund / onCategoryID hooks kept for stable hook ordering; the
-	// checkbox uses OnChange(onSinkingFund) and SelectInput owns onCategoryID.
 	onSinkingFund := ui.UseEvent(func(e ui.Event) { isSinkingFund.Set(e.IsChecked()) })
-	ui.UseEvent(func(e ui.Event) { categoryID.Set(e.GetValue()) })
 
 	goalDefs := app.CustomFieldDefsFor("goal")
 	onCustom := func(key, value string) {
@@ -236,7 +234,6 @@ func goalAddForm(props GoalAddFormProps) ui.Node {
 	}))
 
 	ownerOptions := ownerSelectOptions(app.Members(), owner.Get())
-	catOptions := goalCategoryOptions(app.Categories(), categoryID.Get())
 
 	// Wish→goal assist: if the typed name parses as a free-text savings wish,
 	// offer a chip that fills both the name and the target amount in one click.
@@ -424,11 +421,14 @@ func goalAddForm(props GoalAddFormProps) ui.Node {
 					// C192: optional linked spending category for the fund (meaningful mainly for sinking funds).
 					If(financial, Div(css.Class("fg-span"),
 						labeledField(uistate.T("goals.linkedCategory"),
-							uiw.SelectInput(uiw.SelectInputProps{
-								Options:   catOptions,
-								Selected:  categoryID.Get(),
-								OnChange:  func(v string) { categoryID.Set(v) },
-								AriaLabel: uistate.T("goals.linkedCategory"),
+							categorypicker.Picker(categorypicker.Props{
+								ID:         "goal-add-category",
+								Label:      uistate.T("goals.linkedCategory"),
+								Categories: app.Categories(),
+								Selected:   categoryID.Get(),
+								OnChange:   func(id string) { categoryID.Set(id) },
+								ClearLabel: uistate.T("goals.noCategoryLink"),
+								TestID:     "goal-add-category",
 							})))),
 					MapKeyed(goalDefs, func(d customfields.Def) any { return d.ID }, func(d customfields.Def) ui.Node {
 						return ui.CreateElement(CustomFieldInput, customFieldInputProps{Def: d, Value: customVals.Get()[d.Key], OnChange: onCustom})

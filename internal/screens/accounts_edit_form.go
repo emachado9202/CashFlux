@@ -15,6 +15,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/accountselect"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -862,10 +863,6 @@ func acctValueUpdateSection(a domain.Account, curStated money.Money, balanceKnow
 		}
 		return setBalanceNote(a, curStated.Amount, targetMinor)
 	})
-	catOpts := []uiw.SelectOption{{Value: "", Label: uistate.T("accounts.setBalanceNoCategory")}}
-	for _, c := range categories {
-		catOpts = append(catOpts, uiw.SelectOption{Value: c.ID, Label: c.Name})
-	}
 	nowText := uistate.T("accounts.currentValueNow", fmtMoney(curStated))
 	if !balanceKnown {
 		nowText = uistate.T("calculation.unavailable")
@@ -892,8 +889,15 @@ func acctValueUpdateSection(a domain.Account, curStated money.Money, balanceKnow
 				Title(uistate.T("accounts.setBalanceAsOfHint")),
 				OnInput(onSetBalAsOf)}, append(fieldInvalidAttrs(problem, asOfID, errID), uiw.FieldValue(setBalAsOfS.Get()))...)...))),
 		If(rawAmt != "", labeledField(uistate.T("accounts.setBalanceCategoryLabel"),
-			uiw.SelectInput(uiw.SelectInputProps{Options: catOpts, Selected: setBalCatS.Get(),
-				OnChange: func(v string) { setBalCatS.Set(v) }, AriaLabel: uistate.T("accounts.setBalanceCategoryLabel"), TestID: "setbal-cat-select"}))),
+			categorypicker.Picker(categorypicker.Props{
+				ID:         "acct-setbal-category-" + a.ID,
+				Label:      uistate.T("accounts.setBalanceCategoryLabel"),
+				Categories: categories,
+				Selected:   setBalCatS.Get(),
+				OnChange:   func(id string) { setBalCatS.Set(id) },
+				ClearLabel: uistate.T("accounts.setBalanceNoCategory"),
+				TestID:     "setbal-cat-select",
+			}))),
 		If(isValuationType(a.Type), P(css.Class("t-caption", tw.TextDim), Attr("data-testid", "valuation-manual-note"),
 			uistate.T("accounts.valuationManualNote"))),
 	)

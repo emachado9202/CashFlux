@@ -88,12 +88,12 @@ func TestBudgetCategoriesBodyKeepsHookOrderWhenBudgetIsRemoved(t *testing.T) {
 	}
 }
 
-// pickerRowLabels returns the visible label of each rendered picker row, in
-// render order.
+// pickerRowLabels returns each rendered picker row's own category name (without
+// its parents' path), in render order.
 func pickerRowLabels(f *render.Fixture) []string {
 	var out []string
 	for _, n := range f.AllByTag("span") {
-		if strings.Contains(n.Attr("class"), "budgetcat-name") {
+		if strings.Contains(n.Attr("class"), "budgetcat-leaf") {
 			out = append(out, n.Text())
 		}
 	}
@@ -101,8 +101,8 @@ func pickerRowLabels(f *render.Fixture) []string {
 }
 
 // TestBudgetCategoryPickerOrdersNaturally is the C544 guard at the component
-// level: the picker draws app.Categories(), which is sorted at the seam, so the
-// rows must come out in natural order without the picker sorting anything.
+// level: the rows are laid out as the category tree with siblings in natural
+// A to Z order, whatever order the categories were stored in.
 func TestBudgetCategoryPickerOrdersNaturally(t *testing.T) {
 	pickerTestApp(t)
 	f := render.New(t)
@@ -141,28 +141,33 @@ func TestBudgetCategoryPickerLabelsRowsByPath(t *testing.T) {
 	f := render.New(t)
 	f.Render(ui.CreateElement(budgetCategoryPicker, budgetCategoryPickerProps{Picked: map[string]bool{}}))
 
+	// Each "Gas" row names its parent beside it, indented one level under it.
+	for id, parent := range map[string]string{"c-auto-gas": "Auto", "c-home-gas": "Home"} {
+		parents := byTestID(f, "span", "budgetcat-parents-"+id)
+		if parents == nil || parents.Text() != parent {
+			t.Errorf("row %s does not name its parent %q beside it (got %v)", id, parent, parents)
+		}
+		box := byTestID(f, "input", "budgetcat-pick-"+id)
+		if box == nil {
+			t.Fatalf("row %s missing", id)
+		}
+		if want := parent + " > Gas"; !strings.HasPrefix(box.Attr("aria-label"), want) {
+			t.Errorf("row %s accessible name = %q, want it to start with the full path %q", id, box.Attr("aria-label"), want)
+		}
+	}
+	// The sub-category sits right under its parent, not in a flat A to Z list.
 	got := pickerRowLabels(f)
-	var bare int
-	for _, label := range got {
-		if label == "Gas" {
-			bare++
+	for i, label := range got {
+		if label == "Auto" && (i+1 >= len(got) || got[i+1] != "Gas") {
+			t.Errorf("Auto's sub-category Gas does not follow it (got %v)", got)
 		}
 	}
-	if bare > 0 {
-		t.Errorf("%d row(s) labelled bare %q — sub-categories must render their parent path (got %v)", bare, "Gas", got)
-	}
-	wantPaths := []string{"Auto > Gas", "Home > Gas"}
-	for _, want := range wantPaths {
-		found := false
-		for _, label := range got {
-			if label == want {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("no row labelled %q — expected the full path (got %v)", want, got)
-		}
+	// Searching for a parent finds its sub-categories too.
+	search := byTestID(f, "input", "budgetcats-search")
+	search.Dispatch("oninput", render.Event{Value: "home"})
+	f.Stabilize()
+	if box := byTestID(f, "input", "budgetcat-pick-c-home-gas"); box == nil {
+		t.Errorf("searching %q did not find its sub-category Gas (rows %v)", "home", pickerRowLabels(f))
 	}
 }
 

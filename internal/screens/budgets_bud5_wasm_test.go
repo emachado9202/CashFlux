@@ -7,9 +7,11 @@ package screens
 import (
 	"testing"
 
+	"github.com/monstercameron/CashFlux/internal/budgetform"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/uistate"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -59,7 +61,7 @@ func TestBudgetAddStartsBlankAndFocusesFirstRequiredField(t *testing.T) {
 	}
 }
 
-func TestBudgetAddCategoryOptionsDisableExistingPeriodBudgets(t *testing.T) {
+func TestBudgetAddCategoryPickerWithholdsExistingPeriodBudgets(t *testing.T) {
 	app := guardTestApp(t)
 	b := domain.Budget{
 		ID: "b-transport", Name: "Transportation", CategoryID: "c-transport",
@@ -69,20 +71,20 @@ func TestBudgetAddCategoryOptionsDisableExistingPeriodBudgets(t *testing.T) {
 	if err := app.PutBudget(b); err != nil {
 		t.Fatal(err)
 	}
-	options := budgetAddCategoryOptions(app.Categories(), app.Budgets(), string(domain.PeriodMonthly), domain.GroupOwnerID, domain.DirectionSpend)
-	for _, option := range options {
-		if option.Value != "c-transport" {
-			continue
-		}
-		if !option.Disabled {
-			t.Fatal("Transportation remains selectable even though it already has a monthly budget")
-		}
-		if option.Secondary != uistate.T("budgets.categoryAlreadyBudgeted") {
-			t.Fatalf("disabled option explanation = %q", option.Secondary)
-		}
-		return
+	draft := budgetform.Initial("", "", "", string(domain.PeriodMonthly), "USD")
+	preview := budgetform.Inspect(draft, app.Categories(), app.Budgets(), nil, "", "")
+	p := budgetAddMessages(budgetAddViewProps{Draft: draft, Preview: preview, Categories: app.Categories(), Budgets: app.Budgets()})
+	if len(p.OfferedCategories) == 0 {
+		t.Fatal("the category picker offers nothing")
 	}
-	t.Fatal("Transportation was omitted instead of shown as already budgeted")
+	for _, c := range p.OfferedCategories {
+		if c.ID == "c-transport" {
+			t.Fatal("Transportation is offered even though it already has a monthly budget")
+		}
+		if c.Kind != domain.KindExpense {
+			t.Fatalf("a spending budget offers the %s category %q", c.Kind, c.Name)
+		}
+	}
 }
 
 func TestBudgetAddCategorySelectionDefaultsName(t *testing.T) {
@@ -110,5 +112,18 @@ func TestRaiseLimitCopyUsesOneActionName(t *testing.T) {
 	}
 	if got := uistate.T("budgets.raisePermanently"); got != "This raises the limit permanently." {
 		t.Errorf("permanent explanation = %q", got)
+	}
+}
+
+// TestBudgetAddCategoryPickerChoosesSubCategoryByPath drives the shared
+// category picker in the add form: choosing a sub-category shows its full path
+// on the closed trigger.
+func TestBudgetAddCategoryPickerChoosesSubCategoryByPath(t *testing.T) {
+	guardTestApp(t)
+	f := render.New(t)
+	f.Render(sh.Body(ui.CreateElement(budgetAddForm, BudgetAddFormProps{})))
+	chooseSharedPickerOption(t, f, "budget-add-category", "c-gas")
+	if got := byTestID(f, "button", "budget-existing-cat"); got == nil || got.Text() != "Transportation > Gas" {
+		t.Fatalf("trigger after choosing Gas = %v, want the full path", got)
 	}
 }

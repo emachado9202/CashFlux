@@ -12,6 +12,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/amountmath"
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/cashflow"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/chartspec"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -643,7 +644,6 @@ func RecurringRow(props recurringRowProps) ui.Node {
 	onAmount := ui.UseEvent(func(v string) { amountS.Set(v) })
 	onCadence := ui.UseEvent(func(e ui.Event) { cadenceS.Set(e.GetValue()) })
 	onAccount := ui.UseEvent(func(e ui.Event) { accountS.Set(e.GetValue()) })
-	onCategory := ui.UseEvent(func(e ui.Event) { categoryS.Set(e.GetValue()) })
 	del := ui.UseEvent(Prevent(func() { props.OnDelete(r.ID) }))
 	startEdit := ui.UseEvent(Prevent(func() {
 		labelS.Set(r.Label)
@@ -703,10 +703,6 @@ func RecurringRow(props recurringRowProps) ui.Node {
 		for _, a := range props.Accounts {
 			acctOpts = append(acctOpts, Option(Value(a.ID), SelectedIf(accountS.Get() == a.ID), a.Name))
 		}
-		catOpts := []ui.Node{Option(Value(""), SelectedIf(categoryS.Get() == ""), uistate.T("recurring.noCategory"))}
-		for _, c := range props.Categories {
-			catOpts = append(catOpts, Option(Value(c.ID), SelectedIf(categoryS.Get() == c.ID), c.Name))
-		}
 		return Div(css.Class("row row-edit"),
 			Form(css.Class("form-grid"), Attr("data-testid", "recurring-edit-"+r.ID), OnSubmit(saveEdit),
 				labeledField(uistate.T("recurring.labelPlaceholder"),
@@ -715,7 +711,14 @@ func RecurringRow(props recurringRowProps) ui.Node {
 					Input(css.Class("field"), Type("number"), Step("0.01"), OnInput(onAmount), uiw.FieldValue(amountS.Get()))),
 				Select(css.Class("field"), Attr("aria-label", uistate.T("recurring.cadence")), OnChange(onCadence), cadOpts),
 				Select(css.Class("field"), Attr("aria-label", uistate.T("recurring.account")), OnChange(onAccount), acctOpts),
-				Select(css.Class("field"), Attr("aria-label", uistate.T("recurring.category")), OnChange(onCategory), catOpts),
+				categorypicker.Picker(categorypicker.Props{
+					ID:         "recurring-edit-category-" + r.ID,
+					Label:      uistate.T("recurring.category"),
+					Categories: props.Categories,
+					Selected:   categoryS.Get(),
+					OnChange:   func(id string) { categoryS.Set(id) },
+					ClearLabel: uistate.T("recurring.noCategory"),
+				}),
 				uiw.ToggleRow(uiw.ToggleRowProps{Label: uistate.T("recurring.autopay"), On: autopayS.Get(), OnChange: func(v bool) { autopayS.Set(v) }}),
 				Button(css.Class("btn btn-primary"), Type("submit"), uistate.T("action.save")),
 				Button(css.Class("btn"), Type("button"), OnClick(cancelEdit), uistate.T("action.cancel")),
