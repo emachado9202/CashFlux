@@ -27,6 +27,12 @@ Step 5, the Transactions toolbar.
 - **Category filter.** The filter is a multi-select pill group that takes plain value and label pairs, so it gets the picker's order (`categorypicker.Options`) with full-path labels. A test pins those labels to `catname.Path`.
 - **Removed.** `screens.CategoryPickOptions` lost its last caller. The screenlint message that names it is outside this task too.
 
+Step 6, the Documents draft editor.
+- **Mapping.** A draft row stores a category *name*, not an id, and the AI may propose a name that matches no category. `draftCategoryPick` resolves the name to the first category with that name. An unmatched name becomes a stand-in category (`draftExtractedCategoryID`) in the picker's list, so it stays visible and selectable, as `importdraft.CategoryChoices` kept it as a final option. The list is not kind-filtered, as before.
+- **Known limitation.** Two categories with the same leaf name cannot be told apart once saved, because the row keeps only the name.
+- **Unchanged.** The display row's "+ Category" link still opens the "Choose a category" search panel, which already shows the tree.
+- **Dead code left in place.** `importdraft.CategoryChoices` has no callers now, but `importdraft` is outside this task.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.
