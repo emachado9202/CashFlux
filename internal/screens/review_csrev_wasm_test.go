@@ -13,6 +13,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/reviewqueue"
 	"github.com/monstercameron/CashFlux/internal/reviewscope"
 	"github.com/monstercameron/CashFlux/internal/uistate"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -26,7 +27,7 @@ func csrevArgs(t *testing.T) reviewSingleArgs {
 	return reviewSingleArgs{App: app, Index: reviewIndex{Rows: []reviewRow{row}, Total: 1}, Row: row, Txn: txn,
 		CatFor: func(reviewRow) string { return "cat-food" }, GroupSize: 1, Targets: 1, Commit: reviewscope.CommitCharge,
 		Confirm: func() {}, Skip: func() {}, Dismiss: func() {}, NewCat: func() {}, CancelAll: func() {},
-		ToCategories: func(ui.Event) {}, ToRules: func(ui.Event) {}, PickCategory: func(ui.Event) {}, OnCommitScope: func(string) {},
+		ToCategories: func(ui.Event) {}, ToRules: func(ui.Event) {}, PickCategory: func(string) {}, OnCommitScope: func(string) {},
 	}
 }
 
@@ -56,7 +57,7 @@ func TestCSREVChildComponentsPreserveDOM(t *testing.T) {
 		{"bulk footer", "button", "review-apply", func() ui.Node { return ui.CreateElement(reviewBulkFooter, bulk) }},
 		{"single body", "div", "review-payee", func() ui.Node { return ui.CreateElement(reviewSingleBody, a) }},
 		{"single card", "div", "review-payee", func() ui.Node { return ui.CreateElement(reviewSingleCard, a) }},
-		{"single assignment", "select", "review-category-select", func() ui.Node { return ui.CreateElement(reviewSingleAssignment, a) }},
+		{"single assignment", "button", "review-category-select", func() ui.Node { return ui.CreateElement(reviewSingleAssignment, a) }},
 		{"single scope", "span", "review-scope-only", func() ui.Node { return ui.CreateElement(reviewCommitScope, a) }},
 		{"single links", "a", "review-goto-rules", func() ui.Node { return ui.CreateElement(reviewSingleLinks, a) }},
 		{"single actions", "button", "review-commit", func() ui.Node { return ui.CreateElement(reviewSingleActions, a) }},
@@ -90,9 +91,9 @@ func TestCSREVSingleChildrenOwnLiveCallbacks(t *testing.T) {
 	}
 	a.Notice = "That did not save"
 	a.NewCat = func() { calls = append(calls, "new") }
-	a.PickCategory = func(e ui.Event) { calls = append(calls, e.GetValue()) }
-	f.Render(ui.CreateElement(reviewSingleAssignment, a))
-	byTestID(f, "select", "review-category-select").Change("cat-food")
+	a.PickCategory = func(id string) { calls = append(calls, id) }
+	f.Render(sh.Body(ui.CreateElement(reviewSingleAssignment, a)))
+	chooseSharedPickerOption(t, f, "review-category-select", "cat-food")
 	byTestID(f, "button", "review-new-category").Click()
 	if strings.Join(calls, ",") != "confirm,skip,dismiss,cat-food,new" {
 		t.Fatalf("assignment callbacks = %v", calls)
@@ -178,7 +179,7 @@ func TestCSREVSurfaceSwitchesModesAndRebuildsOnRevision(t *testing.T) {
 	f.Render(ui.CreateElement(reviewSurfaceReady, struct{}{}))
 	defer uistate.ResetReviewSession()
 	byTestID(f, "button", "review-mode-single").Click()
-	if byTestID(f, "select", "review-category-select") == nil {
+	if byTestID(f, "button", "review-category-select") == nil {
 		t.Fatal("single mode did not mount")
 	}
 	byTestID(f, "button", "review-mode-bulk").Click()

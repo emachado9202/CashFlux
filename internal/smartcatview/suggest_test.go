@@ -152,19 +152,7 @@ func TestMerchantScope(t *testing.T) {
 	}
 }
 
-func TestOptionsLabelsAnswers(t *testing.T) {
-	for _, tc := range []struct {
-		kind domain.CategoryKind
-		cats []domain.Category
-		n    int
-	}{
-		{domain.KindExpense, fixtureCats(), 3}, {domain.KindIncome, fixtureCats(), 2}, {domain.KindExpense, nil, 1},
-	} {
-		opts := CategoryOptions(tc.cats, tc.kind, "Choose")
-		if len(opts) != tc.n || opts[0].Value != "" || opts[0].Label != "Choose" {
-			t.Fatal(opts)
-		}
-	}
+func TestLabelsAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		txn  domain.Transaction
 		want string

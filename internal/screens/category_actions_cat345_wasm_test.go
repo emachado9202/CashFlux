@@ -13,6 +13,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/rules"
 	"github.com/monstercameron/CashFlux/internal/uistate"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -29,15 +30,13 @@ func TestSplitLineNewCategoryCreatesIntoOpeningLine(t *testing.T) {
 	var saved domain.Transaction
 	f := render.New(t)
 	pickerFixtureTarget(t, f)
-	f.Render(ui.CreateElement(SplitEditor, splitEditorProps{
+	f.Render(sh.Body(ui.CreateElement(SplitEditor, splitEditorProps{
 		Txn: txn, Categories: app.Categories(), OnSave: func(updated domain.Transaction) { saved = updated },
-	}))
-	byTestID(f, "select", "split-cat-1").Change(splitNewCategoryOption)
-	f.Stabilize()
+	})))
+	sharedPickerCreate(t, f, "split-cat-1", "New split category")
 	if byTestID(f, "div", "catpick") == nil {
 		t.Fatal("split line New category did not open CategoryPicker")
 	}
-	byTestID(f, "input", "catpick-search").Input("New split category")
 	byTestID(f, "button", "catpick-create").Click()
 	f.Stabilize()
 	if byTestID(f, "div", "catpick") != nil {

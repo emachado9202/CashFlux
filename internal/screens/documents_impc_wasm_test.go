@@ -17,6 +17,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/statement"
 	"github.com/monstercameron/CashFlux/internal/uistate"
 
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -228,4 +229,42 @@ func draftReviewFixture(props draftReviewTestProps) ui.Node {
 		OnReceiptTotal: noop, OnReceiptMerchant: noop, OnImportDraft: noop, OnImportReceipt: noop,
 		OnRemoveDraft: func(int) {}, OnUpdateDraft: props.onUpdate,
 	})
+}
+
+func TestDraftRowEditorCategoryPickerKeepsExtractedNameAndPicksByName(t *testing.T) {
+	categories := []domain.Category{
+		{ID: "cat-home", Name: "Home", Kind: domain.KindExpense},
+		{ID: "cat-repairs", Name: "Repairs", ParentID: "cat-home", Kind: domain.KindExpense},
+	}
+	var updated extract.Row
+	f := render.New(t)
+	defer f.Cleanup()
+	f.Render(sh.Body(ui.CreateElement(DraftRow, draftRowProps{
+		Index: 0, Row: extract.Row{ID: "draft-1", Date: "2026-10-01", Description: "Repair", Amount: "-10.00", Category: "Handyman"},
+		Currency: "USD", Categories: categories,
+		OnRemove: func(int) {}, OnUpdate: func(_ int, row extract.Row) { updated = row },
+	})))
+	for _, button := range f.AllByTag("button") {
+		if button.Attr("aria-label") == uistate.T("documents.editRow") {
+			button.Click()
+			break
+		}
+	}
+	f.Stabilize()
+	if got := f.ByID("draft-category-draft-1").Text(); got != "Handyman" {
+		t.Fatalf("editor picker shows %q, want the extracted category kept", got)
+	}
+	values := sharedPickerValues(t, f, "draft-category-draft-1")
+	if !containsValue(values, draftExtractedCategoryID) || !containsValue(values, "cat-repairs") {
+		t.Fatalf("editor options = %v, want the extracted name and every category", values)
+	}
+	chooseSharedPickerOption(t, f, "draft-category-draft-1", "cat-repairs")
+	if got := f.ByID("draft-category-draft-1").Text(); got != "Home > Repairs" {
+		t.Fatalf("editor picker shows %q after choosing, want Home > Repairs", got)
+	}
+	findByTestID(f, "form", "draft-row-edit-form").Submit()
+	f.Stabilize()
+	if updated.Category != "Repairs" {
+		t.Fatalf("saved draft category = %q, want the category name Repairs", updated.Category)
+	}
 }

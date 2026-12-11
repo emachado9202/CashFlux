@@ -70,12 +70,7 @@ func TestQuickAddCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	if created.ID == "" || created.ParentID != "cat-add-home" || created.Kind != domain.KindExpense {
 		t.Fatalf("created category = %#v, want an expense child of cat-add-home", created)
 	}
-	var selected bool
-	for _, option := range f.AllByTag("option") {
-		if option.Text() == "Home > Repairs" && option.Property("selected") == true {
-			selected = true
-		}
-	}
+	selected := f.ByID("txn-add-category").Text() == "Home > Repairs"
 	if !selected {
 		t.Fatalf("new category %q is not selected in Add", created.ID)
 	}

@@ -389,11 +389,8 @@ func TestQuickPreviewHugeInputsAndStableOrder(t *testing.T) {
 		s.Categories = append(s.Categories, domain.Category{ID: strings.Repeat("x", i%3+1), Name: "Same", Kind: domain.KindExpense})
 	}
 	d := NewQuickDraft("")
-	v := QuickPreview(d, s, false)
-	for i, c := range v.Categories {
-		if c.Value != s.Categories[i].ID {
-			t.Fatal("equal labels reordered")
-		}
+	if v := QuickPreview(d, s, false); v.CategoryKind != domain.KindExpense {
+		t.Fatalf("category kind = %v, want spending", v.CategoryKind)
 	}
 	// No FX table is required: every amount stays in the effective account's currency.
 	for _, account := range s.Accounts {

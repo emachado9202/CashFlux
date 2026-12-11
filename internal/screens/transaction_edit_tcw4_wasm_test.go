@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/rules"
@@ -148,23 +149,22 @@ func TestTCW4EditCategoryDismissAndCreate(t *testing.T) {
 			f := render.New(t)
 			pickerFixtureTarget(t, f)
 			defer f.Cleanup()
-			f.Render(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{App: app, TxnID: row.ID}))
+			f.Render(sh.Body(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{App: app, TxnID: row.ID})))
+			shows := func(id string) string {
+				return categorypicker.SelectedLabel(app.Categories(), id, uistate.T("transactions.noCategory"))
+			}
 			for attempt := 0; attempt < 2; attempt++ {
-				findByTestID(f, "select", "txn-edit-category").Change(txnEditNewCategoryOption)
-				f.Stabilize()
+				sharedPickerCreate(t, f, "txn-edit-category", "TCW4 new category")
 				if findByTestID(f, "div", "catpick") == nil {
 					t.Fatal("New category did not open the picker")
 				}
 				findByTestID(f, "button", "catpick-close").Click()
 				f.Stabilize()
-				if value := findByTestID(f, "select", "txn-edit-category").Property("value"); value != categoryID {
-					t.Fatalf("after dismissal select value = %q, want %q", value, categoryID)
+				if got := f.ByID("txn-edit-category").Text(); got != shows(categoryID) {
+					t.Fatalf("after dismissal the picker shows %q, want %q", got, shows(categoryID))
 				}
 			}
-			findByTestID(f, "select", "txn-edit-category").Change(txnEditNewCategoryOption)
-			f.Stabilize()
-			findByTestID(f, "input", "catpick-search").Input("TCW4 new category")
-			f.Stabilize()
+			sharedPickerCreate(t, f, "txn-edit-category", "TCW4 new category")
 			findByTestID(f, "button", "catpick-create").Click()
 			f.Stabilize()
 			var created string
@@ -176,17 +176,16 @@ func TestTCW4EditCategoryDismissAndCreate(t *testing.T) {
 			if created == "" || findByTestID(f, "div", "catpick") != nil {
 				t.Fatal("new category was not created and selected")
 			}
-			if value := findByTestID(f, "select", "txn-edit-category").Property("value"); value != created {
-				t.Fatalf("after creation select value = %q, want %q", value, created)
+			if got := f.ByID("txn-edit-category").Text(); got != shows(created) {
+				t.Fatalf("after creation the picker shows %q, want %q", got, shows(created))
 			}
 			findByTestID(f, "input", "txn-edit-payee").Input("Updated merchant")
 			f.Stabilize()
-			if value := findByTestID(f, "select", "txn-edit-category").Property("value"); value != created {
-				t.Fatalf("typing reset the new selection to %q", value)
+			if got := f.ByID("txn-edit-category").Text(); got != shows(created) {
+				t.Fatalf("typing reset the new selection to %q", got)
 			}
 			// Picking an ordinary category never opens the create overlay.
-			findByTestID(f, "select", "txn-edit-category").Change("cat-food")
-			f.Stabilize()
+			chooseSharedPickerOption(t, f, "txn-edit-category", "cat-food")
 			if findByTestID(f, "div", "catpick") != nil {
 				t.Fatal("ordinary selection opened the picker")
 			}

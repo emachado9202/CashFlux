@@ -5,8 +5,10 @@
 package screens
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/domain"
 )
 
@@ -28,18 +30,27 @@ func TestSplitGridKeepsCategoryAndOwnerReadable(t *testing.T) {
 	}
 }
 
-func TestTransactionEditCategoryUsesLedgerPath(t *testing.T) {
+func TestTransactionCategoryFilterUsesTreeOrderAndPaths(t *testing.T) {
 	categories := []domain.Category{
+		{ID: "utilities", Name: "Utilities", Kind: domain.KindExpense},
+		{ID: "gas-u", Name: "Gas", ParentID: "utilities", Kind: domain.KindExpense},
 		{ID: "housing", Name: "Housing", Kind: domain.KindExpense},
 		{ID: "hoa", Name: "HOA dues", ParentID: "housing", Kind: domain.KindExpense},
+		{ID: "fees", Name: "Fees", ParentID: "hoa", Kind: domain.KindExpense},
 	}
-	for _, option := range CategoryPickOptions(categories) {
-		if option.Value == "hoa" {
-			if option.Label != "Housing > HOA dues" {
-				t.Fatalf("edit category label = %q, want the shared category path %q", option.Label, "Housing > HOA dues")
+	var got []string
+	for _, option := range categoryFilterOptions(categories) {
+		got = append(got, option.Value+"="+option.Label)
+	}
+	want := []string{"housing=Housing", "hoa=Housing > HOA dues", "fees=Housing > HOA dues > Fees", "utilities=Utilities", "gas-u=Utilities > Gas"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("category filter options = %v, want %v", got, want)
+	}
+	for _, c := range categories {
+		for _, option := range categoryFilterOptions(categories) {
+			if option.Value == c.ID && option.Label != catname.Path(categories, c) {
+				t.Fatalf("label %q differs from the shared category path %q", option.Label, catname.Path(categories, c))
 			}
-			return
 		}
 	}
-	t.Fatal("edit category options do not contain HOA dues")
 }
