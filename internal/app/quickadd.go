@@ -395,12 +395,13 @@ func quickAddCategory(p quickAddFieldsProps) uic.Node {
 		Div(css.Class("txn-edit-category-label"), Span(css.Class("t-caption", tw.TextDim), uistate.T("quickAdd.category"))),
 		Div(css.Class("txn-cat-picker"),
 			Div(css.Class("txn-cat-row"),
-				categorypicker.Picker(categorypicker.Props{
+				// The wrapper lets the picker fill the row beside the "+" button.
+				Div(css.Class("txn-cat-field", tw.Flex1, tw.MinW0), categorypicker.Picker(categorypicker.Props{
 					ID: "txn-add-category", TestID: "txn-add-category", Label: uistate.T("quickAdd.category"),
 					Categories: p.Source.Categories, Offered: categorypicker.OfKind(p.Source.Categories, p.View.CategoryKind),
 					Selected: p.Draft.CategoryID, ClearLabel: uistate.T("quickAdd.noCategory"), OnChange: setCategory,
 					OnCreate: func(name string) { newName.Set(name); p.SetCategoryOpen(true) },
-				}),
+				})),
 				screens.TxnNewCategoryAction("txn-add-newcat-toggle", p.CategoryOpen, toggleNewCategory)),
 			catAssist, learnedCatAssist, budgetImpact,
 			If(p.CategoryOpen, uic.CreateElement(screens.CategoryPicker, screens.CategoryPickerProps{

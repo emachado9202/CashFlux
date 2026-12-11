@@ -170,11 +170,11 @@ func catSuggestForm(p catSuggestFormProps) ui.Node {
 		}),
 		uiw.FormField(uistate.T("catSuggest.pickLabel"),
 			Div(css.Class("csug-pick-row", tw.Flex, tw.ItemsCenter, tw.Gap2),
-				categorypicker.Picker(categorypicker.Props{
+				Div(css.Class(tw.Flex1, tw.MinW0), categorypicker.Picker(categorypicker.Props{
 					ID: "catsuggest-pick", TestID: "catsuggest-pick", Label: uistate.T("catSuggest.pickLabel"),
 					Categories: p.Categories, Offered: categorypicker.OfKind(p.Categories, kind),
 					Selected: p.Chosen, ClearLabel: uistate.T("review.choose"), OnChange: p.OnPick,
-				}),
+				})),
 				TxnNewCategoryAction("catsuggest-new-category", p.PickerOpen, newCategory),
 				ui.CreateElement(catSuggestAIAction, catSuggestAIActionProps{Enabled: p.AIEnabled, Loading: p.Loading, OnAsk: p.OnAsk}),
 			),

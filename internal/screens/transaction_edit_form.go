@@ -645,7 +645,8 @@ func txnEditCategory(props txnEditCategoryProps) ui.Node {
 			Label(For(txnEditCategoryID), css.Class("t-caption", tw.TextDim), uistate.T("quickAdd.category"))),
 		Div(css.Class("txn-cat-picker"),
 			Div(css.Class("txn-cat-row"),
-				Div(css.Class("txn-cat-select"), categorypicker.Picker(categorypicker.Props{
+				// The wrapper lets the picker fill the row.
+				Div(css.Class("txn-cat-field", tw.Flex1, tw.MinW0), categorypicker.Picker(categorypicker.Props{
 					ID: txnEditCategoryID, TestID: txnEditCategoryID, Label: uistate.T("quickAdd.category"),
 					Categories: props.Categories, Offered: props.Offered, Selected: props.Selected,
 					ClearLabel: uistate.T("transactions.noCategory"), OnChange: props.OnSelect,

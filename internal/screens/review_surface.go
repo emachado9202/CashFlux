@@ -31,6 +31,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/txnclassify"
 	"github.com/monstercameron/CashFlux/internal/txnfilter"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
+	"github.com/monstercameron/CashFlux/internal/ui/tw"
 	"github.com/monstercameron/CashFlux/internal/uistate"
 	"github.com/monstercameron/GoWebComponents/v8/css"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
@@ -977,7 +978,7 @@ func reviewSingleAssignment(a reviewSingleArgs) ui.Node {
 	return Div(css.Class("rvs-assign"),
 		Div(css.Class("rvw-assign-label"), uistate.T("review.categoryLabel")),
 		Div(css.Class("rvs-assign-row"),
-			catPicker,
+			Div(css.Class(tw.Flex1, tw.MinW0), catPicker),
 			// C556: the single card's own escape hatch to a category that does
 			// not exist yet. The control was written and wired months ago and
 			// simply never rendered here, so creating "Housing › Home

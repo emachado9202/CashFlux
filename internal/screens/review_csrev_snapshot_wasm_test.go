@@ -19,6 +19,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/reviewqueue"
 	"github.com/monstercameron/CashFlux/internal/reviewscope"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
+	"github.com/monstercameron/CashFlux/internal/ui/tw"
 	"github.com/monstercameron/CashFlux/internal/uistate"
 	"github.com/monstercameron/GoWebComponents/v8/css"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
@@ -217,7 +218,7 @@ func reviewSingleViewBeforeCSREV(a reviewSingleArgs) (ui.Node, ui.Node) {
 			Div(css.Class("rvs-assign"),
 				Div(css.Class("rvw-assign-label"), uistate.T("review.categoryLabel")),
 				Div(css.Class("rvs-assign-row"),
-					catPicker,
+					Div(css.Class(tw.Flex1, tw.MinW0), catPicker),
 					Button(css.Class("btn btn-sm rvs-newcat"), Type("button"),
 						Attr("data-testid", "review-new-category"),
 						Attr("aria-label", uistate.T("review.newCategoryAria")),

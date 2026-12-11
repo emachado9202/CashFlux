@@ -18,7 +18,7 @@ Transaction screens, step 1: Quick add and the edit form now use `categorypicker
 
 Step 2, split lines. Each line's picker builds from all categories and offers the transaction's kind (`splitdraft.CategoriesForKind`, unchanged). The create row hands the typed name to the line's create panel. A picker never holds a sentinel value, so the old reset-and-remount code for the `<select>` (`splitNewCategoryOption`, `splitCategoryResetOption`, the per-row mirrored state) is gone.
 
-Step 3, Review. Both category selects (bulk merchant rows and the single card) are pickers that offer the charge's kind. "Choose a category" stays as the clear choice, so clearing a pick still works as before. Merchant keys are free text with spaces, which is not a safe element id (the picker derives `#id` selectors and `aria-controls` from it), so the row's id is the hex-encoded key and the test id keeps `review-cat-<key>`. The hand-set marker cannot ride on the picker as `data-manual`, so it is now an `is-manual` class on the trigger. The style rule in `rules_reviewsurface.go` still targets `.rvs-cat[data-manual="true"]` and needs `.rvs-cat.is-manual`. That file is not this task's. `categorySelectNodes` in `screens/categorypicker.go` has no callers left, and that file belongs to the tree agent.
+Step 3, Review. Both category selects (bulk merchant rows and the single card) are pickers that offer the charge's kind. "Choose a category" stays as the clear choice, so clearing a pick still works as before. Merchant keys are free text with spaces, which is not a safe element id (the picker derives `#id` selectors and `aria-controls` from it), so the row's id is the hex-encoded key and the test id keeps `review-cat-<key>`. The hand-set marker cannot ride on the picker as `data-manual`, so it is now an `is-manual` class on the trigger. The style rule in `rules_reviewsurface.go` still targets `.rvs-cat[data-manual="true"]`, so the accent border is lost until it targets `.rvs-cat.is-manual`. Because the shared trigger sets `border` inline, that rule needs `!important` or an outline. That file is not this task's. `categorySelectNodes` in `screens/categorypicker.go` has no callers left, and that file belongs to the tree agent.
 
 Step 4, the "Suggest a category" dialog. The picker replaces `SelectInput`, with the same kind filter and the same "Choose a category" clear choice. Its option builder, `smartcatview.CategoryOptions` (and `Option`), had no other caller and is removed.
 
@@ -32,6 +32,8 @@ Step 6, the Documents draft editor.
 - **Known limitation.** Two categories with the same leaf name cannot be told apart once saved, because the row keeps only the name.
 - **Unchanged.** The display row's "+ Category" link still opens the "Choose a category" search panel, which already shows the tree.
 - **Dead code left in place.** `importdraft.CategoryChoices` has no callers now, but `importdraft` is outside this task.
+
+Layout follow-up: a picker is a block `div.cf-picker` wrapping its trigger, not a bare control. The flex rows in Quick add, the edit form, the suggest dialog and the Review card would have left it at content width. Each picker there now sits in a `Flex1`/`MinW0` wrapper so it fills the row, as the select did. Nothing has been checked in a browser yet.
 
 ## 2026-12-11 — Grouped, searchable account pickers
 
