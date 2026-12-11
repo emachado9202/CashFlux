@@ -10,6 +10,8 @@ The plan is one reusable component instead of per-screen fixes:
 
 Step 1: `GroupOf` maps every account type to one of six groups, declared in display order so the sort only compares numbers. An unknown or empty type goes to "Other accounts" and so never disappears. `ForPicker` now sorts by group, then name, then id. That changes the transaction forms and transfer lists too, which is the point. `Choices` replaces the two copies of the "keep a selected archived account, add the type when two accounts share a name" logic in `txnform` and `screens`.
 
+Step 2: `ui.Picker` learned group headings. Each run of options sharing a `Group` is wrapped in a `role="group"` labelled by its heading. Option indexes and ids stay global, so `aria-activedescendant` and arrow-key navigation did not change. The account selects being replaced also need three things the picker lacked: a "no account" / "all accounts" choice, a disabled state, and `aria-describedby`. The first cannot be an option with an empty value, because `FilterPickerOptions` treats that as a placeholder. It is a private sentinel value that `PickerCommitValue` maps back to "".
+
 ## 2026-12-09 — Shared households and git-like sync
 
 Two pieces of work ship together. **Shared households** (spec `docs/SHARED_WORKSPACES.md`) let the owner invite one more account as an editor. The data stays under the owner's account. Members get the household key wrapped to their own account key and signed by the owner. Every v2 sync handler goes through `ResolveWorkspaceAccess`. Removal rotates the key and ends access. A security review bound each invite to exactly one account and rate limited invite sign-up.

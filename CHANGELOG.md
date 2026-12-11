@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Added
+- `ui.Picker` can list options under group headings (`PickerOption.Group`); filtering hides a heading with nothing left under it, and headings are not options, so keyboard navigation is unchanged. It also gains `ClearLabel` (a leading "All accounts" / "No account" choice that commits an empty value), `Disabled` and `DescribedBy` (`internal/ui/picker.go`, `picker_pure.go`, `picker_groups_wasm_test.go`).
 - Account pickers order accounts by kind, then A to Z: bank accounts (checking, debit, savings, cash), then credit cards and lines of credit, loans, investments, property and vehicles, and other accounts. `acctsort.GroupOf` maps each type to its group and `acctsort.Choices` builds the picker entries, keeping an archived account only when it is already selected (`internal/acctsort/group.go`, `choices.go`, `internal/i18n/en_acctgroup.go`).
 - Shared households: invite one more account as an editor with a link and security code; both people edit the same household, every change is signed and encrypted end to end, and the owner can remove a member, which rotates the household key and ends their access.
 - Git-like sync: each device pulls, rebases its own edits, and pushes only those. A record changed on two devices waits for your decision while everything else keeps syncing.
