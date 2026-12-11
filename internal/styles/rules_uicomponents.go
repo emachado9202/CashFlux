@@ -654,6 +654,13 @@ func registerUIComponents() {
 		background("color-mix(in srgb, var(--accent) 16%, var(--bg-elev))"),
 		color("var(--text)"),
 	)
+	// A disabled option (a parent shown only to hold its sub-categories, or a
+	// category that is already taken) reads as unavailable and does not light up.
+	rule(".cf-picker-option[aria-disabled=\"true\"]",
+		color("var(--text-dim)"),
+		cursor("default"),
+		background("transparent"),
+	)
 	rule(".cf-picker-create",
 		background("color-mix(in srgb, var(--accent) 12%, var(--bg-elev))"),
 		border("1px dashed var(--accent)"),

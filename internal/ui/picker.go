@@ -24,6 +24,7 @@ var (
 	pickerListStyles       = css.New(tw.MaxH55vh, tw.OverflowYAuto, tw.Py1)
 	pickerOptionStyles     = css.New(tw.Flex, tw.WFull, tw.ItemsCenter, tw.Gap2, tw.Rounded, tw.Px2, tw.Py1, tw.TextLeft)
 	pickerGroupLabelStyles = css.New(tw.Px2, tw.Pt2, tw.Pb1, tw.TextDim, tw.FontSemibold, css.FontSize(css.Length("var(--font-size-xs)")))
+	pickerValueStyles      = css.New(css.Raw("min-width", "0"), css.Raw("overflow", "hidden"), css.Raw("text-overflow", "ellipsis"), css.Raw("white-space", "nowrap"))
 	secondaryTextStyles    = css.New(tw.TextDim, css.FontSize(css.Length("var(--font-size-xs)")))
 )
 
@@ -332,7 +333,10 @@ func pickerComponent(componentProps pickerComponentProps) uic.Node {
 	if props.Invalid {
 		triggerArgs = append(triggerArgs, Attr("aria-invalid", "true"))
 	}
-	trigger := Button(append(triggerArgs, triggerLabel)...)
+	// A long choice, such as a category's full path, stays on one line and ends
+	// in an ellipsis; the title shows it whole.
+	trigger := Button(append(triggerArgs, Attr("title", triggerLabel),
+		Span(css.Class("cf-picker-value", pickerValueStyles), triggerLabel))...)
 	positionRules := pickerPopoverRules(position.Get())
 	panelClass := "cf-picker-popover " + string(css.New(positionRules...))
 	var panel uic.Node = Fragment()
