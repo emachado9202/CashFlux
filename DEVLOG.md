@@ -22,6 +22,11 @@ Step 3, Review. Both category selects (bulk merchant rows and the single card) a
 
 Step 4, the "Suggest a category" dialog. The picker replaces `SelectInput`, with the same kind filter and the same "Choose a category" clear choice. Its option builder, `smartcatview.CategoryOptions` (and `Option`), had no other caller and is removed.
 
+Step 5, the Transactions toolbar.
+- **Bulk bar.** The "category to apply" picker was a bespoke listbox (`txnBulkPicker`, with `txntoolbar.PickerOptions` for search and create). It is now `categorypicker.Picker` with `GroupByKind`, styled as a tool button. The shared picker already commits only on Enter or click, so arrowing still never recategorizes the selection. The create row is a button after the list rather than a keyboard option inside it: reachable by Tab, no longer by Enter from the search. The e2e specs that used the old `bulk-category-picker-option` test id need the shared picker's `-option-N` ids. Those specs, and the now-unused `txntoolbar.PickerOptions` and `PickerIndex`, are outside this task.
+- **Category filter.** The filter is a multi-select pill group that takes plain value and label pairs, so it gets the picker's order (`categorypicker.Options`) with full-path labels. A test pins those labels to `catname.Path`.
+- **Removed.** `screens.CategoryPickOptions` lost its last caller. The screenlint message that names it is outside this task too.
+
 ## 2026-12-11 — Grouped, searchable account pickers
 
 The owner asked for every account selector to be searchable, A to Z, and grouped by kind: everyday bank accounts first, then cards, then loans. Today every account selector is a native `<select>`. About 30 of them list accounts in creation order; only the transaction forms sort A to Z.

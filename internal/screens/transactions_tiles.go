@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -99,11 +100,29 @@ func buildTxnToolbarIndexes(accounts []domain.Account, categories []domain.Categ
 	indexes.accountNames, indexes.categoryNames, indexes.memberNames = names.Accounts, names.Categories, names.Members
 	indexes.tags = names.Tags
 	indexes.accountOptions = withAllOption(uistate.T("transactions.allAccounts"), uiw.OptionsFrom(acctsort.ForPicker(accounts), func(a domain.Account) string { return a.ID }, func(a domain.Account) string { return a.Name }, ""))
-	indexes.categoryOptions = withAllOption(uistate.T("transactions.allCategories"), uiw.OptionsFrom(categories, func(c domain.Category) string { return c.ID }, func(c domain.Category) string { return c.Name }, ""))
+	indexes.categoryOptions = withAllOption(uistate.T("transactions.allCategories"), categoryFilterOptions(categories))
 	indexes.memberOptions = withAllOption(uistate.T("transactions.allMembers"), uiw.OptionsFrom(members, func(m domain.Member) string { return m.ID }, func(m domain.Member) string { return m.Name }, ""))
 	indexes.sourceOptions = withAllOption(uistate.T("transactions.allSources"), uiw.OptionsFrom(domain.AllTxnSources, func(s domain.TxnSource) string { return string(s) }, func(s domain.TxnSource) string { return s.Label() }, ""))
 	indexes.tagOptions = withAllOption(uistate.T("transactions.allTags"), uiw.OptionsFrom(indexes.tags, func(s string) string { return s }, func(s string) string { return s }, ""))
 	return indexes
+}
+
+// categoryFilterOptions lists the categories for the Transactions category
+// filter in the shared picker's tree order (siblings A to Z, each parent above
+// its sub-categories), labelled with the full path so a sub-category says where
+// it lives ("Auto > Gas").
+func categoryFilterOptions(categories []domain.Category) []uiw.SelectOption {
+	options := categorypicker.Options(categories, nil, nil)
+	out := make([]uiw.SelectOption, 0, len(options))
+	for _, o := range options {
+		label := o.Label
+		if o.Secondary != "" {
+			// Secondary is the parents' path; joined the way catname.Path joins.
+			label = o.Secondary + " > " + o.Label
+		}
+		out = append(out, uiw.SelectOption{Value: o.Value, Label: label})
+	}
+	return out
 }
 
 // withAllOption prepends the empty-value "all / none" choice to an option list.
@@ -438,27 +457,6 @@ type txnCustomTextFilterProps struct {
 func txnCustomTextFilter(props txnCustomTextFilterProps) ui.Node {
 	return Input(css.Class("field"), Type("text"), Attr("aria-label", props.Label), Placeholder(props.Label),
 		OnInput(props.OnInput), uiw.FieldValue(props.Value))
-}
-
-type txnBulkPickerPopupProps struct {
-	ID          string
-	SearchLabel string
-	ActiveIndex int
-	Query       string
-	Options     []ui.Node
-	OnInput     ui.Handler
-	OnKeyDown   ui.Handler
-}
-
-func txnBulkPickerPopup(props txnBulkPickerPopupProps) ui.Node {
-	return Div(css.Class("bulk-picker-popover"),
-		Input(css.Class("field", "bulk-picker-search"), Type("search"),
-			Attr("id", props.ID+"-search"), Attr("data-testid", props.ID+"-search"), Attr("role", "combobox"),
-			Attr("aria-label", props.SearchLabel), Attr("aria-expanded", "true"),
-			Attr("aria-controls", props.ID+"-listbox"), Attr("aria-activedescendant", fmt.Sprintf("%s-option-%d", props.ID, props.ActiveIndex)),
-			Attr("autofocus", true), Placeholder(props.SearchLabel), uiw.FieldValue(props.Query), OnInput(props.OnInput), OnKeyDown(props.OnKeyDown)),
-		Div(css.Class("bulk-picker-options"), Attr("id", props.ID+"-listbox"), Attr("role", "listbox"),
-			If(len(props.Options) == 0, Span(css.Class("bulk-picker-empty"), uistate.T("r5b.noMatches"))), props.Options))
 }
 
 type txnBulkTagEditorProps struct {
@@ -1183,31 +1181,16 @@ type txnBulkBarProps struct {
 
 type txnBulkPickerOption = txntoolbar.PickerOption
 
-type txnBulkPickerProps struct {
-	ID          string
-	TestID      string
-	Label       string
-	Placeholder string
-	SearchLabel string
-	Options     []txnBulkPickerOption
-	OnChoose    func(string)
-	OnCreate    func(string)
-}
-
-type txnBulkPickerOptionProps struct {
-	PickerID string
-	Index    int
-	Option   txnBulkPickerOption
-	Selected bool
-	OnChoose func(txnBulkPickerOption)
-}
-
-func txnBulkPickerOptionRow(props txnBulkPickerOptionProps) ui.Node {
-	onChoose := ui.UseEvent(Prevent(func() { props.OnChoose(props.Option) }))
-	return Button(css.Class("bulk-picker-option"), Type("button"),
-		Attr("role", "option"), Attr("id", fmt.Sprintf("%s-option-%d", props.PickerID, props.Index)),
-		Attr("aria-selected", ariaBool(props.Selected)), Attr("data-testid", props.PickerID+"-option"),
-		OnClick(onChoose), props.Option.Label)
+// txnBulkCategoryField is the bulk bar's "category to apply" picker. It commits
+// only on an explicit Enter or click, so arrowing through the list never
+// recategorizes the selection. A name that matches no category offers to create
+// it, through onCreate.
+func txnBulkCategoryField(categories []domain.Category, onPick, onCreate func(string)) ui.Node {
+	return categorypicker.Picker(categorypicker.Props{
+		ID: "bulk-category-picker", TestID: "bulk-category-picker", Label: uistate.T("transactions.categoryToApply"),
+		Categories: categories, Placeholder: uistate.T("r1c.category"), GroupByKind: true,
+		Class: "btn btn-tool bulk-picker", OnChange: onPick, OnCreate: onCreate,
+	})
 }
 
 func txnBulkCategoryPicker(initialQuery string, kind domain.CategoryKind, onPick func(string), onClose func()) ui.Node {
@@ -1217,89 +1200,6 @@ func txnBulkCategoryPicker(initialQuery string, kind domain.CategoryKind, onPick
 		OnPick:       onPick,
 		OnClose:      onClose,
 	})
-}
-
-// txnBulkPicker commits a bulk assignment only after an explicit Enter or click.
-func txnBulkPicker(props txnBulkPickerProps) ui.Node {
-	open := ui.UseState(false)
-	query := ui.UseState("")
-	active := ui.UseState(0)
-
-	filtered := txntoolbar.PickerOptions(props.Options, query.Get(), props.OnCreate != nil, func(name string) string { return uistate.T("r10t.createCategory", name) })
-	activeIndex := txntoolbar.PickerIndex(active.Get(), len(filtered), 0)
-	close := func() {
-		open.Set(false)
-		query.Set("")
-		active.Set(0)
-	}
-	ui.UseEffect(func() func() {
-		if open.Get() {
-			focusByID(props.ID + "-search")
-		}
-		return nil
-	}, open.Get())
-	choose := func(option txnBulkPickerOption) {
-		if option.Create {
-			props.OnCreate(strings.TrimSpace(query.Get()))
-		} else {
-			props.OnChoose(option.Value)
-		}
-		close()
-	}
-	onToggle := ui.UseEvent(Prevent(func() { open.Set(!open.Get()) }))
-	onTriggerKey := ui.UseEvent(func(e ui.KeyboardEvent) {
-		if e.GetKey() == "ArrowDown" {
-			e.PreventDefault()
-			open.Set(true)
-		}
-	})
-	onQuery := ui.UseEvent(func(e ui.Event) { query.Set(e.GetValue()); active.Set(0) })
-	onKey := ui.UseEvent(func(e ui.KeyboardEvent) {
-		switch e.GetKey() {
-		case "ArrowDown":
-			e.PreventDefault()
-			if len(filtered) > 0 {
-				active.Set(txntoolbar.PickerIndex(activeIndex, len(filtered), 1))
-			}
-		case "ArrowUp":
-			e.PreventDefault()
-			if len(filtered) > 0 {
-				active.Set(txntoolbar.PickerIndex(activeIndex, len(filtered), -1))
-			}
-		case "Enter":
-			e.PreventDefault()
-			if len(filtered) > 0 {
-				choose(filtered[activeIndex])
-			}
-		case "Escape":
-			e.PreventDefault()
-			e.StopPropagation()
-			close()
-			focusByID(props.ID)
-		}
-	})
-	var popup ui.Node = Fragment()
-	if open.Get() {
-		options := make([]ui.Node, 0, len(filtered))
-		for i, option := range filtered {
-			options = append(options, ui.CreateElement(txnBulkPickerOptionRow, txnBulkPickerOptionProps{
-				PickerID: props.ID, Index: i, Option: option, Selected: i == activeIndex, OnChoose: choose,
-			}))
-		}
-		popup = ui.CreateElement(txnBulkPickerPopup, txnBulkPickerPopupProps{ID: props.ID, SearchLabel: props.SearchLabel,
-			ActiveIndex: activeIndex, Query: query.Get(), Options: options, OnInput: onQuery, OnKeyDown: onKey})
-	}
-	testID := props.TestID
-	if testID == "" {
-		testID = props.ID
-	}
-	return Div(css.Class("bulk-picker"),
-		uiw.ToolButton(uiw.ToolButtonProps{
-			Icon: icon.Tag, Label: props.Placeholder, AriaLabel: props.Label, TestID: testID, Open: open.Get(),
-		}, Attr("id", props.ID), Attr("aria-haspopup", "listbox"), Attr("aria-expanded", ariaBool(open.Get())),
-			OnClick(onToggle), OnKeyDown(onTriggerKey)),
-		popup,
-	)
 }
 
 // txnBulkBarWidget is the txn-bulkbar tile, shown by the host when a selection
@@ -1570,10 +1470,6 @@ func txnBulkBarWidget(props txnBulkBarProps) ui.Node {
 		categoryPickerKind.Set(txntoolbar.CategoryKind(app.Transactions(), selAtom.Get()))
 		categoryPickerOpen.Set(true)
 	}
-	catOptions := []txnBulkPickerOption{{Value: "", Label: uistate.T("r1c.category")}}
-	for _, o := range CategoryPickOptions(app.Categories()) {
-		catOptions = append(catOptions, txnBulkPickerOption{Value: o.Value, Label: o.Label})
-	}
 	ownerOptions := txnBulkOwnerPickerOptions(app.Members())
 	moreActions := uiw.OverflowMenu(uiw.OverflowMenuProps{
 		TriggerLabel: uistate.T("r1c.moreActions"), TriggerTestID: "bulk-more-actions",
@@ -1601,13 +1497,14 @@ func txnBulkBarWidget(props txnBulkBarProps) ui.Node {
 	if tagOpen.Get() {
 		tagEditor = ui.CreateElement(txnBulkTagEditor, txnBulkTagEditorProps{Value: tagValue.Get(), OnInput: onTagInput, Add: addTag})
 	}
-	return ui.CreateElement(txnBulkBarContent, txnBulkBarContentProps{Count: n, Saving: checkpointSaving.Get(), Categories: catOptions, Owners: ownerOptions, OnCategory: onBulkCat, OnCreate: onCreateBulkCategory, OnOwners: assignBulkOwners, Reviewed: bulkMarkReviewed, Delete: bulkDelete, Clear: clearSelection, TagEditor: tagEditor, More: moreActions, PickerOpen: categoryPickerOpen.Get(), PickerQuery: categoryPickerQuery.Get(), PickerKind: categoryPickerKind.Get(), ClosePicker: func() { categoryPickerOpen.Set(false) }})
+	return ui.CreateElement(txnBulkBarContent, txnBulkBarContentProps{Count: n, Saving: checkpointSaving.Get(), Categories: app.Categories(), Owners: ownerOptions, OnCategory: onBulkCat, OnCreate: onCreateBulkCategory, OnOwners: assignBulkOwners, Reviewed: bulkMarkReviewed, Delete: bulkDelete, Clear: clearSelection, TagEditor: tagEditor, More: moreActions, PickerOpen: categoryPickerOpen.Get(), PickerQuery: categoryPickerQuery.Get(), PickerKind: categoryPickerKind.Get(), ClosePicker: func() { categoryPickerOpen.Set(false) }})
 }
 
 type txnBulkBarContentProps struct {
 	Count                   int
 	Saving                  bool
-	Categories, Owners      []txnBulkPickerOption
+	Categories              []domain.Category
+	Owners                  []txnBulkPickerOption
 	OnCategory, OnCreate    func(string)
 	OnOwners                func([]string)
 	Reviewed, Delete, Clear ui.Handler
@@ -1619,14 +1516,14 @@ type txnBulkBarContentProps struct {
 }
 
 func txnBulkBarContent(props txnBulkBarContentProps) ui.Node {
-	n, catOptions, ownerOptions := props.Count, props.Categories, props.Owners
+	n, ownerOptions := props.Count, props.Owners
 	onBulkCat, onCreateBulkCategory, assignBulkOwners := props.OnCategory, props.OnCreate, props.OnOwners
 	bulkMarkReviewed, bulkDelete, clearSelection := props.Reviewed, props.Delete, props.Clear
 	tagEditor, moreActions := props.TagEditor, props.More
 	bodyArgs := append([]any{css.Class("bulk-bar bulk-bar-refined txn-bulkbar-overlay")}, txnBulkToolbarAttrs(n)...)
 	bodyArgs = append(bodyArgs,
 		Span(css.Class("bulk-count", tw.ShrinkO), Attr("aria-label", uistate.T("transactions.selected", plural(n, "transaction"))), uistate.T("transactions.bulkSelectedShort", n)),
-		ui.CreateElement(txnBulkPicker, txnBulkPickerProps{ID: "bulk-category-picker", Label: uistate.T("transactions.categoryToApply"), Placeholder: uistate.T("r1c.category"), SearchLabel: uistate.T("r5b.searchCategories"), Options: catOptions, OnChoose: onBulkCat, OnCreate: onCreateBulkCategory}),
+		txnBulkCategoryField(props.Categories, onBulkCat, onCreateBulkCategory),
 		ui.CreateElement(txnBulkOwnerPicker, txnBulkOwnerPickerProps{
 			ID: "bulk-member-picker", TestID: "bulk-owner-picker", Label: uistate.T("bulk2.owners"),
 			Options: ownerOptions, OnApply: assignBulkOwners,

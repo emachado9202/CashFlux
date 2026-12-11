@@ -9,33 +9,19 @@ import (
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/domain"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
-	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 
-func TestTxnBulkCategoryPickerOffersKeyboardCreateLast(t *testing.T) {
+func TestTxnBulkCategoryPickerOffersCreateForAnUnmatchedName(t *testing.T) {
 	var created []string
 	f := render.New(t)
 	defer f.Cleanup()
-	f.Render(ui.CreateElement(txnBulkPicker, txnBulkPickerProps{
-		ID: "bulk-category-picker", Label: "Category", Placeholder: "Category", SearchLabel: "Search categories",
-		Options:  []txnBulkPickerOption{{Value: "cat-food", Label: "Food"}},
-		OnChoose: func(string) {}, OnCreate: func(name string) { created = append(created, name) },
-	}))
-	f.ByID("bulk-category-picker").Click()
-	search := f.ByID("bulk-category-picker-search")
-	search.Input("Fresh category")
-	f.Stabilize()
-	create := f.ByID("bulk-category-picker-option-0")
-	if create == nil || create.Attr("role") != "option" {
-		t.Fatal("unmatched category did not expose a keyboard-reachable create option")
-	}
-	if got := create.Text(); got != "Create ‘Fresh category’" {
-		t.Fatalf("create option label = %q", got)
-	}
-	search.Dispatch("onkeydown", render.Event{Key: "Enter"})
+	f.Render(sh.Body(txnBulkCategoryField([]domain.Category{{ID: "cat-food", Name: "Food", Kind: domain.KindExpense}},
+		func(string) {}, func(name string) { created = append(created, name) })))
+	sharedPickerCreate(t, f, "bulk-category-picker", "Fresh category")
 	if len(created) != 1 || created[0] != "Fresh category" {
-		t.Fatalf("Enter create callback = %v, want exactly [Fresh category]", created)
+		t.Fatalf("create callback = %v, want exactly [Fresh category]", created)
 	}
 }
 
