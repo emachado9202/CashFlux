@@ -455,15 +455,25 @@ func swBannerButton(doc js.Value, label, aria string, stale, primary bool, actio
 // persistence, confirming before discarding in-flight state. Records waiting
 // for a sync decision are saved and survive a reload.
 func requestSafeSWReload() {
+	confirmReloadIfBusy(applySWUpdate, nil)
+}
+
+// confirmReloadIfBusy runs reload at once, or after the reader confirms when
+// local changes are still waiting to be saved. cancelled, if set, runs when
+// the reader declines.
+func confirmReloadIfBusy(reload, cancelled func()) {
 	if pendingEnvelopeRaw != "" || autosaveBlocked() {
 		uistate.ConfirmModal(uistate.T("swupdate.confirmReloadBusy"), false, func(ok bool) {
-			if ok {
-				applySWUpdate()
+			switch {
+			case ok:
+				reload()
+			case cancelled != nil:
+				cancelled()
 			}
 		})
 		return
 	}
-	applySWUpdate()
+	reload()
 }
 
 // applySWUpdate is the Reload click. A plain reload is not enough while a

@@ -1,3 +1,30 @@
+## 2026-12-12 — Pull to reload
+
+The owner wanted a pull down at the top of the page to reload, as in native apps. The installed PWA has no browser reload button, and iOS standalone mode has no built-in pull-to-refresh.
+
+**Agreed spec.**
+- One long pull with an indicator; a short pull does nothing.
+- The pull reloads the whole app and activates a waiting update. It does not just sync.
+- It never fires over an open dialog or form, so typed text is never lost.
+
+**Design.**
+- `internal/pullrefresh` is pure and table-tested. A touch must move 10 px before it counts. Only a mostly-downward move becomes a pull; an upward scroll or a sideways swipe is left to the page for the rest of that touch.
+- Finger travel is halved, capped at 120 px, and arms the reload at 80 px (about 160 px of finger past the slop), so a casual bounce cannot reload. Travel is measured from the decision point, so the indicator does not jump by the slop.
+- `internal/app/pullreload.go` wires document-level touch listeners. `touchmove` is non-passive so an owned pull can `preventDefault` the page scroll, the iOS bounce and Chrome's own refresh.
+- A touch is eligible only when:
+  - the document, `#main` (the app's real scroller) and every ancestor of the touch target are at the top;
+  - no `aria-modal`, dialog, `.flip-backdrop.show` or open picker list is present;
+  - focus is not in a text field.
+- The indicator is built by direct DOM work, like the update banner, so it works on every screen. It uses theme variables, announces "Pull down / Release to reload / Reloading…" through a live region, and drops its animations under reduced motion.
+
+**Reload path.**
+- The banner's busy-check became `confirmReloadIfBusy(reload, cancelled)`. The pull reuses it, and a declined confirmation hides the indicator again.
+- When an update is waiting, the pull calls `applySWUpdate` like Reload. Otherwise it does a plain reload: `applySWUpdate`'s plan can unregister the service worker when the active build is unknown, which is too heavy for an ordinary pull.
+
+**Testing.**
+- Synthetic `TouchEvent`s in Chrome and in Playwright (`hasTouch`) cover short, long, upward, sideways, scrolled and dialog-open pulls; the spec passed 12 of 12 over 3 repeats.
+- `#main` scrolls smoothly, so the scrolled-page test uses `scrollTo({behavior: "instant"})` and a spacer, because the seed may not fill the screen.
+
 ## 2026-12-12 — Release v2.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 1.19.161 to 2.0.0, and the CHANGELOG's Unreleased section becomes [2.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
