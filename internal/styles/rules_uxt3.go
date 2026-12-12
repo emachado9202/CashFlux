@@ -53,13 +53,8 @@ func registerRulesUXT3() {
 	ruleMedia("(max-width: 1180px)", ".bento-ledger .txn-table thead th.td-cat",
 		width("128px"),
 	)
-	ruleMedia("(max-width: 640px)", ".bento-ledger .txn-table-card",
-		overflowX("auto"),
-		maxWidth("100%"),
-	)
-	ruleMedia("(max-width: 640px)", ".bento-ledger .txn-table",
-		minWidth("580px"),
-	)
+	// Phones (≤640px) do not get this table: rules_ledgerphone.go turns the
+	// rows into two-line cards that fit the screen.
 	ruleMedia("(min-width: 641px) and (max-width: 1180px)", ".bento-ledger .txn-ledger-row .txn-desc-mainline > .txn-desc-account",
 		flex("0 1 auto"),
 		maxWidth("35%"),

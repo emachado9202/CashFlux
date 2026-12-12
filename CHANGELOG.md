@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- The Transactions list fits the screen on phones. It was a 580px table that ran past its card on an iPhone, with the amounts off screen. Up to 640px wide, each transaction is now a two-line card: the description and amount on the first line, the date and category on the second, and the ⋯ menu on the right. The header is a slim strip with select-all and sorting by date, description or amount. Wider screens keep the table.
+
 ## [2.3.1] - 2026-12-12
 
 ### Fixed

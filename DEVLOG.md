@@ -1,3 +1,20 @@
+## 2026-12-12 — Transactions ledger on phones
+
+The owner reported, with a screenshot, that the transactions table overflows on the iPhone. Reproduced in the iOS simulator with the real page's HTML and CSS:
+- `rules_uxt3.go` (upstream #110) keeps the ledger a real table up to 1180px. On phones it gives the table `min-width: 580px` and expects the card to scroll sideways. The card's `overflow-x: auto` lost to another rule, so the 580px table spilled out of its 376px card and the columns overlapped.
+- Even with the scroll working, the amount would have needed a sideways swipe.
+
+The owner chose two-line cards, the phone design already in `rules_lane3mobile.go`, which #110 had overridden. The new `rules_ledgerphone.go`, registered after the table rules:
+- up to 640px it switches the table, tbody and rows back to block and flex;
+- a zero-height `::after` with `order: 2` breaks line one (description and amount) from line two (date and category);
+- it lifts the one-line row height from `rules_txnaudit.go`;
+- it widens the right padding to clear the 44px ⋯ button;
+- it keeps the header as a flex strip (select-all, Date, Description, Amount).
+
+The strip's cells need `width: auto !important` because the table's column sizes (and any width a user dragged with the column resizer) are set on the `th` elements. #110's bug (header and body as two anonymous tables) cannot come back, because neither is a table part on phones any more. `rules_uxt3.go` drops its 580px and scroll rules.
+
+The new `ledger_phone.spec.mjs` runs at 320, 375, 402 and 430px. It checks that nothing leaves the card and nothing scrolls sideways, that the amount is beside the description and the date on line two, that the ⋯ is clear of the amount, and that sorting by amount still works. It fails in all five cases on v2.3.1 and passes with the fix.
+
 ## 2026-12-12 — Release v2.3.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.3.0 to 2.3.1, and the CHANGELOG's Unreleased section becomes [2.3.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
