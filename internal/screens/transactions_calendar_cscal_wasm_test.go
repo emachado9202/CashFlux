@@ -27,10 +27,10 @@ func TestCSCALWeekHeaderKeepsColumnOrderAndNames(t *testing.T) {
 			columns = append(columns, node)
 		}
 	}
-	if len(columns) != 7 {
+	if len(columns) != len(headers)+1 {
 		t.Fatalf("weekday columns=%d", len(columns))
 	}
-	for i, node := range columns {
+	for i, node := range columns[:len(headers)] {
 		if !hasClass(node.Attr("class"), "cal-head") || node.Attr("aria-label") != headers[i].Aria || node.Text() != headers[i].Text {
 			t.Errorf("column %d text=%q aria=%q class=%q", i, node.Text(), node.Attr("aria-label"), node.Attr("class"))
 		}
@@ -101,7 +101,7 @@ func TestCSCALWeekRowKeepsDayEventsStableAcrossChangingRows(t *testing.T) {
 	for _, count := range []int{2, 3, 1, 3} {
 		resize(count)
 		f.Stabilize()
-		buttons := f.AllByTag("button")
+		buttons := calDayButtons(f)
 		if len(buttons) != count {
 			t.Fatalf("days=%d want %d", len(buttons), count)
 		}
@@ -199,4 +199,15 @@ func TestCSCALCalendarComposesWeekChildrenWithoutExtraMarkup(t *testing.T) {
 			t.Fatal("day lost its accessible name")
 		}
 	}
+}
+
+// calDayButtons returns only the day buttons, skipping each day's preview button.
+func calDayButtons(f *render.Fixture) []*render.QueryNode {
+	var days []*render.QueryNode
+	for _, node := range f.AllByTag("button") {
+		if strings.HasPrefix(node.Attr("data-testid"), "txn-cal-day-") {
+			days = append(days, node)
+		}
+	}
+	return days
 }

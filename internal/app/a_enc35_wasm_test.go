@@ -326,7 +326,7 @@ func TestENC35CookieExchangeAndOAuthCode(t *testing.T) {
 		t.Fatalf("cookie exchange: %v", err)
 	}
 	calls := mock.Get("calls")
-	if calls.Length() != 2 || calls.Index(1).Get("csrf").String() != "enc35-csrf" || calls.Index(1).Get("credentials").String() != "include" {
+	if calls.Length() != 1 || calls.Index(0).Get("csrf").String() != "enc35-csrf" || calls.Index(0).Get("credentials").String() != "include" {
 		t.Fatal("cookie exchange omitted bootstrap or CSRF")
 	}
 	if err := enc33Result(t, func(done func(error)) { saveScopedSessionThen(nil, scope, cookie, done) }); err != nil {

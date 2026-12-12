@@ -1,3 +1,22 @@
+## 2026-12-12 — Inherited failing tests: stale, not broken
+
+I looked at the 29 failures inherited from upstream one by one, using git bisect-style checks. The diagnosis:
+- **Real product bugs (2):** INT3 (weekly plan) and LOCKREG (settings memo). Both are fixed in their own commits.
+- **Code-rule violations (3 guards):** fixed in the code, with the baselines left as they were.
+- **One rule still open:** hardcoded English (60 strings from upstream, 1 from our sync gate).
+- **Stale tests (20):** these assertions were updated to the current, intended behaviour.
+
+Two of the stale tests were clock-bound:
+- The goal coach test used the real clock for `LastReviewedAt` against a goal due 2026-12-22. It now pins the review time.
+- The cash-flow fixture saved a "this month" filter while its data is from October. It now uses a custom period.
+
+I checked the ENC35 change on the server: reusing a readable CSRF cookie is safe, because `/session/cookie` still checks the token.
+
+Follow-ups:
+- The chip and merchant category paths replace splits without the confirmation that the row path asks for.
+- Boot catch-up jobs skipped while a gate is up are not re-run when it lifts.
+- `overage_explain.go` has the same month-start pattern as INT3.
+
 ## 2026-12-12 — Inherited hook-order and token violations
 
 Three screenlint guards had been failing since upstream commits from Dec 4 and 5 added code after the guards existed. The fixes:

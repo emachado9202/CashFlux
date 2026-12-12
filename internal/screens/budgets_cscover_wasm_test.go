@@ -101,7 +101,7 @@ func TestCSCOVERRowKeepsLabelsCurrencyFilterAndRolloverOptions(t *testing.T) {
 	p := coverAllRowProps{Over: m.Overs[0], Sources: append(m.Sources, foreign), Selected: "dining", OnChange: func(value string) { selected = value }}
 	f.Render(ui.CreateElement(coverAllRow, p))
 	selectNode := byTestID(f, "select", "cover-all-src-food")
-	if selectNode == nil || selectNode.Attr("aria-label") != uistate.T("coverAll.sourceLabel") || len(f.AllByTag("option")) != 3 {
+	if selectNode == nil || selectNode.Attr("aria-label") != uistate.T("coverAll.sourceFor", m.Overs[0].Name) || len(f.AllByTag("option")) != 3 {
 		t.Fatal("row select contract")
 	}
 	var donorLabel string

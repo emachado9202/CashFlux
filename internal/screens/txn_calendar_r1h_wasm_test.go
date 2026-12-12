@@ -44,7 +44,7 @@ func TestR1HTodayCalendarCellHasCurrentDateSemantics(t *testing.T) {
 		NetStr: "$12.00", Count: 1,
 	}))
 
-	buttons := f.AllByTag("button")
+	buttons := calDayButtons(f)
 	if len(buttons) != 1 {
 		t.Fatalf("today cell buttons = %d, want 1", len(buttons))
 	}

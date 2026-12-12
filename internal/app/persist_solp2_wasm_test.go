@@ -597,12 +597,12 @@ func TestSOLP2NotifyJobProfile3300(t *testing.T) {
 
 func TestSOLP2NotificationObserverDefersAndCancelsObsoleteWork(t *testing.T) {
 	a := solp1App(t)
-	oldSuspended := suspendAutosave
-	suspendAutosave = false
+	oldSuspended, oldHydrated := suspendAutosave, hydrationSucceeded
+	suspendAutosave, hydrationSucceeded = false, true
 	_ = a.Transactions()
 	oldObserve := notifySliceObserve
 	t.Cleanup(func() {
-		suspendAutosave = oldSuspended
+		suspendAutosave, hydrationSucceeded = oldSuspended, oldHydrated
 		notifySchedule.epoch++
 		if notifySchedule.timer != nil {
 			notifySchedule.timer.Stop()

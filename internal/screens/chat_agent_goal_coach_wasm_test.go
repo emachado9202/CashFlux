@@ -110,6 +110,12 @@ func TestAssistantGoalCoachReadsCanonicalContributionHistoryAndQuietTransitions(
 	if updated.CurrentAmount.Amount != 3000 || len(updated.Contributions) != 2 {
 		t.Fatalf("canonical contribution not stored: %+v", updated)
 	}
+	// ContributeToGoal stamps the wall clock; pin the review to the test clock so
+	// the quiet window ends before the fixed target date.
+	updated.LastReviewedAt = now
+	if err := app.PutGoal(updated); err != nil {
+		t.Fatal(err)
+	}
 	now = updated.LastReviewedAt.Add(14*24*time.Hour - time.Nanosecond)
 	quiet := tool.run(raw)
 	if !strings.Contains(quiet, "reviewed within fourteen days") || strings.Contains(quiet, "Manual saving:") {

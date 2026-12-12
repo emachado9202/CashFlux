@@ -134,7 +134,7 @@ func TestLegacyMigrationLoadsPromptsEncryptsAndRefusesDowngrade(t *testing.T) {
 	}
 	inputs[0].Input("000000")
 	inputs[1].Input("000000")
-	f.AllByTag("button")[0].Click()
+	hostedFirstOpenTestID(f, "hosted-hydration-lock").Submit()
 	f.Stabilize()
 	if currentHostedHydration().Phase != hostedHydrationProtect || loadAppLock().Enabled {
 		t.Fatal("weak passcode enabled App Lock")
@@ -142,13 +142,13 @@ func TestLegacyMigrationLoadsPromptsEncryptsAndRefusesDowngrade(t *testing.T) {
 	inputs = f.AllByTag("input")
 	inputs[0].Input("migration-passcode")
 	inputs[1].Input("mistyped")
-	f.AllByTag("button")[0].Click()
+	hostedFirstOpenTestID(f, "hosted-hydration-lock").Submit()
 	f.Stabilize()
 	if currentHostedHydration().Phase != hostedHydrationProtect || loadAppLock().Enabled {
 		t.Fatal("mismatched passcode enabled App Lock")
 	}
 	f.AllByTag("input")[1].Input("migration-passcode")
-	f.AllByTag("button")[0].Click()
+	hostedFirstOpenTestID(f, "hosted-hydration-lock").Submit()
 	migrationWait(t, func() bool { return serverWorkspaceWasEncrypted(activeWorkspaceID()) && pendingSyncCount() == 0 })
 	var req backendrpc.PutWorkspaceRequest
 	select {

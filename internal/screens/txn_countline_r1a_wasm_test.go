@@ -51,7 +51,7 @@ func setupTxnCountCashflowFixture(t *testing.T) {
 	if err := app.PutSettings(settings); err != nil {
 		t.Fatalf("set fixture base currency: %v", err)
 	}
-	uistate.PersistTxFilter(txnfilter.Criteria{From: "2026-10-01", To: "2026-10-31", PeriodPreset: txnfilter.PeriodThisMonth})
+	uistate.PersistTxFilter(txnfilter.Criteria{From: "2026-10-01", To: "2026-10-31", PeriodPreset: txnfilter.PeriodCustom})
 	t.Cleanup(func() {
 		appstate.Default = previous
 		uistate.PersistTxFilter(previousFilter)

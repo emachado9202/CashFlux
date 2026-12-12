@@ -115,7 +115,15 @@ func TestTCS2CategoryPathsUseLiveReviewConfirmation(t *testing.T) {
 			a.SetDurableWriter(func(r uint64, done func(appstate.DurableResult)) { done(appstate.DurableResult{Revision: r}) })
 			switch path {
 			case "row":
+				f := render.New(t)
+				defer f.Cleanup()
+				var dialog state.Atom[*uistate.DialogRequest]
+				f.Render(ui.CreateElement(func() ui.Node { dialog = uistate.UseDialog(); uistate.CaptureDialog(dialog); return Div() }))
 				applyTxnManualCategory(txn.ID, "chosen")
+				if dialog.Get() == nil {
+					t.Fatal("replacing a split did not ask for confirmation")
+				}
+				dialog.Get().OnResult(true, "")
 			case "chip":
 				applyCatSuggestion(a, stale, "chosen")
 			case "merchant":

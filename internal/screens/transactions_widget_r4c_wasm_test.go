@@ -71,7 +71,7 @@ func TestR4CWhoHeaderAndUnassignedCell(t *testing.T) {
 		}
 	}()
 	f.Render(txnWhoHeader())
-	if f.Text() != "Who" || strings.Contains(f.Text(), "♙") {
+	if f.Text() != uistate.T("r4c.who") || strings.Contains(f.Text(), "♙") {
 		t.Fatalf("member header = %q, want Who", f.Text())
 	}
 

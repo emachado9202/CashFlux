@@ -125,17 +125,14 @@ func TestV5SUMCategoryFilterSelectionAndScope(t *testing.T) {
 	}
 	findCategoryButton(f, "txn-category-item", "v5sum-shop").Click()
 	f.Render(txnCountLine(props))
-	for _, id := range []string{"", "v5sum-shop", "v5sum-food"} {
-		item := findCategoryButton(f, "txn-category-item", id)
-		if item == nil {
-			t.Errorf("category %q disappeared while category filter is active", id)
+	// #158: a category filter narrows the chart to the filtered categories.
+	for _, id := range []string{"", "v5sum-food"} {
+		if findCategoryButton(f, "txn-category-item", id) != nil {
+			t.Errorf("category %q still shown while another category is filtered", id)
 		}
 	}
 	if item := findCategoryButton(f, "txn-category-item", "v5sum-shop"); item == nil || item.Attr("aria-pressed") != "true" {
 		t.Errorf("active category is not selected: %v", item)
-	}
-	if item := findCategoryButton(f, "txn-category-item", "v5sum-food"); item == nil || item.Attr("aria-pressed") != "false" || !strings.Contains(item.Attr("class"), "is-dimmed") {
-		t.Errorf("unselected category should stay visible and dimmed: %v", item)
 	}
 	if r2aByTestID(f, "button", "txn-count-income") != nil || r2aByTestID(f, "div", "txn-count-net") != nil {
 		t.Error("Income and Net should be hidden while a category filter is active")
@@ -145,9 +142,6 @@ func TestV5SUMCategoryFilterSelectionAndScope(t *testing.T) {
 	}
 	if r2aByTestID(f, "div", "txn-count-upcoming-fact") != nil {
 		t.Error("upcoming bills should be hidden while a category filter is active")
-	}
-	if uncategorized != nil && uncategorized.Attr("aria-pressed") != "false" {
-		t.Errorf("Uncategorized must remain unselected while another category is filtered: %q", uncategorized.Attr("aria-pressed"))
 	}
 }
 
