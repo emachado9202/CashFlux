@@ -250,6 +250,7 @@ func hydrateFromPasscodeThen(passcode string, done func(error)) {
 			migrateStandaloneAIKey()
 			uistate.MigrateLegacyLanguage()
 			seedMusicFromDataset()
+			convertOldDebts()
 			initUndo()
 			uistate.BumpDataRevision()
 			// The OpenAI key is now decrypted and available — refresh the lock-screen

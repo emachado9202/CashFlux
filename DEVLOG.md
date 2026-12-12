@@ -1,3 +1,32 @@
+## 2026-12-12 — Converting existing positive-owed debts
+
+`internal/liabconvert` (pure) plans one account's conversion from `positive_owed` to `negative_owed`:
+- **Flip:** the opening, app-made transfer legs (`TransferGroupID` set), statement-import rows (`SourceDocID`), bill payments (`Desc == "Bill payment: "+Payee`), splits with their parent, and balance snapshots.
+- **Keep:** cash-flow rows (forms, receipts, recurring occurrences, goal contributions).
+- **Recompute the one balance checkpoint.** It must still land on the stated balance: `K' = -K - 2 × (cash-flow rows dated before its day)`. Negating it would be off by twice the cash-flow rows.
+  - The update netted itself against every row present at commit, and rows carry no entry time, so their date stands in for it.
+  - A cash-flow row dated the update's own day could be either side, so it holds the account.
+  - Two cases stay invisible: a row entered after the update but dated before it, and a backdated update made over rows dated after its as-of day. `BalanceAsOf` cannot bound the second, because "Mark updated" moves it.
+- **Booked transfers are only those in the app's own group formats.** `transfer-group-<hash>` comes from a transfer and `transfer-<hash>-group` from a recurring transfer. Linking existing rows (`txnclassify` link/backfill) gives random or `legacy-transfer-v1-` groups, so those rows hold.
+- **CSV imports hold.** Documents CSV imports also set `SourceDocID`, so `Source == imported` is checked first. Only `scanned` rows that have a `SourceDocID` are statement rows booked in the debt's sign.
+- **Hold the whole account:** CSV imports, hand-marked or linked transfers, assistant rows, reconcile adjustments, legacy "Balance adjustment" rows, a same-day checkpoint row, more than one checkpoint, and overflow. Nothing on that account is written, and it is reported.
+- **Undetectable:** a row moved onto the card by `txnmove`, which flipped its sign without leaving a mark.
+
+`appstate.ConvertPositiveOwedDebtsIn(store)` writes each account as one `ReplayChangesExpected` commit: the account, the rewritten rows and snapshots, and any `transfer_operations` receipt that holds a rewritten leg. Without the receipt, a retried payment fails with "already belongs to different data"; a mutation test confirmed the test catches that.
+
+Boot (`convertOldDebts`) runs it after hydration and before the undo baseline, plus after a passcode unlock. The writes go through the journal and reach the sync outbox. The notice is posted 4s after boot, past the upgrade greeting: PostNotice is a no-op before the toast surface renders. Converted and held debts share one notice, so neither replaces the other.
+
+At boot the sync engine usually is not up yet. The persist path then sets `untrackedLocalChange`, and the engine's next cycle diffs the dataset against its base copy and uploads the converted records. The syncengine harness checks this with `MarkUntracked` (`TestADebtConvertedBeforeSyncStartsReachesTheOtherDevice`).
+
+Tests:
+- `liabconvert` is table-driven.
+- An oracle in `appstate` runs the same history through the real writers on a card born `negative_owed` and on an old card that is then converted. Ledgers and balances match (−$5,020). A retried payment still matches its receipt, and a second run does nothing.
+- The owner's case goes from 5,950 to 6,050.
+- The syncengine harness covers two devices converting independently, which merge with zero held, and a stale device's charge merging into a converted card.
+- Manual upgrade probe on one origin: a card made on v2.3.1 shows ($5,950.00). The new build converts it to ($6,050.00), shows the notice once, and the change survives a reload.
+
+Known limit: a device still running the old build that records a *payment* (an app transfer) on a debt the other device already converted books that leg in the old sign. Charges are unaffected. The web app updates on reload, so the window is an open, stale tab during a deploy.
+
 ## 2026-12-12 — The account type decides a debt's sign
 
 The owner's rule: an ordinary person should not have to think about plus or minus, so the account type decides.

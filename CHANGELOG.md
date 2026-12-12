@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Credit cards and loans created before this release now count purchases as more debt too. On start, each one still storing the amount owed as a positive balance is converted once to the way new debts are kept: $6,000 owed plus a $50 gas purchase shows $6,050 owed, not $5,950. Money out and Money in entries keep their amounts. Payments and transfers, statement-import rows, bill payments and the opening balance flip sign, and a balance update is recalculated so it still lands on the balance you entered. A debt with an entry whose sign can't be told is left as it was, and a notice names it once. That covers a CSV import, a transfer marked or linked by hand, an older balance adjustment, and a purchase dated the same day as a balance update. The conversion syncs to your other devices like any edit.
+
 ### Changed
 - On a credit card, loan or other debt, "Update balance" and the statement balance read the figure as the amount owed, whether you type 6000 or −6000. You no longer need a minus sign to say you owe money, and the "Did you mean −X?" warning is gone. The field now asks for the "Amount you owe now".
 
