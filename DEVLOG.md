@@ -1,3 +1,13 @@
+## 2026-12-12 — Date fields overflowing on iPhone
+
+The owner sent a screenshot: in Add transaction the Date field ran past the right edge of the form. Desktop WebKit and Chromium don't reproduce this, because only iOS draws the native date control. So the real page (HTML and CSS dumped from the app at 390px) was opened in Mobile Safari on the iOS simulator. There the input measured 362px inside a 336px column. With `appearance: auto`, iOS gives date and time inputs a built-in minimum width and adds the padding on top of `width: 100%`. `min-width: 0` alone didn't fix it. Dropping the native look did: with `appearance: none` the field measured 336px.
+
+The new `rules_datefields.go` does three things:
+- every date, month, week, time and datetime-local input gets `min-width: 0`, `max-width: 100%` and `border-box`;
+- on coarse pointers they get `appearance: none` and a 44px minimum height, so an empty field keeps its height;
+- the value is aligned to the start.
+
+It is a standalone file, so the same commit can go to the upstream project. Checked in the simulator: add transaction, the recurring form, the goal form, the to-do form and the transactions date filter. A WebKit end-to-end test was tried and dropped: it can't see the iOS control, so it would pass with or without the fix.
 ## 2026-12-12 — New bill due today showed as Paid
 
 With the date left blank, the recurring form saved `time.Now()` with its time of day. The agenda settles an occurrence when its due date is before the item's next due date, and today 00:00 is before today 12:00, so every new bill due today read as Paid, and nobody would mark it. The comparison now uses calendar days (`scheduleAdvancedPast`, table-tested), which also repairs items already saved this way, and the form saves a date-only due day. Confirmed on main before fixing; it was not caused by the transfer work.

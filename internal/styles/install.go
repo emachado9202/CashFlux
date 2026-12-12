@@ -201,6 +201,7 @@ func Register() {
 	registerSidebarPolish()
 	registerDashPolish()
 	registerSyncConflicts()
+	registerRulesDateFields()
 	// Last, so no later field size can bring back iOS focus zoom.
 	registerRulesNativeFeel()
 	inject(Build())

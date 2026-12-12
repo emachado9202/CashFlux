@@ -14,6 +14,7 @@ and every commit updates this file under `Unreleased`.
   - A transfer whose To account was deleted or archived is never posted as a plain expense; it asks you to choose again.
 
 ### Fixed
+- Date and time fields no longer run past the right edge of forms on iPhone (add transaction, bills and recurring, goals, to-dos, the transactions date filter and the rest). On touch screens they drop the native iOS look, which gave them a fixed minimum width and centred the date, and size like every other field. Tapping one still opens the iOS picker.
 - A new bill or recurring item saved without a date (so due today) no longer shows as already Paid in the agenda.
 - Saving a recurring item from the Planning page no longer drops fields that editor does not show: paused, service, provider, budget smoothing and the transfer destination.
 - Paying a future occurrence of a recurring loan payment early wrote a one-sided expense. It now writes the same transfer the scheduled payment does.
