@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-12
+
 ### Added
 - The app no longer zooms on phones and tablets, so the installed app feels native:
   - Form fields use 16px text on touch screens, through the new `--font-size-input` token, which never drops below 16px at any text-size setting. iOS zooms into any focused field with smaller text. The desktop sizes are unchanged.

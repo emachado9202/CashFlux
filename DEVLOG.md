@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.2.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.1.0 to 2.2.0, and the CHANGELOG's Unreleased section becomes [2.2.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — Hardcoded English moved into the catalog
 
 The hardcoded-English guard was the last rule still failing: 59 strings in screens (mostly the next-month plan dialog and the statement import flow), the column-resize tooltip in the shared table, and the sync gate's "history missing" message. Every one now goes through `uistate.T` with keys in three new catalog files: `en_plannextmonth.go`, `en_importreview.go` and `en_inheritedcopy.go`. The English text is byte-for-byte the same, because the end-to-end tests select by text. Strings built with `+` or `fmt.Sprintf` became format keys with the same verbs. The baselines stay at zero.
