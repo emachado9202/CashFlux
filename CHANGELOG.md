@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- Releases are cut by tag and deploy themselves. `tools/release.sh X.Y.Z` bumps `internal/version/version.go`, dates the CHANGELOG, commits and tags. Pushing the `vX.Y.Z` tag builds the image, and `release.yml`'s deploy hook moves cash.emachado.ai to it. The droplet health-gates the new version, copies the database first and rolls back on failure. `deploy/cash-emachado/` holds the droplet's updater, hook receiver, systemd units, Caddyfile and setup notes.
+
 ### Changed
 - `e2e/regression/category_create_row.spec.mjs` checks that the create row opens the pre-filled panel in Quick add, a split line, the bulk bar and the add-rule form, in a real browser. `pickerOptions` retries a trigger click that lands while the form reflows.
 - The Playwright regression specs drive the shared category picker (open, search, choose, create) through new `pickerOptions` and `choosePicker` helpers in `e2e/regression/fixtures.mjs`, instead of `<select>` calls.

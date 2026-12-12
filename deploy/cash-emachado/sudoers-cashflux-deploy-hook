@@ -1,0 +1,2 @@
+# /etc/sudoers.d/cashflux-deploy-hook (0440): the hook user may start the updater, nothing else.
+cashflux-hook ALL=(root) NOPASSWD: /usr/bin/systemctl start --no-block cashflux-autoupdate.service

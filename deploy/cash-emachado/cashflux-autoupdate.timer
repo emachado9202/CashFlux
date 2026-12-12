@@ -1,0 +1,12 @@
+# Fallback for a lost hook delivery: a missed release costs at most a day.
+[Unit]
+Description=Daily check for a newer CashFlux release
+Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/cash-emachado
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 UTC
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

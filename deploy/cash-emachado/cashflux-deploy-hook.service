@@ -1,0 +1,31 @@
+# Receives the release workflow's "something new may exist" POST and starts
+# cashflux-autoupdate.service. It reads nothing from the request but the
+# shared-secret header, and it can do nothing else: its user may only run the
+# one sudo command in /etc/sudoers.d/cashflux-deploy-hook.
+#
+# It listens on the Docker network's gateway, reached only by the Caddy
+# container (UFW allows 172.30.10.0/24 to this port and nothing else).
+[Unit]
+Description=CashFlux deploy hook receiver
+Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/cash-emachado
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=cashflux-hook
+Group=cashflux-hook
+# CASHFLUX_DEPLOY_HOOK_SECRET; root-only, read by systemd before dropping to the user.
+EnvironmentFile=/etc/cashflux/deploy-hook.env
+# An empty secret would match an empty header, so refuse to start without one.
+ExecStartPre=/bin/sh -c 'test -n "$CASHFLUX_DEPLOY_HOOK_SECRET"'
+ExecStart=/usr/bin/webhook -hooks /opt/cashflux-hook/deploy-hooks.json -template \
+  -ip 172.30.10.1 -port 9309 -urlprefix internal -verbose
+# The gateway address exists only once Docker has created the network.
+Restart=always
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

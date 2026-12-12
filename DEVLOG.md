@@ -1,6 +1,29 @@
+## 2026-12-12 — Tag releases deploy themselves
+
+The owner asked why the Actions do nothing on their own, and then for tag-driven releases with automatic deploys.
+
+**Why nothing ran.**
+- CI, E2E and Pages were disabled by hand on 2026-12-09. CI and E2E fail on wasm and screenlint failures inherited from upstream, and Pages has never been enabled on the fork.
+- `release.yml` runs only on a `v*` tag or a manual dispatch, and the fork has no tags.
+- Its deploy step had no hook URL or secret, and nothing on the droplet listened for it. The repo's `deploy/production/autoupdate` targets upstream's layout (nginx, `/opt/CashFlux` git checkout), not this droplet's (Caddy in compose, `/opt/cashflux/.env`).
+
+**What now runs on the droplet** (`deploy/cash-emachado/`):
+- **The hook receiver.** `webhook` runs as `cashflux-hook`, listening on the Docker gateway. UFW lets only the compose network reach it, and Caddy routes `/internal/deploy-hook` to it. Its only power is a sudo rule that starts `cashflux-autoupdate.service`.
+- **The updater.** It reads the newest `vX.Y.Z` tag with `git ls-remote`, so there is no checkout to drift. It deploys only a published image that is newer than both the running tag and `/opt/cashflux/.version-floor`. The floor is v1.20.0, so tags inherited from upstream can never be picked.
+- **Each deploy** takes a `sqlite3 .backup` (the last 10 are kept) and keeps `.env.previous`, then waits for Docker's health status and restores the previous tag if the new one never turns healthy.
+- **A daily timer** covers a lost hook delivery.
+
+**Choices.**
+- **The hook's files live in `/opt/cashflux-hook`.** `/etc/cashflux` and `/opt/cashflux` stay root-only. The first install failed with "permission denied" on both before this split.
+- **The secret reaches the hook config through webhook's `-template` and `getenv`**, so it is never written into the JSON. A pre-start check refuses to start with an empty secret, which would otherwise match an empty header.
+- **Verified:** no token or a wrong token gets 403, and the right token gets 200 and runs the updater, which logs "no release tags yet". The site stayed up through the Caddy reload. The repository secret was piped from the droplet into `gh secret set` without being printed.
+- **`tools/release.sh`** was tested in a throwaway clone. It refuses to run off main, with a dirty tree, out of step with origin, on an existing tag or with a version that is not newer. It found a SIGPIPE exit (`grep | head` under `pipefail`), and a `head -n 0` on macOS when DEVLOG's first line is an entry.
+
+Next: cut v1.20.0 to prove the chain from tag to production.
+
 ## 2026-12-11 — Regression specs on the category picker
 
-Nine Playwright specs still called `selectOption` on category fields that are now pickers. Two helpers in `fixtures.mjs` replace that: `pickerOptions` opens a picker and lists its options (name, parent path, value, disabled), and `choosePicker` chooses by value, name, index or predicate and waits for the list to close. The tree-order check in `txn_audit` now reads the indented names and paths instead of option text. Against the branch build: 81 passed. The two C560 calendar failures fail the same way on `main`, The C566 split cases flake under load on both: with 4 workers and 15 repeats, `main` failed 5 of 60 and this branch 1 of 60. One flake was a picker click landing while the split form reflowed, so `pickerOptions` now retries the click.
+Nine Playwright specs still called `selectOption` on category fields that are now pickers. Two helpers in `fixtures.mjs` replace that: `pickerOptions` opens a picker and lists its options (name, parent path, value, disabled), and `choosePicker` chooses by value, name, index or predicate and waits for the list to close. The tree-order check in `txn_audit` now reads the indented names and paths instead of option text. Against the branch build: 81 passed. The two C560 calendar failures fail the same way on `main`. The C566 split cases flake under load on both: with 4 workers and 15 repeats, `main` failed 5 of 60 and this branch 1 of 60. One flake was a picker click landing while the split form reflowed, so `pickerOptions` now retries the click.
 
 ## 2026-12-11 — The category create row did not open the panel
 

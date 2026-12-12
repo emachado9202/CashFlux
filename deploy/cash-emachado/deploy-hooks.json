@@ -1,0 +1,16 @@
+[
+  {
+    "id": "deploy-hook",
+    "execute-command": "/opt/cashflux-hook/cashflux-request-update.sh",
+    "http-methods": ["POST"],
+    "response-message": "accepted",
+    "trigger-rule-mismatch-http-response-code": 403,
+    "trigger-rule": {
+      "match": {
+        "type": "value",
+        "value": "{{ getenv `CASHFLUX_DEPLOY_HOOK_SECRET` }}",
+        "parameter": { "source": "header", "name": "X-Cashflux-Deploy-Token" }
+      }
+    }
+  }
+]

@@ -1,0 +1,18 @@
+# Oneshot that moves CashFlux to the newest published release. Started by the
+# deploy hook (cashflux-deploy-hook.service) and by cashflux-autoupdate.timer.
+# systemd never runs two starts of a oneshot at once, and the script also holds
+# a lock, so a burst of hooks becomes one check.
+[Unit]
+Description=Update CashFlux to the newest published release
+Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/cash-emachado
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/cashflux/bin/cashflux-autoupdate.sh
+# A cold pull plus the health wait can take several minutes on a 1 GB droplet.
+TimeoutStartSec=1800
+StandardOutput=journal
+StandardError=journal
