@@ -19,15 +19,16 @@ import (
 
 var (
 	allowedFontSizeTokens = map[string]bool{
-		"var(--font-size-xs)":   true,
-		"var(--font-size-sm)":   true,
-		"var(--font-size-md)":   true,
-		"var(--font-size-lg)":   true,
-		"var(--font-size-xl)":   true,
-		"var(--font-size-2xl)":  true,
-		"var(--font-size-hero)": true,
-		"inherit":               true,
-		"100%":                  true,
+		"var(--font-size-xs)":    true,
+		"var(--font-size-sm)":    true,
+		"var(--font-size-md)":    true,
+		"var(--font-size-lg)":    true,
+		"var(--font-size-xl)":    true,
+		"var(--font-size-2xl)":   true,
+		"var(--font-size-hero)":  true,
+		"var(--font-size-input)": true,
+		"inherit":                true,
+		"100%":                   true,
 	}
 	allowedFontFamilyTokens = map[string]bool{
 		"var(--font-sans)":  true,

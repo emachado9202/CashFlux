@@ -127,3 +127,33 @@ func TestNewTouchResetsTheLastOne(t *testing.T) {
 		t.Fatal("a new ineligible touch inherited the previous pull")
 	}
 }
+
+func TestArmedEdgeFiresOncePerCrossing(t *testing.T) {
+	g := New(DefaultConfig())
+	g.Start(0, 0, true)
+	// Each step: finger y, then whether ArmedEdge should fire.
+	steps := []struct {
+		y    float64
+		want bool
+	}{
+		{20, false},  // past the slop, pulling
+		{120, false}, // pull 50 of 80
+		{200, true},  // pull 90: crosses the threshold
+		{230, false}, // still armed: no second tap
+		{100, false}, // back below the threshold
+		{210, true},  // crosses again: taps again
+	}
+	for i, s := range steps {
+		g.Move(0, s.y)
+		if got := g.ArmedEdge(); got != s.want {
+			t.Fatalf("step %d (y=%v): ArmedEdge = %v, want %v (view %+v)", i, s.y, got, s.want, g.View())
+		}
+	}
+	g.End()
+	g.Start(0, 0, true)
+	g.Move(0, 20)
+	g.Move(0, 200)
+	if !g.ArmedEdge() {
+		t.Fatal("a new touch should tap again when it crosses the threshold")
+	}
+}

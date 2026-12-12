@@ -90,6 +90,9 @@ func onPullMove(event js.Value) {
 	if event.Get("cancelable").Truthy() {
 		event.Call("preventDefault")
 	}
+	if pullState.gesture.ArmedEdge() {
+		hapticTap()
+	}
 	drawPullIndicator(pullState.gesture.View())
 }
 
@@ -117,12 +120,30 @@ func onPullCancel() {
 // the reader declines.
 func requestPullReload(cancelled func()) {
 	confirmReloadIfBusy(func() {
-		if swUpdateWaiting() {
-			applySWUpdate()
-			return
-		}
-		reloadPageForUpdate()
+		// Let the spinner show for a moment, as a native refresh does, so the
+		// reload reads as the answer to the pull rather than a sudden flash.
+		afterDelay(pullReloadHoldMS, func() {
+			if swUpdateWaiting() {
+				applySWUpdate()
+				return
+			}
+			reloadPageForUpdate()
+		})
 	}, cancelled)
+}
+
+// pullReloadHoldMS is how long the spinner shows before the page reloads.
+const pullReloadHoldMS = 350
+
+// afterDelay runs fn once after ms milliseconds on the browser's event loop.
+func afterDelay(ms int, fn func()) {
+	var cb js.Func
+	cb = js.FuncOf(func(js.Value, []js.Value) any {
+		cb.Release()
+		fn()
+		return nil
+	})
+	js.Global().Call("setTimeout", cb, ms)
 }
 
 // swUpdateWaiting reports whether a newer version is ready to take over.

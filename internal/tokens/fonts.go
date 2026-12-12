@@ -2,7 +2,8 @@
 
 package tokens
 
-// Canonical typography tokens (3 families, 7 scale-aware sizes, 3 weights).
+// Canonical typography tokens (3 families, 7 scale-aware sizes, the touch
+// field size, 3 weights).
 const (
 	// Font families
 	FontSans  = "var(--font-sans)"
@@ -17,6 +18,10 @@ const (
 	FontSizeXL   = "var(--font-size-xl)"
 	FontSize2XL  = "var(--font-size-2xl)"
 	FontSizeHero = "var(--font-size-hero)"
+	// FontSizeInput is the text size of fields on touch screens: the larger of
+	// 16px and the scaled 16px size. iOS zooms the page into any focused field
+	// whose text is under 16px, so it never drops below that, at any UI scale.
+	FontSizeInput = "var(--font-size-input)"
 
 	// Font weights
 	FontWeightRegular  = "var(--font-weight-regular)"
@@ -44,6 +49,7 @@ func FontRootEntries() []Entry {
 		{Name: "--font-size-xl", Value: "calc(20px * var(--ui-scale, 1))"},
 		{Name: "--font-size-2xl", Value: "calc(28px * var(--ui-scale, 1))"},
 		{Name: "--font-size-hero", Value: "clamp(calc(28px * var(--ui-scale, 1)), 3vw, calc(36px * var(--ui-scale, 1)))"},
+		{Name: "--font-size-input", Value: "max(16px, calc(16px * var(--ui-scale, 1)))"},
 
 		// Weights (3)
 		{Name: "--font-weight-regular", Value: "400"},

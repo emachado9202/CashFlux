@@ -1,3 +1,24 @@
+## 2026-12-12 — No zoom on touch screens, haptic tap on pull to reload
+
+The owner reported that tapping a form field in the installed app zooms the page, which breaks the native feel. They also asked for the haptic tap that native pull-to-refresh gives.
+
+**Zoom.** There are three separate causes:
+- **Focus zoom.** iOS zooms into a focused field whose text is under 16px, and our fields use `--font-size-md` (14px).
+  - On `(pointer: coarse)` every typing control gets `--font-size-input`. That is a new canonical token, `max(16px, 16px × --ui-scale)`, so it holds at the 0.7 text scale too.
+  - It is `!important` and registered last (a test checks the order), because many field rules set sizes with more specific selectors.
+  - Desktop keeps 13 to 14px; the e2e test checks for 16px or more under touch emulation.
+- **Double-tap zoom.** `* { touch-action: manipulation }` turns it off. Rules that need `touch-action: none` are more specific and still win.
+- **Pinch.** Only in the installed app (display-mode standalone or `navigator.standalone`):
+  - The viewport gets `maximum-scale=1, user-scalable=no`, which Android honours.
+  - On iOS, which has ignored those settings since iOS 10, the `gesturestart` / `gesturechange` / `gestureend` events are cancelled.
+  - A browser tab keeps pinch zoom for readers who need it.
+
+**Haptics.**
+- `pullrefresh.Gesture.ArmedEdge` reports the crossing into the armed zone once, and again after backing off; it is table-tested. Native iOS taps at that moment, not on release.
+- `hapticTap` uses `navigator.vibrate(10)` where the browser offers it.
+- On iOS it toggles a hidden `<input type=checkbox switch>` through its label. Safari taps for that on iOS 17.4 to 26.4, and Apple closed it in 26.5, so recent iPhones get no web haptic at all; it fails silently.
+- The spinner now holds for 350 ms before the reload, so the reload reads as the answer to the pull.
+
 ## 2026-12-12 — Release v2.1.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.0.0 to 2.1.0, and the CHANGELOG's Unreleased section becomes [2.1.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

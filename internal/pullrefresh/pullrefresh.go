@@ -57,6 +57,7 @@ type Gesture struct {
 	phase          phase
 	startX, startY float64
 	pull           float64
+	armedSeen      bool // whether ArmedEdge has already reported this arming
 }
 
 // New returns an idle gesture using cfg.
@@ -69,6 +70,7 @@ func New(cfg Config) *Gesture {
 // dialog or panel is open. An ineligible touch is ignored until it ends.
 func (g *Gesture) Start(x, y float64, eligible bool) {
 	g.pull = 0
+	g.armedSeen = false
 	if !eligible {
 		g.phase = idle
 		return
@@ -118,6 +120,17 @@ func (g *Gesture) End() (reload bool) {
 func (g *Gesture) Cancel() {
 	g.phase = idle
 	g.pull = 0
+	g.armedSeen = false
+}
+
+// ArmedEdge reports true exactly once each time the pull crosses into the
+// armed zone, which is the moment a native app gives its haptic tap. Pulling
+// back below the threshold rearms it, so crossing again taps again.
+func (g *Gesture) ArmedEdge() bool {
+	armed := g.View().Armed
+	edge := armed && !g.armedSeen
+	g.armedSeen = armed
+	return edge
 }
 
 // View describes the indicator for the current state.

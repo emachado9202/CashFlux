@@ -10,13 +10,14 @@ const (
 	fontSerif = tokens.FontSerif
 	fontMono  = tokens.FontMono
 
-	fontSizeXS   = tokens.FontSizeXS
-	fontSizeSM   = tokens.FontSizeSM
-	fontSizeMD   = tokens.FontSizeMD
-	fontSizeLG   = tokens.FontSizeLG
-	fontSizeXL   = tokens.FontSizeXL
-	fontSize2XL  = tokens.FontSize2XL
-	fontSizeHero = tokens.FontSizeHero
+	fontSizeXS    = tokens.FontSizeXS
+	fontSizeSM    = tokens.FontSizeSM
+	fontSizeMD    = tokens.FontSizeMD
+	fontSizeLG    = tokens.FontSizeLG
+	fontSizeXL    = tokens.FontSizeXL
+	fontSize2XL   = tokens.FontSize2XL
+	fontSizeHero  = tokens.FontSizeHero
+	fontSizeInput = tokens.FontSizeInput
 
 	fontWeightRegular  = tokens.FontWeightRegular
 	fontWeightMedium   = tokens.FontWeightMedium
