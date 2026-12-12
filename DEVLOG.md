@@ -1,3 +1,7 @@
+## 2026-12-12 — New bill due today showed as Paid
+
+With the date left blank, the recurring form saved `time.Now()` with its time of day. The agenda settles an occurrence when its due date is before the item's next due date, and today 00:00 is before today 12:00, so every new bill due today read as Paid, and nobody would mark it. The comparison now uses calendar days (`scheduleAdvancedPast`, table-tested), which also repairs items already saved this way, and the form saves a date-only due day. Confirmed on main before fixing; it was not caused by the transfer work.
+
 ## 2026-12-12 — Planning editor dropped recurring fields
 
 The Planning page's inline recurring editor rebuilt a fresh `domain.Recurring` from its own fields. A save from there quietly unpaused the item, took it off the Accounts page's services list and turned off budget smoothing, and it would have turned a transfer back into a plain bill. It now copies the saved item and overrides only what it edits.

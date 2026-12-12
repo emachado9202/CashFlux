@@ -11,6 +11,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/bills"
 	"github.com/monstercameron/CashFlux/internal/billsched"
 	"github.com/monstercameron/CashFlux/internal/currency"
+	"github.com/monstercameron/CashFlux/internal/dateutil"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
 )
@@ -116,7 +117,7 @@ func BuildAgendaSpan(in AgendaSpanInput) AgendaSpan {
 		}
 		if hasSchedule {
 			original := originalByID[rid]
-			fact.scheduleAdvanced = !original.NextDue.IsZero() && bill.DueDate.Before(original.NextDue)
+			fact.scheduleAdvanced = scheduleAdvancedPast(bill.DueDate, original.NextDue)
 			fact.Paid = fact.scheduleAdvanced
 			fact.Missed = fact.Past && !fact.Paid
 		}
@@ -255,7 +256,7 @@ func WithSettlementEvidence(span AgendaSpan, evidence []AgendaSettlementEvidence
 // OccurrenceSettled reports whether durable payment/match evidence or the
 // recurring schedule advancing past due establishes that an occurrence settled.
 func OccurrenceSettled(recurring domain.Recurring, due time.Time, evidence AgendaSettlementEvidence) bool {
-	advanced := !recurring.NextDue.IsZero() && due.Before(recurring.NextDue)
+	advanced := scheduleAdvancedPast(due, recurring.NextDue)
 	return occurrenceSettled(advanced, evidence.Paid, evidence.Matched)
 }
 
@@ -296,4 +297,12 @@ func calendarDay(date time.Time) time.Time {
 
 func agendaDateKey(id string, date time.Time) string {
 	return id + "|" + date.Format("2006-01-02")
+}
+
+// scheduleAdvancedPast reports whether a recurring item's next due date has
+// moved past the due occurrence, which means that occurrence was settled. Both
+// sides compare as calendar days: a next due date saved with a time of day
+// (say today at noon) must not settle today's own occurrence.
+func scheduleAdvancedPast(due, nextDue time.Time) bool {
+	return !nextDue.IsZero() && dateutil.CalendarDayUTC(due).Before(dateutil.CalendarDayUTC(nextDue))
 }

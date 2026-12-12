@@ -123,7 +123,9 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 			}
 			return
 		}
-		nextDue := time.Now()
+		// A due date is a calendar day; a time of day would make the agenda read
+		// today's occurrence as already settled.
+		nextDue := dateutil.CalendarDayUTC(time.Now())
 		if !isNew {
 			nextDue = existing.NextDue
 		}
