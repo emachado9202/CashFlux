@@ -1,3 +1,7 @@
+## 2026-12-12 — styles wasm test build
+
+`rules_v5type_test.go` runs on both platforms but used the font-token maps and `stripImportant` from `font_tokens_test.go`, which is `//go:build !js`, so the wasm test build failed. The shared tables moved to `font_tokens_shared_test.go` with no build tag, and the source-reading guard and its regexp stay native.
+
 ## 2026-12-12 — Inherited failing tests: stale, not broken
 
 I looked at the 29 failures inherited from upstream one by one, using git bisect-style checks. The diagnosis:
