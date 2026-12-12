@@ -1,3 +1,7 @@
+## 2026-12-12 — Planning editor dropped recurring fields
+
+The Planning page's inline recurring editor rebuilt a fresh `domain.Recurring` from its own fields. A save from there quietly unpaused the item, took it off the Accounts page's services list and turned off budget smoothing, and it would have turned a transfer back into a plain bill. It now copies the saved item and overrides only what it edits.
+
 ## 2026-12-12 — Recurring transfers
 
 **Request.** The owner keeps their cars as accounts and modelled each car payment as two recurring items: money out of debit and money in to the car account. They asked for one recurring **transfer**.

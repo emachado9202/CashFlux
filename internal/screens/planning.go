@@ -678,12 +678,16 @@ func RecurringRow(props recurringRowProps) ui.Node {
 		// re-renders this row while the closure is still running, which can lose
 		// the write entirely (silently — no error, nothing saved).
 		syncExpense := resolved != want
-		props.OnSave(domain.Recurring{
-			ID: r.ID, Label: strings.TrimSpace(labelS.Get()), Amount: money.New(amt, base),
-			Cadence: domain.RecurringCadence(cadenceS.Get()), NextDue: r.NextDue,
-			AccountID: accountS.Get(), CategoryID: categoryS.Get(),
-			Autopost: r.Autopost, Autopay: autopayS.Get(),
-		})
+		// Start from the saved item so fields this row does not edit (transfer
+		// destination, paused, service, smoothing) survive the save.
+		updated := r
+		updated.Label = strings.TrimSpace(labelS.Get())
+		updated.Amount = money.New(amt, base)
+		updated.Cadence = domain.RecurringCadence(cadenceS.Get())
+		updated.AccountID = accountS.Get()
+		updated.CategoryID = categoryS.Get()
+		updated.Autopay = autopayS.Get()
+		props.OnSave(updated)
 		if syncExpense {
 			expenseS.Set(true) // a typed minus can only ever resolve to Out
 		}
