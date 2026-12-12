@@ -650,7 +650,9 @@ func txnEditCategory(props txnEditCategoryProps) ui.Node {
 					ID: txnEditCategoryID, TestID: txnEditCategoryID, Label: uistate.T("quickAdd.category"),
 					Categories: props.Categories, Offered: props.Offered, Selected: props.Selected,
 					ClearLabel: uistate.T("transactions.noCategory"), OnChange: props.OnSelect,
-					OnCreate: func(name string) { newName.Set(name); props.OnOpen() },
+					// The parent's state is set before this field's own: GoWebComponents v8 drops an
+					// ancestor's update made in the same tick right after a descendant's.
+					OnCreate: func(name string) { props.OnOpen(); newName.Set(name) },
 				})),
 			),
 			props.Suggestion,

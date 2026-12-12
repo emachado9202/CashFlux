@@ -1,3 +1,11 @@
+## 2026-12-11 — The category create row did not open the panel
+
+The Playwright transaction-correction journey caught it. Choosing "Create “X”" in Quick add (and the edit form) ran `OnCreate`, but the new-category panel never appeared, and afterwards even "+" did nothing. A `main` build compared side by side showed "+" works there, so the regression came from this branch.
+
+Logging each render found the cause in GoWebComponents v8, not in the picker. `OnCreate` set the field's own `newName` state first and then the parent's `categoryOpen`. The first setter schedules a pass and marks the field's ancestors dirty. The second one, on the already-marked parent, takes `applyStateUpdate`'s "already covered" shortcut and is dropped: the value is stored but the parent never re-renders. "+" worked only because its `newName.Set("")` was a no-op the first time. After a create it was not, so it hit the same drop. Deferring with an effect, rAF or `setTimeout` did not help. Setting the parent's state first does.
+
+The fix: Quick add and the edit form set the parent's state first, and `CategoryPicker` now follows a changed `InitialQuery`, so the panel is pre-filled whatever the render order. The fake renderer flushes synchronously and does not reproduce the drop, so the wasm test covers the behaviour and the Playwright journey covers the regression. The framework bug is worth reporting upstream: an ancestor's update made right after a descendant's in one tick is lost.
+
 ## 2026-12-11 — Category pickers that show where a category lives
 
 The owner reported that category selectors list sub-categories flat, so there is no way to tell which parent a sub-category belongs to. They asked for the same treatment the account pickers got: one shared component, A to Z, and a visible origin for every category, sub-category and deeper level.

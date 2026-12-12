@@ -386,7 +386,8 @@ func quickAddCategory(p quickAddFieldsProps) uic.Node {
 	}
 	// newName pre-fills the create panel with the name typed in the picker.
 	newName := uic.UseState("")
-	toggleNewCategory := uic.UseEvent(Prevent(func() { newName.Set(""); p.SetCategoryOpen(true) }))
+	// The panel opens before the name is cleared; see OnCreate below for why the order matters.
+	toggleNewCategory := uic.UseEvent(Prevent(func() { p.SetCategoryOpen(true); newName.Set("") }))
 	catAssist := screens.SmartFieldAssist(uistate.LoadSmartSettings(), "qa-cat", p.View.CategorySuggestion, func() { setCategory(p.View.RuleCategoryID) })
 	learnedCatAssist := screens.SmartFieldAssist(uistate.LoadSmartSettings(), "qa-learned-cat", p.View.LearnedCategoryName, func() { setCategory(p.View.LearnedCategoryID) })
 	budgetImpact := screens.QuickAddBudgetImpactWithContext(p.App, p.Draft.CategoryID, p.View.ImpactMinor, p.View.Currency, p.Draft.Date)
@@ -400,7 +401,9 @@ func quickAddCategory(p quickAddFieldsProps) uic.Node {
 					ID: "txn-add-category", TestID: "txn-add-category", Label: uistate.T("quickAdd.category"),
 					Categories: p.Source.Categories, Offered: categorypicker.OfKind(p.Source.Categories, p.View.CategoryKind),
 					Selected: p.Draft.CategoryID, ClearLabel: uistate.T("quickAdd.noCategory"), OnChange: setCategory,
-					OnCreate: func(name string) { newName.Set(name); p.SetCategoryOpen(true) },
+					// The parent's state is set before this field's own: GoWebComponents v8 drops an
+					// ancestor's update made in the same tick right after a descendant's.
+					OnCreate: func(name string) { p.SetCategoryOpen(true); newName.Set(name) },
 				})),
 				screens.TxnNewCategoryAction("txn-add-newcat-toggle", p.CategoryOpen, toggleNewCategory)),
 			catAssist, learnedCatAssist, budgetImpact,

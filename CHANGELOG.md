@@ -33,6 +33,7 @@ and every commit updates this file under `Unreleased`.
   - A closed picker no longer mounts its overlay, which kept a hidden overlay on the shared stack and broke other overlays opened from the same form.
 
 ### Fixed
+- Choosing "Create" in the Quick add or transaction edit category picker opens the new-category panel with the typed name, and the "+" button opens it again afterwards. Before, the panel stayed shut, and "+" stopped working after a create-row visit.
 - A picker's closed field keeps a long choice (a category's full path) on one line with an ellipsis, and its tooltip shows it whole; disabled picker options are greyed out; the Quick add and edit category field spans its column. Review's hand-set mark is a ring, because the picker trigger sets its border inline (`internal/ui/picker.go`, `internal/styles/rules_uicomponents.go`, `rules_txnedit.go`, `rules_reviewsurface.go`).
 - Review marks a category set by hand with the accent border again; the rule now targets the picker trigger's `is-manual` class. The budgets checklist builds on `categorytree.Layout` instead of the picker package, which had made a wasm test import cycle (budgetview → categorypicker → uistate → appstate).
 - Opening or closing a picker no longer changes its hook order (`GWC-RUNTIME-HOOK-ORDER`, "32 hooks last render, 33 now"), and its option rows are keyed. The framework's `Overlay` calls one more hook while open, so `pickerOverlay` now hosts it in a component of a different type while open and while closed (`internal/ui/picker.go`, `picker_hooks_wasm_test.go`).

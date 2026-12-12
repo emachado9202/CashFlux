@@ -34,7 +34,7 @@ func sharedPickerValueSet(t *testing.T, f *render.Fixture, id string) map[string
 			out[option.Attr("data-value")] = true
 		}
 	}
-	f.ByID(id + "-search").Dispatch("onkeydown", render.Event{Key: "Escape"})
+	f.ByID(id+"-search").Dispatch("onkeydown", render.Event{Key: "Escape"})
 	f.Stabilize()
 	return out
 }

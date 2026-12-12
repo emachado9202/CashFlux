@@ -75,7 +75,8 @@ type CategoryPickerProps struct {
 	Kind domain.CategoryKind
 	// Selected is the currently chosen category id, if any.
 	Selected string
-	// InitialQuery pre-fills the search field when the picker mounts.
+	// InitialQuery pre-fills the search field when the picker mounts, and replaces it
+	// whenever it changes.
 	InitialQuery string
 	// ContextSummary optionally shows the transaction being categorized above
 	// the search and create controls so users keep context while picking.
@@ -118,6 +119,12 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 	_ = uistate.UseDataRevision().Get()
 
 	query := ui.UseState(props.InitialQuery)
+	// A new InitialQuery replaces the search text, so a caller that opens the panel and then
+	// hands it the typed name in a later render still pre-fills it.
+	ui.UseEffect(func() func() {
+		query.Set(props.InitialQuery)
+		return nil
+	}, props.InitialQuery)
 	parentID := ui.UseState("")
 	creditSpending := ui.UseState(false)
 	activeKind := props.Kind
