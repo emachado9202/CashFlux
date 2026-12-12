@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-12
+
 ### Changed
 - Editing a credit card or loan shows its opening balance as the amount owed (6000), not as a negative number (−6000). Saving it unchanged keeps what was stored.
 

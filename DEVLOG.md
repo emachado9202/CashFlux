@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.4.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.3.2 to 2.4.0, and the CHANGELOG's Unreleased section becomes [2.4.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — The account form shows a debt's opening without a sign
 
 After the conversion, a debt's edit form showed the raw −6000 opening, which breaks the owner's no-signs rule. The new `accountedit.OpeningText` seeds the field with the amount owed (the magnitude) for a `negative_owed` debt. `Apply` reads it back:
