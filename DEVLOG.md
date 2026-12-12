@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.1.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.0.0 to 2.1.0, and the CHANGELOG's Unreleased section becomes [2.1.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — Pull to reload
 
 The owner wanted a pull down at the top of the page to reload, as in native apps. The installed PWA has no browser reload button, and iOS standalone mode has no built-in pull-to-refresh.

@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-12
+
 ### Added
 - Pull to reload on touch screens. A long pull down from the top of the page shows an indicator whose ring fills as you pull, with the arrow turning up once releasing would reload. Releasing past that point reloads the app and activates a waiting update, as the update banner's Reload does. A short pull springs back. It does nothing while the page is scrolled down, a dialog, side panel or picker list is open, or a text field has focus, and unsaved changes are confirmed first. The gesture's rules live in the pure `internal/pullrefresh` package; `internal/app/pullreload.go` is the touch and indicator glue, and `e2e/regression/pull_reload.spec.mjs` covers it in a browser.
 
