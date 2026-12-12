@@ -21,11 +21,25 @@ type PaymentSuggestion struct {
 	AccountName   string
 }
 
-// RecurringLiabilityDestination resolves a recurring payment to a liability
-// only when amount, currency and the label identify exactly one liability.
-// Account names and payment labels are compared by meaningful words, so a
-// generic label such as "Payment" cannot pick a destination by itself.
-func RecurringLiabilityDestination(r domain.Recurring, accounts []domain.Account) (domain.Account, bool) {
+// RecurringTransferDestination resolves the account a recurring item moves its
+// money into, when the item is a transfer between the household's own accounts.
+//
+// An explicit transfer (TransferAccountID) names its destination; it resolves
+// only while that account exists, is not archived and differs from the source,
+// and it never falls back to guessing.
+//
+// Older items have no explicit destination. For those a payment resolves to a
+// liability only when amount, currency and the label identify exactly one
+// liability. Account names and payment labels are compared by meaningful words,
+// so a generic label such as "Payment" cannot pick a destination by itself.
+func RecurringTransferDestination(r domain.Recurring, accounts []domain.Account) (domain.Account, bool) {
+	if r.IsTransfer() {
+		destination, ok := domain.AccountByID(accounts, r.TransferAccountID)
+		if !ok || destination.Archived || destination.ID == r.AccountID || r.AccountID == "" {
+			return domain.Account{}, false
+		}
+		return destination, true
+	}
 	if r.ID == "" || !r.Amount.IsNegative() {
 		return domain.Account{}, false
 	}
@@ -60,7 +74,7 @@ func FindRecurringPaymentSuggestions(transactions []domain.Transaction, accounts
 	transfers := recurringTransferIndex(transactions)
 	rules := make([]recurringPaymentRule, 0, len(recurring))
 	for _, rule := range recurring {
-		destination, ok := RecurringLiabilityDestination(rule, accounts)
+		destination, ok := RecurringTransferDestination(rule, accounts)
 		if !ok {
 			continue
 		}

@@ -1697,6 +1697,13 @@ func (a *App) PutRecurring(r domain.Recurring) error {
 	if r.Cadence == "" {
 		return fmt.Errorf("appstate: recurring needs a cadence")
 	}
+	if r.IsTransfer() {
+		normalized, err := normalizeRecurringTransfer(r, a.Accounts(), a.recurringByID(r.ID))
+		if err != nil {
+			return err
+		}
+		r = normalized
+	}
 	if err := a.store.PutRecurring(r); err != nil {
 		return err
 	}
@@ -1734,18 +1741,23 @@ func (a *App) RecordBillPaymentForOccurrence(accountID, name string, amount mone
 			if !dueDate.IsZero() && !r.NextDue.IsZero() && dueDay.After(nextDay) {
 				// Early payment for a future occurrence: post the transaction and
 				// mark that specific occurrence paid without clearing the earlier one.
-				t := domain.Transaction{
-					ID:         id.New(),
-					AccountID:  r.AccountID,
-					CategoryID: r.CategoryID,
-					Amount:     r.Amount,
-					Date:       now,
-					Payee:      r.Label,
-					Desc:       r.Label,
-					Note:       "Payment for " + dueDate.Format("2006-01-02"),
-					Source:     domain.TxnSourceRecurring,
+				// A transfer posts both legs, like the scheduled occurrence would.
+				operationID := fmt.Sprintf("recurring-early:%q:%s", r.ID, dateutil.FormatDate(dueDay))
+				txns, err := a.recurringOccurrenceTxns(r, operationID, dateutil.CalendarDayUTC(now), a.Accounts())
+				if err != nil {
+					return err
 				}
-				if err := a.PutTransaction(t); err != nil {
+				for i := range txns {
+					txns[i].Note = "Payment for " + dueDate.Format("2006-01-02")
+				}
+				if len(txns) == 1 {
+					// An ordinary bill keeps the single-row path, so its triggers
+					// (transaction added, budget exceeded) fire as before.
+					txns[0].ID, txns[0].Payee = id.New(), r.Label
+					if err := a.PutTransaction(txns[0]); err != nil {
+						return err
+					}
+				} else if err := a.PutTransactionsAtomic(txns); err != nil {
 					return err
 				}
 				return a.MarkOccurrencePaid(accountID, dueDate)
@@ -2554,27 +2566,10 @@ func (a *App) postRecurringOccurrence(r domain.Recurring, when time.Time) (bool,
 	}
 	operationID := fmt.Sprintf("recurring:%q:%s", r.ID, dateutil.FormatDate(r.NextDue))
 	when = dateutil.CalendarDayUTC(when)
-	txns := []domain.Transaction{{ID: transferID(operationID, "transaction"), AccountID: r.AccountID,
-		CategoryID: r.CategoryID, Date: when, Amount: r.Amount, Desc: r.Label, Source: domain.TxnSourceRecurring}}
 	accounts := a.Accounts()
-	if destination, ok := txnclassify.RecurringLiabilityDestination(r, accounts); ok {
-		magnitude, err := r.Amount.AbsChecked()
-		if err != nil {
-			return false, fmt.Errorf("recurring payment amount: %w", err)
-		}
-		from, to, err := a.transferAccounts(r.AccountID, destination.ID)
-		if err != nil {
-			return false, err
-		}
-		outAmount, inAmount, err := a.transferLegs(from, to, magnitude.Amount, 0)
-		if err != nil {
-			return false, err
-		}
-		group := transferID(operationID, "group")
-		txns = []domain.Transaction{
-			{ID: transferID(operationID, "out"), AccountID: from.ID, TransferAccountID: to.ID, TransferGroupID: group, Amount: outAmount, Date: when, Desc: r.Label, Payee: to.Name, Reviewed: true, Source: domain.TxnSourceRecurring},
-			{ID: transferID(operationID, "in"), AccountID: to.ID, TransferAccountID: from.ID, TransferGroupID: group, Amount: inAmount, Date: when, Desc: r.Label, Payee: from.Name, Reviewed: true, Source: domain.TxnSourceRecurring},
-		}
+	txns, err := a.recurringOccurrenceTxns(r, operationID, when, accounts)
+	if err != nil {
+		return false, err
 	}
 	for _, txn := range txns {
 		if _, ok := domain.AccountByID(accounts, txn.AccountID); !ok {
@@ -2588,6 +2583,50 @@ func (a *App) postRecurringOccurrence(r domain.Recurring, when time.Time) (bool,
 		}
 	}
 	return a.store.PutRecurringOccurrenceAtomic(operationID, r, r.Advance(), txns)
+}
+
+// recurringByID returns the saved recurring item with id, or the zero value.
+func (a *App) recurringByID(id string) domain.Recurring {
+	for _, r := range a.Recurring() {
+		if r.ID == id {
+			return r
+		}
+	}
+	return domain.Recurring{}
+}
+
+// recurringOccurrenceTxns builds the rows one occurrence of r writes on when:
+// a single row in its account, or, when r moves money to another of the
+// household's accounts, a transfer pair. operationID makes the row IDs
+// deterministic so a repeated post cannot duplicate them.
+func (a *App) recurringOccurrenceTxns(r domain.Recurring, operationID string, when time.Time, accounts []domain.Account) ([]domain.Transaction, error) {
+	destination, ok := txnclassify.RecurringTransferDestination(r, accounts)
+	if r.IsTransfer() && !ok {
+		// Never post a transfer as a plain expense: the account it pays into is
+		// gone or archived, so the household has to choose again.
+		return nil, fmt.Errorf("the account this transfer pays into is missing or archived")
+	}
+	if !ok {
+		return []domain.Transaction{{ID: transferID(operationID, "transaction"), AccountID: r.AccountID,
+			CategoryID: r.CategoryID, Date: when, Amount: r.Amount, Desc: r.Label, Source: domain.TxnSourceRecurring}}, nil
+	}
+	magnitude, err := r.Amount.AbsChecked()
+	if err != nil {
+		return nil, fmt.Errorf("recurring payment amount: %w", err)
+	}
+	from, to, err := a.transferAccounts(r.AccountID, destination.ID)
+	if err != nil {
+		return nil, err
+	}
+	outAmount, inAmount, err := a.transferLegs(from, to, magnitude.Amount, 0)
+	if err != nil {
+		return nil, err
+	}
+	group := transferID(operationID, "group")
+	return []domain.Transaction{
+		{ID: transferID(operationID, "out"), AccountID: from.ID, TransferAccountID: to.ID, TransferGroupID: group, Amount: outAmount, Date: when, Desc: r.Label, Payee: to.Name, Reviewed: true, Source: domain.TxnSourceRecurring},
+		{ID: transferID(operationID, "in"), AccountID: to.ID, TransferAccountID: from.ID, TransferGroupID: group, Amount: inAmount, Date: when, Desc: r.Label, Payee: from.Name, Reviewed: true, Source: domain.TxnSourceRecurring},
+	}, nil
 }
 
 // RunDueScheduledWorkflows finds every enabled scheduled workflow whose NextRun

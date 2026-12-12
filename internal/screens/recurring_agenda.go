@@ -571,6 +571,7 @@ func rhyAgendaRow(props rhyAgendaRowProps) ui.Node {
 			If(it.AnchorAccountID != "", Span(css.Class("rhy-chip"),
 				Title(uistate.T("rhythm.anchorTitle", rhyAccountName(it.AnchorAccountID))),
 				rhyAccountName(it.AnchorAccountID))),
+			rhyTransferChip(it.RecurringID),
 			fitNode,
 		),
 		Span(ClassStr(amountClass), rhyAgendaAmountText(it)),
@@ -618,4 +619,21 @@ func rhyProjectedClosing(app *appstate.App, span recurringview.AgendaSpan, month
 				fmtMoney(money.New(pr.LowMinor, base)), pr.DaysShort))
 	}
 	return closing, note
+}
+
+// rhyTransferChip names the account a recurring transfer pays into, so an
+// agenda line reads "Car payment → Car loan". Empty for ordinary bills.
+func rhyTransferChip(recurringID string) ui.Node {
+	app := appstate.Default
+	if app == nil || recurringID == "" {
+		return Fragment()
+	}
+	for _, r := range app.Recurring() {
+		if r.ID == recurringID && r.IsTransfer() {
+			to := rhyAccountName(r.TransferAccountID)
+			return Span(css.Class("rhy-chip"), Attr("data-testid", "rhy-ag-transfer-to-"+recurringID),
+				Title(uistate.T("recurring.transferToTitle", to)), uistate.T("recurring.transferToChip", to))
+		}
+	}
+	return Fragment()
 }

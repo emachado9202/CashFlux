@@ -367,6 +367,11 @@ func rhyClaimRow(props rhyClaimRowProps) ui.Node {
 			Attr("data-testid", "rhy-anchor-"+r.ID), Title(uistate.T("rhythm.anchorTitle", acName)),
 			OnClick(anchorClick), acName))
 	}
+	if r.IsTransfer() {
+		to := rhyAccountName(r.TransferAccountID)
+		chips = append(chips, Span(css.Class("rhy-chip"), Attr("data-testid", "rhy-transfer-to-"+r.ID),
+			Title(uistate.T("recurring.transferToTitle", to)), uistate.T("recurring.transferToChip", to)))
+	}
 	if props.CreepPct > 0 {
 		chips = append(chips, Span(css.Class("rhy-chip is-creep"), Title(uistate.T("rhythm.creepTitle")),
 			"↗ "+uistate.T("recurring.shareLabel", float64(props.CreepPct))))

@@ -689,12 +689,23 @@ type Recurring struct {
 	// Provider names who the service comes from, such as "Comcast Xfinity". It is free text,
 	// and the add form suggests the household's institutions.
 	Provider string `json:"provider,omitempty"`
+	// TransferAccountID makes the item a recurring transfer: each occurrence moves
+	// the amount out of AccountID and into this account, as a transfer pair (for
+	// example a car loan paid from checking, or a monthly move into savings).
+	// A transfer has no category and its Amount is negative (money leaving
+	// AccountID). Empty for an ordinary bill or income. JSON round-trips with no
+	// store migration.
+	TransferAccountID string `json:"transferAccountId,omitempty"`
 }
 
 // Active reports whether this recurring participates in scheduling and
 // forecasting — true unless it has been paused. It is the single predicate
 // callers use so "skip paused items" reads the same everywhere.
 func (r Recurring) Active() bool { return !r.Paused }
+
+// IsTransfer reports whether the item moves money between two of the
+// household's own accounts rather than paying or receiving money outside.
+func (r Recurring) IsTransfer() bool { return r.TransferAccountID != "" }
 
 // Smooths reports whether this recurring participates in sinking-fund smoothing:
 // the opt-in flag is set AND the cadence is one that benefits from smoothing

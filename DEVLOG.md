@@ -1,3 +1,26 @@
+## 2026-12-12 — Recurring transfers
+
+**Request.** The owner keeps their cars as accounts and modelled each car payment as two recurring items: money out of debit and money in to the car account. They asked for one recurring **transfer**.
+
+**Agreed spec.** The destination can be any account. Existing pairs are converted by hand; no automatic merge.
+
+**Design.**
+- `domain.Recurring.TransferAccountID` is the explicit destination. It is additive JSON and needs no migration, and export→import round-trips it (tested).
+- `appstate.PutRecurring` normalises a transfer: it requires the From account, two different accounts and a non-zero amount, stores the amount negative and clears the category.
+  - The accounts must exist and be open only when the save *chooses* them, that is when they differ from the saved item.
+  - Saves that leave them alone (pause, price change, category merge) keep working after an account is archived. Posting refuses such a transfer, and other autopost items still post.
+- The app already had transfers, but only as a guess: `txnclassify.RecurringLiabilityDestination` matched the label words plus a liability's exact minimum payment. That function was renamed to `RecurringTransferDestination` and now returns the explicit destination first. An explicit destination never falls back to the guess, and older items keep the guess.
+- Its four direct callers already treated the result as a transfer target: posting, bills (and through them Mark paid, safe-to-spend and the smart engine), the assistant's planning data, and payment suggestions. So nothing else had to change.
+- `recurringOccurrenceTxns` is the single builder for one occurrence: one row, or a transfer pair. A transfer whose destination is gone or archived returns an error instead of falling through to a category-less expense.
+
+**Bug found on the way.** The early-payment path in `RecordBillPaymentForOccurrence` wrote a single row even for guessed loan payments. It now uses the builder for transfer pairs (written atomically). A plain bill keeps `PutTransaction`, so its triggers still fire. The recurring form now starts from the saved item, so paused, service and provider survive an edit.
+
+**Known limits.**
+- A recurring transfer still counts in the recurring page's monthly out-flow totals, as the guessed loan transfers always did. In the ledger, budgets and reports it is a transfer, not spending.
+- The amount is entered in the base currency, as for every recurring item.
+
+**UI.** The direction segmented control gains Transfer. The account field becomes "From account" (required), a "To account" picker appears and leaves out the From account, and the category field is hidden. Roster and agenda rows show a "→ account" chip. The e2e spec `recurring_transfer.spec.mjs` covers the whole flow: create, validation, list chip, edit round-trip and Mark paid. In the ledger the result is a single grouped transfer row.
+
 ## 2026-12-12 — Release v2.2.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.1.0 to 2.2.0, and the CHANGELOG's Unreleased section becomes [2.2.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

@@ -6,6 +6,17 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- Recurring transfers in Bills & recurring. Besides Money out and Money in, a recurring item can now be a **Transfer** from one of your accounts to another, such as a car loan paid from checking or a monthly move into savings.
+  - The form asks for the From and To accounts and has no category.
+  - Each payment, automatic or marked paid, writes one transfer: out of the From account and into the To account, so the loan balance drops and checking goes down on the same date.
+  - The lists show where the money goes ("→ Car loan").
+  - A transfer whose To account was deleted or archived is never posted as a plain expense; it asks you to choose again.
+
+### Fixed
+- Paying a future occurrence of a recurring loan payment early wrote a one-sided expense. It now writes the same transfer the scheduled payment does.
+- Editing a recurring item in the Bills & recurring form no longer drops fields the form does not show (paused, service, provider).
+
 ## [2.2.0] - 2026-12-12
 
 ### Added

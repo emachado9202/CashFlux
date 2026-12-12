@@ -167,7 +167,7 @@ func UpcomingAll(accounts []domain.Account, recurring []domain.Recurring, now ti
 			DaysUntil: daysBetween(now, due),
 			Autopay:   r.Autopay,
 		}
-		if destination, ok := txnclassify.RecurringLiabilityDestination(r, accounts); ok {
+		if destination, ok := txnclassify.RecurringTransferDestination(r, accounts); ok {
 			bill.TransferAccountID = destination.ID
 			bill.TransferAccountName = destination.Name
 		}

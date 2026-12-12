@@ -10,7 +10,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/money"
 )
 
-func TestRecurringLiabilityDestinationRequiresUniquePaymentMatch(t *testing.T) {
+func TestRecurringTransferDestinationRequiresUniquePaymentMatch(t *testing.T) {
 	accounts := []domain.Account{
 		{ID: "checking", Name: "Joint Checking", Class: domain.ClassAsset, Currency: "USD"},
 		{ID: "priya-car", Name: "Priya's Car Loan", Class: domain.ClassLiability, Currency: "USD", MinPayment: money.New(48000, "USD")},
@@ -28,7 +28,7 @@ func TestRecurringLiabilityDestinationRequiresUniquePaymentMatch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := RecurringLiabilityDestination(tc.rule, accounts)
+			got, ok := RecurringTransferDestination(tc.rule, accounts)
 			if tc.want == "" {
 				if ok {
 					t.Fatalf("unexpected destination %q", got.ID)
@@ -41,7 +41,7 @@ func TestRecurringLiabilityDestinationRequiresUniquePaymentMatch(t *testing.T) {
 		})
 	}
 	ambiguous := append(accounts, domain.Account{ID: "another-car", Name: "Another Car Loan", Class: domain.ClassLiability, Currency: "USD", MinPayment: money.New(48000, "USD")})
-	if got, ok := RecurringLiabilityDestination(domain.Recurring{ID: "x", Label: "Car payment", Amount: money.New(-48000, "USD")}, ambiguous); ok {
+	if got, ok := RecurringTransferDestination(domain.Recurring{ID: "x", Label: "Car payment", Amount: money.New(-48000, "USD")}, ambiguous); ok {
 		t.Fatalf("ambiguous generic label resolved to %q", got.ID)
 	}
 }
@@ -66,10 +66,10 @@ func TestFindRecurringPaymentSuggestionsFlagsSampleExpenseWithoutRewriting(t *te
 	}
 }
 
-func TestRecurringLiabilityDestinationSkipsSourceAccount(t *testing.T) {
+func TestRecurringTransferDestinationSkipsSourceAccount(t *testing.T) {
 	card := domain.Account{ID: "card", Name: "Priya Credit Card", Class: domain.ClassLiability, Currency: "USD", MinPayment: money.New(48000, "USD")}
 	rule := domain.Recurring{ID: "card-payment", Label: "Priya card payment", AccountID: "card", Amount: money.New(-48000, "USD")}
-	if got, ok := RecurringLiabilityDestination(rule, []domain.Account{card}); ok {
+	if got, ok := RecurringTransferDestination(rule, []domain.Account{card}); ok {
 		t.Fatalf("source account was selected as its own destination: %+v", got)
 	}
 }
@@ -103,5 +103,38 @@ func TestFindRecurringPaymentSuggestionsPreparesEachRecurringDestinationOnce(t *
 	got := FindRecurringPaymentSuggestions(rows, accounts, recurring)
 	if len(got) != 2 {
 		t.Fatalf("suggestions = %+v, want one per expense", got)
+	}
+}
+
+func TestRecurringTransferDestinationExplicit(t *testing.T) {
+	accounts := []domain.Account{
+		{ID: "checking", Name: "Checking", Class: domain.ClassAsset, Currency: "USD"},
+		{ID: "savings", Name: "Savings", Class: domain.ClassAsset, Currency: "USD"},
+		{ID: "car", Name: "Car loan", Class: domain.ClassLiability, Currency: "USD", MinPayment: money.New(-45000, "USD")},
+		{ID: "old", Name: "Old", Class: domain.ClassAsset, Currency: "USD", Archived: true},
+	}
+	base := domain.Recurring{ID: "r", Label: "Car loan payment", Amount: money.New(-45000, "USD"), AccountID: "checking"}
+	cases := []struct {
+		name, source, destination, want string
+	}{
+		{name: "explicit asset destination", source: "checking", destination: "savings", want: "savings"},
+		{name: "explicit liability destination", source: "checking", destination: "car", want: "car"},
+		// The label and amount match the car loan, but an explicit destination
+		// that cannot be used never falls back to that guess.
+		{name: "missing destination never guesses", source: "checking", destination: "gone", want: ""},
+		{name: "archived destination", source: "checking", destination: "old", want: ""},
+		{name: "destination equals source", source: "savings", destination: "savings", want: ""},
+		{name: "no source account", source: "", destination: "savings", want: ""},
+		{name: "no destination keeps the guess", source: "checking", destination: "", want: "car"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base
+			r.AccountID, r.TransferAccountID = tc.source, tc.destination
+			got, ok := RecurringTransferDestination(r, accounts)
+			if got.ID != tc.want || ok != (tc.want != "") {
+				t.Fatalf("destination = %q, %v; want %q", got.ID, ok, tc.want)
+			}
+		})
 	}
 }

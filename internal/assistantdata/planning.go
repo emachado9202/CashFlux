@@ -528,7 +528,7 @@ func (p *Planning) Recurring(id, accountID string, includePaused bool, from, bef
 			}
 			d.Error = d.SourceError
 		}
-		if destination, ok := txnclassify.RecurringLiabilityDestination(r, p.in.Accounts); ok {
+		if destination, ok := txnclassify.RecurringTransferDestination(r, p.in.Accounts); ok {
 			d.TransferAccountID = destination.ID
 		}
 		if !validCadence(r.Cadence) || r.NextDue.IsZero() {

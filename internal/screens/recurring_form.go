@@ -60,7 +60,10 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 	seedAmount, seedDir, seedDue := "", "out", ""
 	if !isNew {
 		seedAmount = money.FormatMinor(existing.Amount.Abs().Amount, currency.Decimals(existing.Amount.Currency))
-		if !existing.Amount.IsNegative() {
+		switch {
+		case existing.IsTransfer():
+			seedDir = recurDirTransfer
+		case !existing.Amount.IsNegative():
 			seedDir = "in"
 		}
 		seedDue = existing.NextDue.Format("2006-01-02")
@@ -72,6 +75,7 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 	cadenceS := ui.UseState(recurSeedCadence(existing))
 	accountS := ui.UseState(existing.AccountID)
 	categoryS := ui.UseState(existing.CategoryID)
+	transferToS := ui.UseState(existing.TransferAccountID)
 	autopostS := ui.UseState(existing.Autopost)
 	autopayS := ui.UseState(existing.Autopay)
 	smoothS := ui.UseState(existing.SmoothIntoBudgets)
@@ -96,7 +100,21 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 		// HTML range validation), which also means junk now reaches the validator.
 		// Route through the shared resolver so the sign rule and the two distinct
 		// error cases are the same here as everywhere else.
-		amt, _, err := amountmath.ParseSigned(amountS.Get(), dec, amountmath.DirectionFrom(dirS.Get()))
+		isTransfer := dirS.Get() == recurDirTransfer
+		direction := dirS.Get()
+		if isTransfer {
+			// A transfer always moves money out of the From account.
+			direction = "out"
+		}
+		if isTransfer && accountS.Get() == "" {
+			errS.Set(uistate.T("recurring.transferNeedsFrom"))
+			return
+		}
+		if isTransfer && transferToS.Get() == "" {
+			errS.Set(uistate.T("recurring.transferNeedsTo"))
+			return
+		}
+		amt, _, err := amountmath.ParseSigned(amountS.Get(), dec, amountmath.DirectionFrom(direction))
 		if err != nil {
 			if errors.Is(err, amountmath.ErrZeroAmount) {
 				errS.Set(uistate.T("recurring.amountRequired"))
@@ -125,12 +143,16 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 		// a monthly-or-shorter cadence even if the toggle was left on after a cadence change.
 		cadence := domain.RecurringCadence(cadenceS.Get())
 		smooth := smoothS.Get() && (cadence == domain.CadenceYearly || cadence == domain.CadenceQuarterly)
-		r := domain.Recurring{
-			ID: rid, Label: label, Amount: money.New(amt, base),
-			Cadence: cadence, NextDue: nextDue,
-			AccountID: accountS.Get(), CategoryID: categoryS.Get(),
-			Autopost: autopost, Autopay: autopayS.Get(),
-			SmoothIntoBudgets: smooth,
+		// Start from the saved item so fields this form does not edit (paused,
+		// service, provider) survive an edit.
+		r := existing
+		r.ID, r.Label, r.Amount = rid, label, money.New(amt, base)
+		r.Cadence, r.NextDue = cadence, nextDue
+		r.AccountID, r.CategoryID, r.TransferAccountID = accountS.Get(), categoryS.Get(), ""
+		r.Autopost, r.Autopay, r.SmoothIntoBudgets = autopost, autopayS.Get(), smooth
+		if isTransfer {
+			// A transfer between the household's own accounts has no category.
+			r.TransferAccountID, r.CategoryID = transferToS.Get(), ""
 		}
 		if perr := app.PutRecurring(r); perr != nil {
 			errS.Set(perr.Error())
@@ -170,6 +192,7 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 					Options: []uiw.SegOption{
 						{Value: "out", Label: uistate.T("recurring.dirOut"), TestID: "rec-dir-out"},
 						{Value: "in", Label: uistate.T("recurring.dirIn"), TestID: "rec-dir-in"},
+						{Value: recurDirTransfer, Label: uistate.T("recurring.dirTransfer"), TestID: "rec-dir-transfer"},
 					},
 				})),
 			labeledField(uistate.T("recurring.amountLabel", base),
@@ -183,17 +206,28 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 			labeledField(uistate.T("recurring.cadence"),
 				Select(css.Class("field"), Attr("aria-label", uistate.T("recurring.cadence")), Attr("data-testid", "rec-cadence"),
 					OnChange(onCadence), cadenceOpts)),
-			labeledField(uistate.T("recurring.accountOptional"),
+			labeledField(recurAccountLabel(dirS.Get()),
 				accountpicker.Picker(accountpicker.Props{
 					ID:         "rec-account",
-					Label:      uistate.T("recurring.account"),
+					Label:      recurAccountLabel(dirS.Get()),
 					Accounts:   accounts,
 					Selected:   accountS.Get(),
 					OnChange:   func(id string) { accountS.Set(id) },
-					ClearLabel: uistate.T("recurring.noAccount"),
+					ClearLabel: recurAccountClearLabel(dirS.Get()),
+					Required:   dirS.Get() == recurDirTransfer,
 					TestID:     "rec-account",
 				})),
-			labeledField(uistate.T("recurring.categoryOptional"),
+			If(dirS.Get() == recurDirTransfer, labeledField(uistate.T("recurring.transferTo"),
+				accountpicker.Picker(accountpicker.Props{
+					ID:       "rec-transfer-to",
+					Label:    uistate.T("recurring.transferTo"),
+					Accounts: recurTransferDestinations(accounts, accountS.Get()),
+					Selected: transferToS.Get(),
+					OnChange: func(id string) { transferToS.Set(id) },
+					Required: true,
+					TestID:   "rec-transfer-to",
+				}))),
+			If(dirS.Get() != recurDirTransfer, labeledField(uistate.T("recurring.categoryOptional"),
 				categorypicker.Picker(categorypicker.Props{
 					GroupByKind: true,
 					ID:          "rec-category",
@@ -203,7 +237,7 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 					OnChange:    func(id string) { categoryS.Set(id) },
 					ClearLabel:  uistate.T("recurring.noCategory"),
 					TestID:      "rec-category",
-				})),
+				}))),
 			Div(css.Class("rec-modal-wide"),
 				labeledField(uistate.T("recurring.nextDueLabel"),
 					Input(css.Class("field"), Type("date"), Attr("data-testid", "recurring-nextdue"),
@@ -244,4 +278,38 @@ func recurAutopostWrapClass(accountID string) string {
 		return "rec-toggle-disabled"
 	}
 	return ""
+}
+
+// recurDirTransfer is the direction value for a recurring transfer between two
+// of the household's own accounts.
+const recurDirTransfer = "transfer"
+
+// recurAccountLabel names the account field: the source of a transfer, or the
+// optional account a bill or income posts into.
+func recurAccountLabel(direction string) string {
+	if direction == recurDirTransfer {
+		return uistate.T("recurring.transferFrom")
+	}
+	return uistate.T("recurring.accountOptional")
+}
+
+// recurAccountClearLabel offers "no account" only when the account is
+// optional; a transfer always needs a source.
+func recurAccountClearLabel(direction string) string {
+	if direction == recurDirTransfer {
+		return ""
+	}
+	return uistate.T("recurring.noAccount")
+}
+
+// recurTransferDestinations lists the accounts a transfer can move money into:
+// every open account except the source.
+func recurTransferDestinations(accounts []domain.Account, source string) []domain.Account {
+	out := make([]domain.Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID != source && !account.Archived {
+			out = append(out, account)
+		}
+	}
+	return out
 }
