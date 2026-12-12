@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-12
+
 ### Added
 - Recurring transfers in Bills & recurring. Besides Money out and Money in, a recurring item can now be a **Transfer** from one of your accounts to another, such as a car loan paid from checking or a monthly move into savings.
   - The form asks for the From and To accounts and has no category.

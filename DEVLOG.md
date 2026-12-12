@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.3.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.2.0 to 2.3.0, and the CHANGELOG's Unreleased section becomes [2.3.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — Date fields overflowing on iPhone
 
 The owner sent a screenshot: in Add transaction the Date field ran past the right edge of the form. Desktop WebKit and Chromium don't reproduce this, because only iOS draws the native date control. So the real page (HTML and CSS dumped from the app at 390px) was opened in Mobile Safari on the iOS simulator. There the input measured 362px inside a 336px column. With `appearance: auto`, iOS gives date and time inputs a built-in minimum width and adds the padding on top of `width: 100%`. `min-width: 0` alone didn't fix it. Dropping the native look did: with `appearance: none` the field measured 336px.
