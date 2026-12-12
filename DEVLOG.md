@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.3.2
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.3.1 to 2.3.2, and the CHANGELOG's Unreleased section becomes [2.3.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — Transactions ledger on phones
 
 The owner reported, with a screenshot, that the transactions table overflows on the iPhone. Reproduced in the iOS simulator with the real page's HTML and CSS:
