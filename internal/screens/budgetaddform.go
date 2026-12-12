@@ -14,6 +14,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/budgetform"
 	"github.com/monstercameron/CashFlux/internal/budgeting"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -31,29 +32,6 @@ import (
 func budgetCountKey(prefix string, count int) string { return budgetform.CountKey(prefix, count) }
 func budgetAddNameForCategory(current, previous, next string) string {
 	return budgetform.NameForCategory(current, previous, next)
-}
-
-func budgetAddCategoryOptions(categories []domain.Category, budgets []domain.Budget, period, owner string, direction domain.BudgetDirection) []uiw.PickerOption {
-	if direction != domain.DirectionSave {
-		// A spending budget measures outflows, so an income category can never accrue to it.
-		spending := make([]domain.Category, 0, len(categories))
-		for _, c := range categories {
-			if c.Kind != domain.KindIncome {
-				spending = append(spending, c)
-			}
-		}
-		categories = spending
-	}
-	options := budgetform.CategoryOptions(categories, budgets, period, owner)
-	out := make([]uiw.PickerOption, 0, len(options))
-	for _, o := range options {
-		option := uiw.PickerOption{Value: o.ID, Label: o.Name, Disabled: o.Disabled}
-		if o.Disabled {
-			option.Secondary = uistate.T("budgets.categoryAlreadyBudgeted")
-		}
-		out = append(out, option)
-	}
-	return out
 }
 
 // BudgetAddFormProps configures the BudgetAddForm component.
@@ -97,22 +75,28 @@ type budgetAddActions struct {
 }
 
 type budgetAddViewProps struct {
-	Draft           budgetform.Draft
-	Preview         budgetform.Preview
-	Actions         budgetAddActions
-	Base            string
-	GlobalMethod    string
-	Error           string
-	LimitError      string
-	Blocker         string
-	Fate            string
-	OwnerHint       string
-	SuggestScope    string
-	Categories      []domain.Category
-	Budgets         []domain.Budget
-	Members         []domain.Member
-	Defs            []customfields.Def
-	CategoryOptions []uiw.PickerOption
+	Draft        budgetform.Draft
+	Preview      budgetform.Preview
+	Actions      budgetAddActions
+	Base         string
+	GlobalMethod string
+	Error        string
+	LimitError   string
+	Blocker      string
+	Fate         string
+	OwnerHint    string
+	SuggestScope string
+	Categories   []domain.Category
+	Budgets      []domain.Budget
+	Members      []domain.Member
+	Defs         []customfields.Def
+	// OfferedCategories are the categories this budget may track: its kind,
+	// and not already budgeted for the period and owner.
+	OfferedCategories []domain.Category
+	// TakenCategories are the categories of this budget's kind that already have
+	// a budget for the period and owner, each with the reason it cannot be
+	// chosen. The picker lists them greyed out.
+	TakenCategories map[string]string
 	CopyOptions     []uiw.SelectOption
 	Template        budgetAddTemplateMemo
 	Suggestion      budgetform.Suggestion
@@ -292,7 +276,17 @@ func budgetAddMessages(p budgetAddViewProps) budgetAddViewProps {
 	if p.Suggestion.ScopePath != "" {
 		p.SuggestScope = uistate.T("budgets.suggestScoped", uistate.T("budgets.scopeNoteCats", p.Suggestion.ScopePath))
 	}
-	p.CategoryOptions = budgetAddCategoryOptions(v.Categories, p.Budgets, p.Draft.Period, p.Draft.Owner, domain.BudgetDirection(p.Draft.Direction))
+	p.OfferedCategories = budgetform.OfferedCategories(v.Categories, p.Budgets, p.Draft.Period, p.Draft.Owner)
+	p.TakenCategories = map[string]string{}
+	offered := make(map[string]bool, len(p.OfferedCategories))
+	for _, c := range p.OfferedCategories {
+		offered[c.ID] = true
+	}
+	for _, c := range v.Categories {
+		if !offered[c.ID] {
+			p.TakenCategories[c.ID] = uistate.T("budgets.categoryAlreadyBudgeted")
+		}
+	}
 	p.CopyOptions = []uiw.SelectOption{{Value: "", Label: uistate.T("budgets.copyExisting")}}
 	for _, b := range p.Budgets {
 		p.CopyOptions = append(p.CopyOptions, uiw.SelectOption{Value: b.ID, Label: b.Name})
@@ -533,10 +527,12 @@ func budgetAddCategory(p budgetAddViewProps) ui.Node {
 				ID: "budget-add-category", Label: uistate.T("budgets.categoryLabel"), Required: true,
 				TestID: "budget-add-category-field",
 				Control: func(a uiw.FieldA11y) ui.Node {
-					return uiw.Picker(uiw.PickerProps{
+					return categorypicker.Picker(categorypicker.Props{
 						ID: a.ID, Label: a.Label, Placeholder: uistate.T("budgets.chooseCategory"),
-						SelectedLabel: p.Preview.SelectedName, Searchable: true, TestID: "budget-existing-cat",
-						Options: p.CategoryOptions, OnCommit: p.Actions.Category,
+						Categories: p.Categories, Offered: p.Preview.Categories, Unavailable: p.TakenCategories,
+						Selected: p.Draft.CategoryID, OnChange: p.Actions.Category,
+						DescribedBy: a.DescribedBy, Required: a.Required, Invalid: a.Invalid,
+						TestID: "budget-existing-cat",
 					})
 				},
 			})),

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/rules"
@@ -20,31 +21,18 @@ import (
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 
-// categorySelectOptions builds a kind-filtered category list with full paths.
-func categorySelectOptionsForRule(cats []domain.Category, selected string, conds []rules.RuleCondition) []uiw.SelectOption {
-	opts := []uiw.SelectOption{{Value: "", Label: uistate.T("rules.chooseCategory")}}
-	flow := ruleConditionFlow(conds)
-	switch flow {
+// ruleOfferedCategories is what a rule may assign: income categories when a
+// condition limits the rule to money coming in, spending categories when it
+// limits it to money going out, and both otherwise, so a rule can always be
+// an income rule (#187). nil offers every category.
+func ruleOfferedCategories(cats []domain.Category, conds []rules.RuleCondition) []domain.Category {
+	switch ruleConditionFlow(conds) {
 	case "inflow":
-		for _, c := range categoryOptions(cats, domain.KindIncome) {
-			opts = append(opts, uiw.SelectOption{Value: c.ID, Label: c.Path})
-		}
-		return opts
+		return categorypicker.OfKind(cats, domain.KindIncome)
 	case "outflow":
-		for _, c := range categoryOptions(cats, domain.KindExpense) {
-			opts = append(opts, uiw.SelectOption{Value: c.ID, Label: c.Path})
-		}
-		return opts
+		return categorypicker.OfKind(cats, domain.KindExpense)
 	}
-	// When no direction condition restricts the rule, expose both Expense and
-	// Income categories so users can always create income rules (#187).
-	for _, c := range categoryOptions(cats, domain.KindExpense) {
-		opts = append(opts, uiw.SelectOption{Value: c.ID, Label: c.Path})
-	}
-	for _, c := range categoryOptions(cats, domain.KindIncome) {
-		opts = append(opts, uiw.SelectOption{Value: c.ID, Label: "Income: " + c.Path})
-	}
-	return opts
+	return nil
 }
 
 func ruleConditionFlow(conds []rules.RuleCondition) string {
@@ -57,10 +45,6 @@ func ruleConditionFlow(conds []rules.RuleCondition) string {
 		}
 	}
 	return ""
-}
-
-func categorySelectOptions(cats []domain.Category, selected string) []uiw.SelectOption {
-	return categorySelectOptionsForRule(cats, selected, nil)
 }
 
 func ruleCategoryKind(cats []domain.Category, selected string) domain.CategoryKind {
@@ -198,6 +182,10 @@ func ruleAddForm(props RuleAddFormProps) ui.Node {
 	match := ui.UseState(seedMatch)
 	categoryID := ui.UseState(seedCategory)
 	pickerOpen := ui.UseState(false)
+	pickerQuery := ui.UseState("")
+	// The form renders inline on /rules and in the AddHost modal at once, so the
+	// category picker needs an id of its own in each (C107).
+	categoryPickerID := ui.UseId()
 	tags := ui.UseState("")
 	billAcct := ui.UseState("")
 	// C373: the three actions the benchmark audit found missing. All three are
@@ -249,7 +237,7 @@ func ruleAddForm(props RuleAddFormProps) ui.Node {
 	onMatch := ui.UseEvent(func(v string) { match.Set(v) })
 	// onCategory hook slot kept for stable hook ordering; SelectInput owns the event.
 	ui.UseEvent(func(e ui.Event) { categoryID.Set(e.GetValue()) })
-	onNewCategory := ui.UseEvent(func() { pickerOpen.Set(true) })
+	onNewCategory := ui.UseEvent(func() { pickerQuery.Set(""); pickerOpen.Set(true) })
 	onTags := ui.UseEvent(func(v string) { tags.Set(v) })
 
 	// Slot 1 handlers — stable hook positions, not in a loop.
@@ -366,12 +354,11 @@ func ruleAddForm(props RuleAddFormProps) ui.Node {
 	}))
 
 	activeConds := collectConditions()
-	catOpts := categorySelectOptionsForRule(cats, categoryID.Get(), activeConds)
 	kind := ruleCategoryKindForConds(cats, categoryID.Get(), activeConds)
 	pickerNode := Fragment()
 	if pickerOpen.Get() {
 		pickerNode = ui.CreateElement(CategoryPicker, CategoryPickerProps{
-			Kind: kind, Selected: categoryID.Get(),
+			Kind: kind, Selected: categoryID.Get(), InitialQuery: pickerQuery.Get(),
 			OnPick:  func(catID string) { categoryID.Set(catID); pickerOpen.Set(false) },
 			OnClose: func() { pickerOpen.Set(false) },
 		})
@@ -403,12 +390,17 @@ func ruleAddForm(props RuleAddFormProps) ui.Node {
 		),
 		uiw.FormField(uistate.T("rules.categoryFieldLabel"),
 			Div(css.Class("txn-cat-row"),
-				uiw.SelectInput(uiw.SelectInputProps{
-					Options:   catOpts,
-					Selected:  categoryID.Get(),
-					OnChange:  func(v string) { categoryID.Set(v) },
-					AriaLabel: uistate.T("rules.categoryFieldLabel"),
-					TestID:    "rule-add-category-select",
+				categorypicker.Picker(categorypicker.Props{
+					ID:          categoryPickerID,
+					Label:       uistate.T("rules.categoryFieldLabel"),
+					Categories:  cats,
+					Offered:     ruleOfferedCategories(cats, activeConds),
+					Selected:    categoryID.Get(),
+					OnChange:    func(id string) { categoryID.Set(id) },
+					OnCreate:    func(name string) { pickerQuery.Set(name); pickerOpen.Set(true) },
+					ClearLabel:  uistate.T("rules.chooseCategory"),
+					GroupByKind: true,
+					TestID:      "rule-add-category-select",
 				}),
 				TxnNewCategoryAction("rule-add-new-category", pickerOpen.Get(), onNewCategory),
 			)),

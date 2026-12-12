@@ -24,6 +24,7 @@ var (
 	pickerListStyles       = css.New(tw.MaxH55vh, tw.OverflowYAuto, tw.Py1)
 	pickerOptionStyles     = css.New(tw.Flex, tw.WFull, tw.ItemsCenter, tw.Gap2, tw.Rounded, tw.Px2, tw.Py1, tw.TextLeft)
 	pickerGroupLabelStyles = css.New(tw.Px2, tw.Pt2, tw.Pb1, tw.TextDim, tw.FontSemibold, css.FontSize(css.Length("var(--font-size-xs)")))
+	pickerValueStyles      = css.New(css.Raw("min-width", "0"), css.Raw("overflow", "hidden"), css.Raw("text-overflow", "ellipsis"), css.Raw("white-space", "nowrap"))
 	secondaryTextStyles    = css.New(tw.TextDim, css.FontSize(css.Length("var(--font-size-xs)")))
 )
 
@@ -180,7 +181,7 @@ type PickerProps struct {
 	Searchable bool
 	// OnCommit receives the value of the option the reader chooses.
 	OnCommit func(value string)
-	// OnCreate, when set, offers to create a new item named by the query when nothing matches it.
+	// OnCreate, when set, offers to create a new item named by the query unless an option already has that exact name.
 	OnCreate func(query string)
 	// TestID is the data-testid of the trigger. Empty adds none.
 	TestID string
@@ -332,7 +333,10 @@ func pickerComponent(componentProps pickerComponentProps) uic.Node {
 	if props.Invalid {
 		triggerArgs = append(triggerArgs, Attr("aria-invalid", "true"))
 	}
-	trigger := Button(append(triggerArgs, triggerLabel)...)
+	// A long choice, such as a category's full path, stays on one line and ends
+	// in an ellipsis; the title shows it whole.
+	trigger := Button(append(triggerArgs, Attr("title", triggerLabel),
+		Span(css.Class("cf-picker-value", pickerValueStyles), triggerLabel))...)
 	positionRules := pickerPopoverRules(position.Get())
 	panelClass := "cf-picker-popover " + string(css.New(positionRules...))
 	var panel uic.Node = Fragment()
@@ -367,7 +371,7 @@ func pickerComponent(componentProps pickerComponentProps) uic.Node {
 		}
 		panelChildren := []any{search, Div(listArgs...)}
 		trimmedQuery := strings.TrimSpace(query.Get())
-		if props.OnCreate != nil && trimmedQuery != "" && len(filtered) == 0 {
+		if props.OnCreate != nil && PickerOffersCreate(props.Options, trimmedQuery) {
 			panelChildren = append(panelChildren, uic.CreateElement(pickerCreateRow, pickerCreateRowProps{
 				ID: props.ID + "-create", Query: trimmedQuery, OnCreate: props.OnCreate,
 				OnChoose: func() { open.Set(false); focusPickerID(props.ID) },
@@ -418,7 +422,7 @@ type pickerOptionRowProps struct {
 }
 
 // pickerOptionRow renders one option. The option is wrapped once per level of depth, so it
-// indents with its place in the tree. Indentation is capped at 24 levels.
+// indents one step (1rem) per level of the tree. Indentation is capped at 24 levels.
 func pickerOptionRow(props pickerOptionRowProps) uic.Node {
 	option := Button(css.Class("cf-picker-option", pickerOptionStyles),
 		Attr("id", props.ID), Attr("type", "button"), Attr("role", "option"), Attr("aria-selected", boolAttr(props.Active)),
@@ -428,10 +432,10 @@ func pickerOptionRow(props pickerOptionRowProps) uic.Node {
 				props.OnChoose(props.Option.Value)
 			}
 		}),
-		Attr("data-depth", props.Depth), props.Option.Label, If(props.Option.Secondary != "", Span(css.Class("cf-picker-secondary", secondaryTextStyles), props.Option.Secondary)),
+		Attr("data-depth", props.Depth), Attr("data-value", props.Option.Value), props.Option.Label, If(props.Option.Secondary != "", Span(css.Class("cf-picker-secondary", secondaryTextStyles), props.Option.Secondary)),
 	)
 	for range min(props.Depth, 24) {
-		option = Div(css.Class("cf-picker-indent", css.New(tw.Ml1)), option)
+		option = Div(css.Class("cf-picker-indent", css.New(tw.Ml4)), option)
 	}
 	return option
 }

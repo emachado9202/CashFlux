@@ -131,17 +131,15 @@ func NameForCategory(current, previous, next string) string {
 	return current
 }
 
-// CategoryOption describes a category without coupling the model to a UI picker.
-type CategoryOption struct {
-	ID, Name string
-	Disabled bool
-}
-
-// CategoryOptions preserves used categories and explains their disabled state.
-func CategoryOptions(categories []domain.Category, budgets []domain.Budget, period, owner string) []CategoryOption {
-	out := make([]CategoryOption, 0, len(categories))
+// OfferedCategories returns the categories a new budget may track: those in
+// categories (already limited to the budget's kind, see Preview.Categories)
+// that no budget for the same period and owner tracks yet. The order is kept.
+func OfferedCategories(categories []domain.Category, budgets []domain.Budget, period, owner string) []domain.Category {
+	out := make([]domain.Category, 0, len(categories))
 	for _, c := range categories {
-		out = append(out, CategoryOption{c.ID, c.Name, budgeting.IsDuplicateBudget(budgets, c.ID, period, owner, "")})
+		if !budgeting.IsDuplicateBudget(budgets, c.ID, period, owner, "") {
+			out = append(out, c)
+		}
 	}
 	return out
 }
@@ -151,7 +149,7 @@ type Preview struct {
 	ExpenseCount                                                        int
 	Categories                                                          []domain.Category
 	MustCreate, WantNew, Saving, Blocked, NameAutofocus, LimitAutofocus bool
-	TypedCategory, SelectedName, SuggestCategory, FateKey, FatePath     string
+	TypedCategory, SuggestCategory, FateKey, FatePath                   string
 	Ambiguous                                                           int
 	LimitProblem                                                        budgeting.LimitProblem
 	LimitFieldError                                                     bool
@@ -191,12 +189,6 @@ func Inspect(d Draft, cats []domain.Category, budgets []domain.Budget, members [
 			v.Ambiguous = len(all)
 		} else {
 			v.FateKey = "budgets.catWillCreate"
-		}
-	}
-	for _, c := range v.Categories {
-		if c.ID == d.CategoryID {
-			v.SelectedName = c.Name
-			break
 		}
 	}
 	_, v.LimitProblem = budgeting.ParseLimitMajor(d.Limit, currency.Decimals(d.Currency))

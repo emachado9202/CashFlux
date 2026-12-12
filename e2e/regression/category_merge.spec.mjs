@@ -19,33 +19,29 @@ import { test, expect, nav, afterSaved } from "./fixtures.mjs";
 // "Dining / takeout"), so any name used in a pattern has to be escaped.
 const escapeRe = (s) => s.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, "\\$&");
 
-// pickTarget chooses the first real destination and confirms the choice stuck.
-//
-// Reading an option value and then selecting it in two steps is a race here: the
-// destination list is filtered by the SOURCE category's kind, so choosing a
-// source re-renders the options and the value read a moment earlier may no
-// longer exist ("did not find some options"). Read and select together, then
-// verify, and retry if the list moved underneath.
+// choosePickerOption opens the shared category picker whose trigger has testId
+// and clicks its first choosable option, returning that option's category name
+// (the leaf, without the parents' path shown beside it). The list is portalled
+// to <body>, so it is found by role, not inside the trigger.
+async function choosePickerOption(app, testId) {
+  const trigger = app.getByTestId(testId);
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const option = app.locator('[role="listbox"] [role="option"][aria-disabled="false"][data-value]').first();
+  await expect(option).toBeVisible();
+  const name = (await option.evaluate((el) => el.firstChild.textContent)).trim();
+  await option.click();
+  await expect(app.locator('[role="listbox"]')).toHaveCount(0);
+  return name;
+}
+
+// pickTarget chooses the first destination the target picker offers. The list
+// is filtered by the SOURCE category's kind, so it is opened only after the
+// source is chosen, and the choice is confirmed on the closed trigger.
 async function pickTarget(app) {
-  const target = app.getByTestId("cats-move-target");
-  await expect
-    .poll(
-      async () => {
-        const values = (await target.locator("option").evaluateAll((os) => os.map((o) => o.value))).filter(
-          (v) => v && v !== "__pick__" && v !== "__new__",
-        );
-        if (!values.length) return "";
-        try {
-          await target.selectOption(values[0], { timeout: 3000 });
-        } catch {
-          return "";
-        }
-        return await target.inputValue();
-      },
-      { timeout: 25000 },
-    )
-    .not.toBe("");
-  return await target.inputValue();
+  const name = await choosePickerOption(app, "cats-move-target");
+  await expect(app.getByTestId("cats-move-target")).toContainText(name);
+  return name;
 }
 
 async function openMergePanel(app) {
@@ -89,13 +85,7 @@ test.describe("merging categories", () => {
     await openMergePanel(app);
 
     // Opened from the page, so neither category is chosen yet.
-    const source = app.getByTestId("cats-merge-source");
-    await expect(source).toBeVisible();
-    const names = await source.locator("option").allInnerTexts();
-    expect(names.length).toBeGreaterThan(2);
-
-    const sourceValue = await source.locator("option").nth(1).getAttribute("value");
-    await source.selectOption(sourceValue);
+    await choosePickerOption(app, "cats-merge-source");
 
     await expect(app.getByTestId("cats-move-target")).toBeVisible();
     await pickTarget(app);
@@ -112,14 +102,11 @@ test.describe("merging categories", () => {
     const before = await app.locator('[data-testid^="cat-menu-btn-"]').count();
     expect(before).toBeGreaterThan(1);
 
-    const source = app.getByTestId("cats-merge-source");
-    const sourceValue = await source.locator("option").nth(1).getAttribute("value");
-    const sourceName = (await source.locator("option").nth(1).innerText()).trim();
-    await source.selectOption(sourceValue);
+    const sourceName = await choosePickerOption(app, "cats-merge-source");
 
     await pickTarget(app);
     // The preview only renders once BOTH categories are chosen, so it is the
-    // readiness signal for the confirm. Clicking straight after selectOption
+    // readiness signal for the confirm. Clicking straight after choosing
     // races the selection across the wasm boundary and confirms an empty target.
     await expect(app.getByTestId("cats-merge-preview")).toBeVisible();
     await app.getByTestId("cats-move-confirm").click();
@@ -143,13 +130,10 @@ test.describe("merging categories", () => {
 
   test("the merge is durable, not just a repaint", async ({ app }) => {
     await openMergePanel(app);
-    const source = app.getByTestId("cats-merge-source");
-    const sourceValue = await source.locator("option").nth(1).getAttribute("value");
-    const sourceName = (await source.locator("option").nth(1).innerText()).trim();
-    await source.selectOption(sourceValue);
+    const sourceName = await choosePickerOption(app, "cats-merge-source");
     await pickTarget(app);
     // The preview only renders once BOTH categories are chosen, so it is the
-    // readiness signal for the confirm. Clicking straight after selectOption
+    // readiness signal for the confirm. Clicking straight after choosing
     // races the selection across the wasm boundary and confirms an empty target.
     await expect(app.getByTestId("cats-merge-preview")).toBeVisible();
     await afterSaved(app, async () => {

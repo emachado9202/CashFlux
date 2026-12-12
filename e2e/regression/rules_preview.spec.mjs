@@ -1,7 +1,7 @@
 // rules_preview.spec.mjs — rule preview: the affected-transactions disclosure
 // behind each rule's count, and the retroactive-vs-future-only choice at
 // creation (apply-to-existing checkbox → precedence-honouring backfill).
-import { test, expect, nav } from "./fixtures.mjs";
+import { test, expect, nav, choosePicker } from "./fixtures.mjs";
 
 test.describe("rules: affected-transactions preview + retroactive choice", () => {
   test("clicking a rule's count expands the matched transactions", async ({ app }) => {
@@ -29,9 +29,8 @@ test.describe("rules: affected-transactions preview + retroactive choice", () =>
     // precedence-honouring backfill only claims first-match transactions, so a
     // phrase an earlier rule owns would (correctly) apply to zero.
     await form.getByLabel(/match text/i).fill("trattoria");
-    const category = form.getByLabel(/category to assign/i);
-    await category.selectOption({ index: 1 });
-    const chosen = (await category.locator("option:checked").innerText()).trim();
+    const category = form.getByTestId("rule-add-category-select");
+    const chosen = (await choosePicker(app, category, (o) => o.value !== "")).name;
     // The charges are filed under Dining already, so the ledger can only show the
     // chosen category if the backfill wrote it.
     expect(chosen).not.toMatch(/dining|choose/i);

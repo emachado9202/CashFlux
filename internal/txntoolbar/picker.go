@@ -5,51 +5,12 @@ package txntoolbar
 import (
 	"github.com/monstercameron/CashFlux/internal/txnfilter"
 	"sort"
-	"strings"
 )
 
-// PickerOption describes a category, owner, or create-new choice.
+// PickerOption is one choice of the bulk bar's person picker.
 type PickerOption struct {
 	Value, Label string
 	Create       bool
-}
-
-// PickerOptions searches assignment choices, with an optional create-new choice.
-func PickerOptions(options []PickerOption, query string, create bool, label func(string) string) []PickerOption {
-	needle := strings.ToLower(strings.TrimSpace(query))
-	result := make([]PickerOption, 0, len(options))
-	for _, option := range options {
-		if option.Value != "" && (needle == "" || strings.Contains(strings.ToLower(option.Label), needle)) {
-			result = append(result, option)
-		}
-	}
-	if create && needle != "" && len(result) == 0 {
-		result = append(result, PickerOption{Value: "__create_category__", Label: label(strings.TrimSpace(query)), Create: true})
-	}
-	return result
-}
-
-// PickerIndex clamps an invalid cursor or moves it one step with wraparound.
-func PickerIndex(index, count, step int) int {
-	if count <= 0 {
-		return 0
-	}
-	if index < 0 || index >= count {
-		index = 0
-	}
-	if step < 0 {
-		if index == 0 {
-			return count - 1
-		}
-		return index - 1
-	}
-	if step > 0 {
-		if index == count-1 {
-			return 0
-		}
-		return index + 1
-	}
-	return index
 }
 
 // SelectionIDs returns a deterministic selection key list. Map membership is

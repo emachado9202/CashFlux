@@ -3,8 +3,7 @@
 package i18n
 
 var v5formKeys = Catalog{
-	"common.saving":           "Saving…",
-	"v5form.splitNewCategory": "New category…",
+	"common.saving": "Saving…",
 }
 
 func init() {

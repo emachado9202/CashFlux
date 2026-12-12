@@ -8,9 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
+	"github.com/monstercameron/CashFlux/internal/rules"
 	"github.com/monstercameron/CashFlux/internal/uistate"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -27,15 +30,13 @@ func TestSplitLineNewCategoryCreatesIntoOpeningLine(t *testing.T) {
 	var saved domain.Transaction
 	f := render.New(t)
 	pickerFixtureTarget(t, f)
-	f.Render(ui.CreateElement(SplitEditor, splitEditorProps{
+	f.Render(sh.Body(ui.CreateElement(SplitEditor, splitEditorProps{
 		Txn: txn, Categories: app.Categories(), OnSave: func(updated domain.Transaction) { saved = updated },
-	}))
-	byTestID(f, "select", "split-cat-1").Change(splitNewCategoryOption)
-	f.Stabilize()
+	})))
+	sharedPickerCreate(t, f, "split-cat-1", "New split category")
 	if byTestID(f, "div", "catpick") == nil {
 		t.Fatal("split line New category did not open CategoryPicker")
 	}
-	byTestID(f, "input", "catpick-search").Input("New split category")
 	byTestID(f, "button", "catpick-create").Click()
 	f.Stabilize()
 	if byTestID(f, "div", "catpick") != nil {
@@ -138,23 +139,31 @@ func TestRuleFormNewCategoryAndKindFilteredPaths(t *testing.T) {
 	if !foundRule {
 		t.Fatal("rule form did not persist the category assignment")
 	}
-	for _, opt := range categorySelectOptions(app.Categories(), "") {
-		if opt.Value == "c-salary" {
-			t.Fatal("an income category appeared in the default expense category list")
-		}
-	}
-	income := categorySelectOptions(app.Categories(), "c-salary")
-	foundIncome := false
-	for _, opt := range income {
-		if opt.Value == "c-salary" {
-			foundIncome = true
-			if opt.Label != "Salary" {
-				t.Fatalf("income category label = %q, want full-path label Salary", opt.Label)
+	cats := app.Categories()
+	offeredIDs := func(conds []rules.RuleCondition) map[string]bool {
+		out := map[string]bool{}
+		for _, o := range categorypicker.Options(cats, ruleOfferedCategories(cats, conds), categorypicker.KindHeading) {
+			if !o.Disabled {
+				out[o.Value] = true
 			}
 		}
+		return out
 	}
-	if !foundIncome {
-		t.Fatal("selecting an income category did not retain its kind-filtered option")
+	flow := func(v string) []rules.RuleCondition {
+		return []rules.RuleCondition{{Field: rules.ConditionFieldFlow, Op: rules.ConditionOpEquals, Value: v}}
+	}
+	// #187: with no direction condition a rule may assign either kind.
+	if all := offeredIDs(nil); !all["c-salary"] || !all["c-auto"] {
+		t.Fatalf("a rule without a direction must offer income and spending categories, got %v", all)
+	}
+	if in := offeredIDs(flow("inflow")); !in["c-salary"] || in["c-auto"] {
+		t.Fatalf("an inflow rule must offer only income categories, got %v", in)
+	}
+	if out := offeredIDs(flow("outflow")); out["c-salary"] || !out["c-auto"] {
+		t.Fatalf("an outflow rule must offer only spending categories, got %v", out)
+	}
+	if got := categorypicker.SelectedLabel(cats, "c-salary", ""); got != "Salary" {
+		t.Fatalf("income category label = %q, want Salary", got)
 	}
 }
 

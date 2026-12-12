@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/catsuggest"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
@@ -30,6 +31,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/txnclassify"
 	"github.com/monstercameron/CashFlux/internal/txnfilter"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
+	"github.com/monstercameron/CashFlux/internal/ui/tw"
 	"github.com/monstercameron/CashFlux/internal/uistate"
 	"github.com/monstercameron/GoWebComponents/v8/css"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
@@ -572,7 +574,7 @@ func reviewSurfaceReady(_ struct{}) ui.Node {
 
 func (c *reviewController) singleArgs() reviewSingleArgs {
 	return reviewSingleArgs{App: c.app, Index: c.idx, Row: c.card.Row, Txn: c.card.Txn,
-		CatFor: c.catFor, PickCategory: func(event ui.Event) { c.setManual(c.card.Row.Group.Key, event.GetValue()) },
+		CatFor: c.catFor, PickCategory: func(id string) { c.setManual(c.card.Row.Group.Key, id) },
 		Confirm: c.confirm, Skip: c.skip, Dismiss: c.dismiss,
 		NewCat: func() {
 			if c.card.Row.Group.Key != "" {
@@ -906,7 +908,8 @@ type reviewSingleArgs struct {
 	CatFor func(reviewRow) string
 	// Each child registers its plain callbacks at stable hook positions.
 	Confirm, Skip, Dismiss, NewCat, CancelAll func()
-	ToCategories, ToRules, PickCategory       func(ui.Event)
+	ToCategories, ToRules                     func(ui.Event)
+	PickCategory                              func(string)
 	Notice                                    string
 	Prefs                                     prefs.Prefs
 	// C653: the commit scope, the size of the merchant group behind this card, and
@@ -964,23 +967,24 @@ func reviewSingleAssignment(a reviewSingleArgs) ui.Node {
 	row, notice := a.Row, a.Notice
 	canCategorize := reviewqueue.CanAssignCategory(a.Txn)
 	catFor := a.CatFor
-	selArgs := []any{css.Class("field"), Attr("data-testid", "review-category-select"),
-		Attr("aria-label", uistate.T("review.categoryLabel")), OnChange(a.PickCategory)}
-	if !canCategorize {
-		selArgs = append(selArgs, Attr("disabled", "disabled"))
-	}
-	selArgs = append(selArgs, categorySelectNodes(a.App.Categories(), reviewview.Kind(a.Txn), a.CatFor(a.Row))...)
+	categories := a.App.Categories()
+	catPicker := categorypicker.Picker(categorypicker.Props{
+		ID: "review-category-select", TestID: "review-category-select", Label: uistate.T("review.categoryLabel"),
+		Categories: categories, Offered: categorypicker.OfKind(categories, reviewview.Kind(a.Txn)),
+		Selected: catFor(row), ClearLabel: uistate.T("review.choose"), Disabled: !canCategorize,
+		OnChange: a.PickCategory,
+	})
 
 	return Div(css.Class("rvs-assign"),
 		Div(css.Class("rvw-assign-label"), uistate.T("review.categoryLabel")),
 		Div(css.Class("rvs-assign-row"),
-			Select(selArgs...),
+			Div(css.Class(tw.Flex1, tw.MinW0), catPicker),
 			// C556: the single card's own escape hatch to a category that does
 			// not exist yet. The control was written and wired months ago and
 			// simply never rendered here, so creating "Housing › Home
 			// maintenance" mid-review meant leaving Review, visiting Categories,
 			// returning to Transactions and reopening the queue. A button, not a
-			// <select> sentinel, for the reason catSelectNew documents.
+			// sentinel option, for the reason catSelectNew documents.
 			buttonWithDisabled(!canCategorize, []any{
 				css.Class("btn btn-sm rvs-newcat"), Type("button"),
 				Attr("data-testid", "review-new-category"),

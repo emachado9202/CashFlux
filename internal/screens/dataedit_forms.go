@@ -16,6 +16,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/categorytree"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -321,17 +322,6 @@ func CategoryEditForm(props CategoryEditFormProps) ui.Node {
 		return P(css.Class("empty"), uistate.T("common.notReady"))
 	}
 
-	// Parent options: same-kind categories except this one (prevents self-parenting).
-	var sameKind []domain.Category
-	for _, cc := range cats {
-		if string(cc.Kind) == kindS.Get() && cc.ID != c.ID {
-			sameKind = append(sameKind, cc)
-		}
-	}
-	parentOpts := []uiw.SelectOption{{Value: "", Label: uistate.T("categories.noParent")}}
-	for _, f := range categorytree.Flatten(sameKind) {
-		parentOpts = append(parentOpts, uiw.SelectOption{Value: f.Category.ID, Label: uiw.IndentLabel(f.Depth) + f.Category.Name})
-	}
 	kindOpts := []uiw.SelectOption{
 		{Value: string(domain.KindExpense), Label: uistate.T("category.expense")},
 		{Value: string(domain.KindIncome), Label: uistate.T("category.income")},
@@ -349,11 +339,15 @@ func CategoryEditForm(props CategoryEditFormProps) ui.Node {
 				AriaLabel: uistate.T("categories.kindAria"),
 			})),
 		labeledField(uistate.T("categories.parent"),
-			uiw.SelectInput(uiw.SelectInputProps{
-				Options:   parentOpts,
-				Selected:  parentS.Get(),
-				OnChange:  func(v string) { parentS.Set(v) },
-				AriaLabel: uistate.T("categories.parent"),
+			// A category cannot sit under itself or anything nested beneath it.
+			categorypicker.Picker(categorypicker.Props{
+				ID:         "cat-edit-parent-" + c.ID,
+				Label:      uistate.T("categories.parent"),
+				Categories: cats,
+				Offered:    categorytree.ParentCandidates(cats, c.ID, domain.CategoryKind(kindS.Get())),
+				Selected:   parentS.Get(),
+				OnChange:   func(id string) { parentS.Set(id) },
+				ClearLabel: uistate.T("categories.noParent"),
 			})),
 		labeledField(uistate.T("categories.color"),
 			Input(css.Class("color-input"), Type("color"), Attr("title", uistate.T("categories.color")), Attr("aria-label", uistate.T("categories.color")), OnInput(onColor), uiw.FieldValue(colorS.Get()))),
@@ -540,11 +534,14 @@ func RuleEditForm(props RuleEditFormProps) ui.Node {
 		labeledField(uistate.T("rules.matchFieldLabel"),
 			Input(css.Class("field"), Attr("id", "rule-edit-"+r.ID), Type("text"), Attr("aria-label", uistate.T("rules.matchFieldLabel")), Placeholder(uistate.T("rules.matchPlaceholder")), OnInput(onMatch), uiw.FieldValue(matchS.Get()))),
 		labeledField(uistate.T("rules.categoryFieldLabel"),
-			uiw.SelectInput(uiw.SelectInputProps{
-				Options:   categorySelectOptions(cats, catS.Get()),
-				Selected:  catS.Get(),
-				OnChange:  func(v string) { catS.Set(v) },
-				AriaLabel: uistate.T("rules.categoryFieldLabel"),
+			categorypicker.Picker(categorypicker.Props{
+				ID:          "rule-edit-category-" + r.ID,
+				Label:       uistate.T("rules.categoryFieldLabel"),
+				Categories:  cats,
+				Selected:    catS.Get(),
+				OnChange:    func(id string) { catS.Set(id) },
+				ClearLabel:  uistate.T("rules.chooseCategory"),
+				GroupByKind: true,
 			})),
 		labeledField(uistate.T("rules.tagsFieldLabel"),
 			Input(css.Class("field"), Type("text"), Attr("aria-label", uistate.T("rules.tagsFieldLabel")), Placeholder(uistate.T("rules.tagsPlaceholder")), OnInput(onTags), uiw.FieldValue(tagsS.Get()))),

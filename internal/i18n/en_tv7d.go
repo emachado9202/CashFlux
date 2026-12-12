@@ -8,7 +8,6 @@ var tv7dKeys = Catalog{
 	"review.undoAvailable":           "Undo stays available",
 	"review.keyboardHintBulkPlain":   "j / k moves, Space selects, Enter marks reviewed, 1 for one at a time",
 	"review.keyboardHintSinglePlain": "j / k moves, Enter marks reviewed, s snoozes, d dismisses, b for several at once",
-	"transactions.newCategoryOption": "New category…",
 }
 
 func init() {

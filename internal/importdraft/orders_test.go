@@ -118,27 +118,6 @@ func TestOrderTextAndMagnitude(t *testing.T) {
 }
 
 func TestChoicesAndBrowserInputPolicies(t *testing.T) {
-	for _, current := range []string{"", "Food", "Unknown"} {
-		choices := CategoryChoices([]domain.Category{{Name: "Food"}}, current, translation)
-		if len(choices) != 2 && current != "Unknown" {
-			t.Fatal(choices)
-		}
-		selected := 0
-		for _, choice := range choices {
-			if choice.Selected {
-				selected++
-				if choice.Value != current {
-					t.Fatal(choice)
-				}
-			}
-		}
-		if selected != 1 {
-			t.Fatal(choices)
-		}
-	}
-	if len(CategoryChoices(nil, "", translation)) != 1 {
-		t.Fatal("nil")
-	}
 	for _, selected := range []string{"", "-1", "0"} {
 		choices := ColumnChoices([]string{"", "Amount"}, selected, translation)
 		if len(choices) != 3 || choices[0].Selected != (selected != "0") || choices[1].Selected != (selected == "0") || choices[1].Label != "imb.columnSuffiximb.column00" {

@@ -13,6 +13,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/accountselect"
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/browserstore"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/extract"
@@ -311,14 +312,36 @@ type draftRowProps struct {
 	OnUpdate              func(int, extract.Row)
 }
 
-// draftCategoryOptions builds the draft-row category picker: a "no category" entry,
-// every existing category, and — when the AI's extracted category matches none of
-// them — the extracted value itself as a final option, so editing constrains to
-// real categories without silently dropping the AI's suggestion (C60).
-func draftCategoryOptions(cats []domain.Category, current string) []ui.Node {
-	return Map(importdraft.CategoryChoices(cats, current, uistate.T), func(choice importdraft.Choice) ui.Node {
-		return Option(Value(choice.Value), SelectedIf(choice.Selected), choice.Label)
-	})
+// draftExtractedCategoryID stands for a draft row's category name that matches
+// no existing category, such as one the AI read off a receipt.
+const draftExtractedCategoryID = "draft-extracted-category"
+
+// draftCategoryPick lays a draft row's category NAME onto the category picker,
+// which works with ids. It returns the categories to list and the id to select.
+// A name that matches no category is listed as a category of its own, so editing
+// constrains to real categories without silently dropping the AI's suggestion
+// (C60). When two categories share the name, the first is selected.
+func draftCategoryPick(cats []domain.Category, name string) ([]domain.Category, string) {
+	if name == "" {
+		return cats, ""
+	}
+	for _, c := range cats {
+		if c.Name == name {
+			return cats, c.ID
+		}
+	}
+	extracted := domain.Category{ID: draftExtractedCategoryID, Name: name}
+	return append(append([]domain.Category(nil), cats...), extracted), extracted.ID
+}
+
+// draftCategoryName is the category name a draft row stores for the picked id.
+func draftCategoryName(cats []domain.Category, id string) string {
+	for _, c := range cats {
+		if c.ID == id {
+			return c.Name
+		}
+	}
+	return ""
 }
 
 // DraftRow renders one extracted transaction in the review list. It can be edited
@@ -398,12 +421,16 @@ func draftRowEditor(v draftRowView) ui.Node {
 	onDate := ui.UseEvent(func(s string) { v.Date.Set(s) })
 	onDesc := ui.UseEvent(func(s string) { v.Desc.Set(s) })
 	onAmount := ui.UseEvent(func(s string) { v.Amount.Set(s) })
-	onCategory := ui.UseEvent(func(e ui.Event) { v.Category.Set(e.GetValue()) })
+	categories, selected := draftCategoryPick(v.Props.Categories, v.Category.Get())
 	return Div(css.Class("row-edit"), Attr("data-testid", "draft-review-row"),
 		Form(css.Class(importStatementColumns), Attr("data-testid", "draft-row-edit-form"), OnSubmit(v.Save),
 			Input(css.Class("field"), Attr("id", v.FieldID), Type("date"), Attr("aria-label", uistate.T("importux.date")), Disabled(v.Props.Disabled), OnInput(onDate), uiw.FieldValue(v.Date.Get())),
 			Input(css.Class("field"), Type("text"), Attr("aria-label", uistate.T("importux.description")), Disabled(v.Props.Disabled), Placeholder(uistate.T("documents.descPlaceholder")), OnInput(onDesc), uiw.FieldValue(v.Desc.Get())),
-			Select(css.Class("field"), Attr("aria-label", uistate.T("documents.categoryPlaceholder")), Disabled(v.Props.Disabled), OnChange(onCategory), draftCategoryOptions(v.Props.Categories, v.Category.Get())),
+			categorypicker.Picker(categorypicker.Props{
+				ID: "draft-category-" + v.Props.Row.ID, TestID: "draft-row-category", Label: uistate.T("documents.categoryPlaceholder"),
+				Categories: categories, Selected: selected, ClearLabel: uistate.T("transactions.noCategory"), Disabled: v.Props.Disabled,
+				OnChange: func(id string) { v.Category.Set(draftCategoryName(categories, id)) },
+			}),
 			Input(css.Class("field fig"), Type("text"), Attr("aria-label", uistate.T("importux.amount")), Disabled(v.Props.Disabled), Placeholder(uistate.T("documents.amountPlaceholder")), OnInput(onAmount), uiw.FieldValue(v.Amount.Get())),
 			Div(css.Class("draft-edit-actions"), Style(map[string]string{"grid-column": "1 / -1", "justify-content": "flex-end"}),
 				Button(css.Class("btn"), Type("button"), OnClick(v.Cancel), uistate.T("action.cancel")),

@@ -6,7 +6,7 @@
 // reads BOTH the control and the thing it claims to control, in the same moment
 // — that disagreement is the whole bug, and a test that reads only the label
 // would have passed against the broken build.
-import { test, expect, nav, openVia, settle, openAddTransaction, reloadApp } from "./fixtures.mjs";
+import { test, expect, nav, openVia, settle, openAddTransaction, reloadApp, pickerOptions, choosePicker } from "./fixtures.mjs";
 
 // The suite's pinned clock (fixtures.FIXED_NOW) is 2026-07-01, so "this month"
 // is July 2026 and the month before it is June 2026 everywhere below.
@@ -173,7 +173,7 @@ async function unassigned(app) {
 // that was never filed seeds it blank.
 async function categorizeFirstLine(app) {
   const cat = app.getByTestId("split-cat-0");
-  if (!(await cat.inputValue())) await cat.selectOption({ index: 2 });
+  if (/No category/i.test(await cat.textContent())) await choosePicker(app, cat, { index: 2 });
 }
 
 // finishSplit divides the whole charge across two complete lines.
@@ -183,7 +183,7 @@ async function finishSplit(app) {
   const rest = ((total - Math.floor(total / 2)) / 100).toFixed(2);
   await categorizeFirstLine(app);
   await app.getByTestId("split-amt-0").fill(half);
-  await app.getByTestId("split-cat-1").selectOption({ index: 1 });
+  await choosePicker(app, app.getByTestId("split-cat-1"), { index: 1 });
   await app.getByTestId("split-amt-1").fill(rest);
   await expect(app.getByTestId("split-remainder")).toHaveText(/^\s*balanced\s*$/i);
   return { half, rest };
@@ -399,15 +399,14 @@ test.describe("C561 — Bulk Categorize needs a real choice", () => {
     // Picking from the list is the commit: there is no separate verb that could be
     // fired with nothing chosen.
     await expect(app.getByTestId("bulk-apply-category")).toHaveCount(0);
-    await picker.click();
-    const options = app.getByTestId("bulk-category-picker-option");
-    await expect(options.first()).toBeVisible();
+    const options = await pickerOptions(app, picker);
+    expect(options.length).toBeGreaterThan(0);
     // The ticket's AC is about the DATA: nothing in the list can write a blank.
-    const blanks = (await options.allInnerTexts()).filter((t) => /^\s*(no category|category|choose a category)?\s*$/i.test(t));
+    const blanks = options.filter((o) => o.value === "" || /^\s*(no category|category|choose a category)?\s*$/i.test(o.name));
     expect(blanks, "the bulk category list offers a blank choice").toEqual([]);
     // Dismissing the list without picking changes nothing, and the selection survives.
-    await app.getByTestId("bulk-category-picker-search").press("Escape");
-    await expect(options).toHaveCount(0);
+    await app.locator("#bulk-category-picker-search").press("Escape");
+    await expect(app.locator("#bulk-category-picker-listbox")).toHaveCount(0);
     await expect(picker).toBeVisible();
     await expect.poll(() => cat.textContent(), { timeout: 5_000 }).toBe(before);
     // Clearing a category is a separate, named action rather than the default's job.
@@ -420,10 +419,7 @@ test.describe("C561 — Bulk Categorize needs a real choice", () => {
     const row = app.locator(String.raw`tr[data-testid^="txn-row-"]`).nth(4);
     await row.scrollIntoViewIfNeeded();
     await selectRow(app, row);
-    await app.getByTestId("bulk-category-picker").click();
-    const option = app.getByTestId("bulk-category-picker-option").first();
-    const chosen = (await option.innerText()).trim();
-    await option.click();
+    const chosen = (await choosePicker(app, app.getByTestId("bulk-category-picker"), { index: 0 })).name;
     // The toast states BOTH figures, so the commit is verifiable without re-reading rows.
     const toast = app.locator(".toast-msg").first();
     await expect(toast).toContainText(chosen);
@@ -597,7 +593,7 @@ test.describe("C566 — a split with an unfinished line is neither balanced nor 
     const total = await unassigned(app);
     await categorizeFirstLine(app);
     await app.getByTestId("split-amt-0").fill((total / 100).toFixed(2));
-    await app.getByTestId("split-cat-1").selectOption({ index: 1 });
+    await choosePicker(app, app.getByTestId("split-cat-1"), { index: 1 });
     await app.getByTestId("split-save").click();
     await expect(app.getByTestId("split-remainder")).toContainText(/add a category and amount to this row/i);
     await expect(app.getByTestId("split-editor").getByRole("alert")).toBeVisible();
@@ -877,7 +873,7 @@ test.describe("C569 — the ledger says it is re-sorting", () => {
 });
 
 test.describe("C570 — every category picker names the full path", () => {
-  test("bulk categorize lists qualified paths, sorted, behind a prompt", async ({ app }) => {
+  test("bulk categorize lists the category tree behind a prompt", async ({ app }) => {
     await nav(app, "/transactions");
     const row = app.locator(String.raw`tr[data-testid^="txn-row-"]`).nth(4);
     await row.scrollIntoViewIfNeeded();
@@ -886,32 +882,34 @@ test.describe("C570 — every category picker names the full path", () => {
     await selectRow(app, row);
     const picker = app.getByTestId("bulk-category-picker");
     await expect(picker).toHaveText("Category");
-    await picker.click();
-    const options = app.getByTestId("bulk-category-picker-option");
-    await expect(options.nth(1)).toBeVisible();
-    const opts = await options.allInnerTexts();
-    // A nested category shows its parent, so two leaves with the same name differ.
-    expect(opts.some((t) => t.includes(" > ")), `no qualified path in ${opts.slice(0, 8)}`).toBe(true);
-    expect(opts, "the bulk category list is not in order").toEqual([...opts].sort((a, b) => a.localeCompare(b)));
+    const opts = await pickerOptions(app, picker);
+    // A nested category names its parents beside it, so two leaves with the same
+    // name differ, and it sits right under its parent (tree order).
+    const nested = opts.filter((o) => o.path);
+    expect(nested.length, `no sub-category shows its parent in ${JSON.stringify(opts.slice(0, 8))}`).toBeGreaterThan(0);
+    for (const child of nested) {
+      const at = opts.indexOf(child);
+      const parent = child.path.split(" > ").pop();
+      expect(opts.slice(0, at).some((o) => o.name === parent), `${child.name} is not listed under ${parent}`).toBe(true);
+    }
+    await app.keyboard.press("Escape");
   });
 
-  test("the split editor lists qualified paths", async ({ app }) => {
+  test("the split editor names each sub-category's parents", async ({ app }) => {
     await nav(app, "/transactions");
     const row = await openRowMenu(app);
     await clickRowMenuItem(app, row, "txn-split-open");
-    const opts = await app.evaluate(() =>
-      [...document.querySelectorAll('[data-testid="split-cat-1"] option')].map((o) => o.text),
-    );
-    expect(opts.some((t) => t.includes(" > "))).toBe(true);
+    const opts = await pickerOptions(app, app.getByTestId("split-cat-1"));
+    expect(opts.some((o) => o.path)).toBe(true);
+    await app.keyboard.press("Escape");
   });
 
-  test("quick-add lists qualified paths", async ({ app }) => {
+  test("quick-add names each sub-category's parents", async ({ app }) => {
     await nav(app, "/transactions");
     await openAddTransaction(app, app.getByTestId("txn-add-amount"));
-    const opts = await app.evaluate(() =>
-      [...document.querySelectorAll('[data-testid="txn-add-category"] option')].map((o) => o.text),
-    );
-    expect(opts.some((t) => t.includes(" > "))).toBe(true);
+    const opts = await pickerOptions(app, app.getByTestId("txn-add-category"));
+    expect(opts.some((o) => o.path)).toBe(true);
+    await app.keyboard.press("Escape");
   });
 });
 

@@ -13,6 +13,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/splitdraft"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -85,14 +86,15 @@ func TestCSSplitContentComponent(t *testing.T) {
 				p.FooterFormID = SplitModalFormID
 			}
 			f := render.New(t)
-			f.Render(ui.CreateElement(splitEditorContent, splitEditorContentProps{Editor: p, Draft: draft,
+			p.Categories = []domain.Category{{ID: "food", Name: "Food", Kind: domain.KindExpense}}
+			f.Render(sh.Body(ui.CreateElement(splitEditorContent, splitEditorContentProps{Editor: p, Draft: draft,
 				Change: func(a splitdraft.Action) { actions = append(actions, a) },
 				Save:   func() { saved = true }, Clear: func() { cleared = true }, Cancel: func() { canceled = true },
-			}))
+			})))
 			if !strings.Contains(f.Text(), "Add at least two categories") || byTestID(f, "p", "split-label-who") == nil {
 				t.Fatal("content lost error/owner rendering")
 			}
-			byTestID(f, "select", "split-cat-0").Change("food")
+			chooseSharedPickerOption(t, f, "split-cat-0", "food")
 			byTestID(f, "input", "split-amt-0").Input("0.50")
 			byTestID(f, "select", "split-owner-0").Change("m")
 			byTestID(f, "button", "split-remove-1").Click()

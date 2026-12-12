@@ -10,14 +10,13 @@
 package screens
 
 import (
-	"sort"
+	"strconv"
 	"strings"
 
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
-	"github.com/monstercameron/CashFlux/internal/categorytree"
-	"github.com/monstercameron/CashFlux/internal/catname"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -34,54 +33,12 @@ import (
 // app-wide and with ONE separator; this file's private " › " was the second
 // convention that made Review and the ledger disagree.
 
-// catOption is one row of the category list: a real category with its display
-// path and depth.
-type catOption struct {
-	ID    string
-	Path  string
-	Depth int
-	Kind  domain.CategoryKind
-}
-
-// categoryOptions flattens the tree into display order (parent before children),
-// filtered to kind. Sorted deterministically by categorytree.Flatten.
-func categoryOptions(cats []domain.Category, kind domain.CategoryKind) []catOption {
-	// C619: one naming rule for the whole app. This used to qualify EVERY nested
-	// category ("Transportation › Gas") while the ledger showed the bare leaf
-	// ("Gas"), so the same category read as two different things depending on the
-	// screen — and with a different separator than catname.Path used elsewhere.
-	// catname.Label qualifies only when the leaf name is genuinely ambiguous, so
-	// the label now depends on the DATA rather than on which surface is asking.
-	out := make([]catOption, 0, len(cats))
-	for _, f := range categorytree.Flatten(cats) {
-		if f.Category.Kind != kind {
-			continue
-		}
-		out = append(out, catOption{
-			ID: f.Category.ID, Path: catname.Label(cats, f.Category),
-			Depth: f.Depth, Kind: f.Category.Kind,
-		})
-	}
-	return out
-}
-
 // catSelectNew is the signal a row sends to open the picker. It is NOT an option
 // inside the select: a <select> is a controlled input the browser also mutates,
 // so a sentinel option could be committed as the element's live value and left
 // displayed as though it were a category. The escape hatch is a separate button,
 // which cannot be selected by accident.
 const catSelectNew = "__new__"
-
-// categorySelectNodes renders the <option> set for an inline category select:
-// every category as a full path, then the create escape hatch. Used by the bulk
-// rows, where switching a category must not cost a trip through a modal.
-func categorySelectNodes(cats []domain.Category, kind domain.CategoryKind, selected string) []any {
-	out := []any{Option(Value(""), SelectedIf(selected == ""), uistate.T("review.choose"))}
-	for _, o := range categoryOptions(cats, kind) {
-		out = append(out, Option(Value(o.ID), SelectedIf(selected == o.ID), o.Path))
-	}
-	return out
-}
 
 // CreateCategory makes a category, optionally nested under an existing parent,
 // and returns its id. Kind is inherited from the parent when there is one, so a
@@ -118,7 +75,8 @@ type CategoryPickerProps struct {
 	Kind domain.CategoryKind
 	// Selected is the currently chosen category id, if any.
 	Selected string
-	// InitialQuery pre-fills the search field when the picker mounts.
+	// InitialQuery pre-fills the search field when the picker mounts, and replaces it
+	// whenever it changes.
 	InitialQuery string
 	// ContextSummary optionally shows the transaction being categorized above
 	// the search and create controls so users keep context while picking.
@@ -161,6 +119,12 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 	_ = uistate.UseDataRevision().Get()
 
 	query := ui.UseState(props.InitialQuery)
+	// A new InitialQuery replaces the search text, so a caller that opens the panel and then
+	// hands it the typed name in a later render still pre-fills it.
+	ui.UseEffect(func() func() {
+		query.Set(props.InitialQuery)
+		return nil
+	}, props.InitialQuery)
 	parentID := ui.UseState("")
 	creditSpending := ui.UseState(false)
 	activeKind := props.Kind
@@ -169,7 +133,6 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 	}
 
 	onQuery := ui.UseEvent(func(v string) { query.Set(v) })
-	onParent := ui.UseEvent(func(e ui.Event) { parentID.Set(e.GetValue()) })
 	onToggleRefund := ui.UseEvent(Prevent(func() {
 		creditSpending.Set(!creditSpending.Get())
 		parentID.Set("")
@@ -199,34 +162,20 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 		}
 	})
 
-	q := strings.ToLower(strings.TrimSpace(query.Get()))
-	all := categoryOptions(app.Categories(), activeKind)
-	matches := make([]catOption, 0, len(all))
-	for _, o := range all {
-		if q == "" || strings.Contains(strings.ToLower(o.Path), q) {
-			matches = append(matches, o)
-		}
-	}
+	// The list is the shared category tree (categorypicker.Options): A to Z,
+	// each sub-category indented with its parents' path beside it, and the
+	// search matches that path, so typing a parent's name finds its children.
+	allCats := app.Categories()
+	ofKind := categorypicker.OfKind(allCats, activeKind)
+	matches := uiw.FilterPickerOptions(categorypicker.Options(allCats, ofKind, nil), query.Get())
 
-	// Parent choices for the create block: top-level categories of this kind, so
-	// the tree stays two deep and legible.
-	parents := make([]domain.Category, 0)
-	for _, c := range app.Categories() {
-		if c.ParentID == "" && c.Kind == activeKind {
-			parents = append(parents, c)
-		}
-	}
-	// C544: catname.Less, not a raw byte compare — a byte compare is
-	// case-sensitive ("Zoo" before "apple") and non-natural ("Item 10" before
-	// "Item 9"), so this select disagreed with every other category list.
-	sort.SliceStable(parents, func(i, j int) bool { return catname.Less(parents[i].Name, parents[j].Name) })
-	parentOpts := []any{css.Class("field"), Attr("data-testid", "catpick-parent"),
-		Attr("aria-label", uistate.T("catpick.parentLabel")), OnChange(onParent),
-		Option(Value(""), SelectedIf(parentID.Get() == ""), uistate.T("catpick.topLevel"))}
-	for _, p := range parents {
-		parentOpts = append(parentOpts, Option(Value(p.ID), SelectedIf(parentID.Get() == p.ID),
-			uistate.T("catpick.inside", p.Name)))
-	}
+	// Where a new category goes: top level, or inside any category of this kind
+	// at any depth, picked from the same tree.
+	parentPicker := categorypicker.Picker(categorypicker.Props{
+		ID: "catpick-parent", Label: uistate.T("catpick.parentLabel"), TestID: "catpick-parent",
+		Categories: allCats, Offered: ofKind, Selected: parentID.Get(),
+		OnChange: func(id string) { parentID.Set(id) }, ClearLabel: uistate.T("catpick.topLevel"),
+	})
 
 	typed := strings.TrimSpace(query.Get())
 	dismiss := func() {
@@ -272,12 +221,12 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 			),
 			Div(css.Class("catpick-list"),
 				If(len(matches) == 0, P(css.Class("catpick-empty"), uistate.T("catpick.noMatch", typed))),
-				MapKeyed(matches, func(o catOption) any { return o.ID }, func(o catOption) ui.Node {
+				MapKeyed(matches, func(o uiw.PickerOption) any { return o.Value }, func(o uiw.PickerOption) ui.Node {
 					// Own component: its OnClick hook must never be registered
 					// inside a variable-length loop (the framework's top gotcha).
 					return ui.CreateElement(catPickRow, catPickRowProps{
-						ID: o.ID, Path: o.Path, Depth: o.Depth,
-						Selected: o.ID == props.Selected, OnPick: props.OnPick,
+						ID: o.Value, Name: o.Label, Parents: o.Secondary, Depth: o.Depth, Disabled: o.Disabled,
+						Selected: o.Value == props.Selected, OnPick: props.OnPick,
 					})
 				}),
 			),
@@ -285,7 +234,7 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 				Div(css.Class("catpick-make"), Attr("data-testid", "catpick-make"),
 					Div(css.Class("catpick-make-t"), uistate.T("catpick.makeTitle", typed)),
 					Div(css.Class("catpick-make-row"),
-						Select(parentOpts...),
+						parentPicker,
 						Button(css.Class("btn btn-primary btn-sm"), Type("button"),
 							Attr("data-testid", "catpick-create"), OnClick(create),
 							createLabel),
@@ -299,11 +248,15 @@ func categoryPickerComponent(componentProps categoryPickerComponentProps) ui.Nod
 	}, "catpick-surface", target)
 }
 
-// catPickRowProps drives one selectable category row.
+// catPickRowProps drives one selectable category row: its name, the path of
+// its parents ("" for a top-level category) and its depth in the tree. A
+// disabled row is a parent shown only to hold its sub-categories.
 type catPickRowProps struct {
 	ID       string
-	Path     string
+	Name     string
+	Parents  string
 	Depth    int
+	Disabled bool
 	Selected bool
 	OnPick   func(string)
 }
@@ -312,7 +265,7 @@ type catPickRowProps struct {
 // handler is registered at a stable hook position.
 func catPickRow(props catPickRowProps) ui.Node {
 	pick := ui.UseEvent(func() {
-		if props.OnPick != nil {
+		if props.OnPick != nil && !props.Disabled {
 			props.OnPick(props.ID)
 		}
 	})
@@ -323,6 +276,20 @@ func catPickRow(props catPickRowProps) ui.Node {
 	if props.Selected {
 		cls += " is-sel"
 	}
+	// Each level indents one step, so the tree reads at any depth; the parents'
+	// path says where the category lives even in a filtered list.
 	return Button(css.Class(cls), Type("button"), Attr("data-testid", "catpick-opt-"+props.ID),
-		OnClick(pick), props.Path)
+		Attr("data-depth", props.Depth), Disabled(props.Disabled),
+		Style(map[string]string{"padding-left": catPickIndent(props.Depth)}),
+		OnClick(pick), Span(css.Class("catpick-opt-name"), props.Name),
+		If(props.Parents != "", Span(css.Class("catpick-opt-path"), props.Parents)))
+}
+
+// catPickIndent is the left padding of a row at depth: the row's base padding
+// plus one step per level.
+func catPickIndent(depth int) string {
+	if depth <= 0 {
+		return "var(--space-3)"
+	}
+	return "calc(var(--space-3) + " + strconv.Itoa(depth) + " * var(--space-5))"
 }

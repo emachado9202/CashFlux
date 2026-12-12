@@ -135,7 +135,7 @@ func TestCategoryPickersUseQualifiedPaths(t *testing.T) {
 	}
 	if len(offenders) > 0 {
 		t.Errorf("flat category picker(s) listing bare leaf names: %v.\n"+
-			"Use screens.CategoryPickOptions (catname.Path + natural order) so duplicate leaf "+
+			"Use categorypicker.Picker (tree order, parents shown) so duplicate leaf "+
 			"names are distinguishable everywhere a charge gets filed (C570).", offenders)
 	}
 }

@@ -577,9 +577,9 @@ func registerUIComponents() {
 		gap("var(--space-2) var(--space-3)"),
 	)
 
-	// Account pickers replace native selects, so their trigger keeps the select's
-	// look: the same height, padding, border and a chevron at the end.
-	rule(".cf-account-picker",
+	// Account and category pickers replace native selects, so their trigger keeps
+	// the select's look: the same height, padding, border and a chevron at the end.
+	rule(".cf-account-picker, .cf-category-picker",
 		minHeight("44px"),
 		padding("var(--space-2) var(--space-3)"),
 		background("var(--bg-elev)"),
@@ -589,13 +589,13 @@ func registerUIComponents() {
 		textAlign("left"),
 		cursor("pointer"),
 	)
-	rule(".cf-account-picker::after",
+	rule(".cf-account-picker::after, .cf-category-picker::after",
 		content("\"▾\""),
 		marginLeft("auto"),
 		color("var(--text-dim)"),
 		lineHeight("1"),
 	)
-	rule(".cf-account-picker:disabled",
+	rule(".cf-account-picker:disabled, .cf-category-picker:disabled",
 		opacity("0.6"),
 		cursor("not-allowed"),
 	)
@@ -653,6 +653,13 @@ func registerUIComponents() {
 	rule(".cf-picker-option:hover, .cf-picker-option[aria-selected=\"true\"]",
 		background("color-mix(in srgb, var(--accent) 16%, var(--bg-elev))"),
 		color("var(--text)"),
+	)
+	// A disabled option (a parent shown only to hold its sub-categories, or a
+	// category that is already taken) reads as unavailable and does not light up.
+	rule(".cf-picker-option[aria-disabled=\"true\"]",
+		color("var(--text-dim)"),
+		cursor("default"),
+		background("transparent"),
 	)
 	rule(".cf-picker-create",
 		background("color-mix(in srgb, var(--accent) 12%, var(--bg-elev))"),

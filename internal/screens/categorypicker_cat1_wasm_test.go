@@ -5,12 +5,12 @@
 package screens
 
 import (
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
+	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -34,26 +34,25 @@ func TestEditCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	f := render.New(t)
 	pickerFixtureTarget(t, f)
 	defer f.Cleanup()
-	f.Render(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{TxnID: txn.ID}))
-	selectNode := findByTestID(f, "select", "txn-edit-category")
-	if selectNode == nil || !strings.Contains(selectNode.Text(), "Home > Utilities") || strings.Contains(selectNode.Text(), "Pay") {
-		t.Fatalf("expense options should be kind-filtered and full-path: %#v / %q", selectNode, selectNode.Text())
+	f.Render(Body(ui.CreateElement(TransactionEditForm, TransactionEditFormProps{TxnID: txn.ID})))
+	values := sharedPickerValues(t, f, "txn-edit-category")
+	if !containsValue(values, "cat-utilities") || containsValue(values, "cat-income") {
+		t.Fatalf("expense options should be kind-filtered: %v", values)
 	}
 	findByTestID(f, "button", "txn-edit-direction-income").Click()
 	f.Stabilize()
-	selectNode = findByTestID(f, "select", "txn-edit-category")
-	if selectNode == nil || !strings.Contains(selectNode.Text(), "Pay") || strings.Contains(selectNode.Text(), "Groceries") || strings.Contains(selectNode.Text(), "Utilities") {
-		t.Fatalf("income options should refresh after switching direction: %q", selectNode.Text())
+	values = sharedPickerValues(t, f, "txn-edit-category")
+	if !containsValue(values, "cat-income") || containsValue(values, "cat-utilities") {
+		t.Fatalf("income options should refresh after switching direction: %v", values)
 	}
-	selectNode.Change(txnEditNewCategoryOption)
-	f.Stabilize()
+	sharedPickerCreate(t, f, "txn-edit-category", "Side work")
 	if findByTestID(f, "div", "catpick") == nil {
-		t.Fatal("New category option did not open CategoryPicker")
+		t.Fatal("creating from the picker did not open CategoryPicker")
 	}
-	findByTestID(f, "input", "catpick-search").Input("Side work")
-	f.Stabilize()
-	findByTestID(f, "select", "catpick-parent").Change("cat-income")
-	f.Stabilize()
+	if got := findByTestID(f, "input", "catpick-search").Attr("data-cf-value"); got != "Side work" {
+		t.Fatalf("create panel search = %q, want the name typed in the picker", got)
+	}
+	chooseSharedPickerOption(t, f, "catpick-parent", "cat-income")
 	findByTestID(f, "button", "catpick-create").Click()
 	f.Stabilize()
 	var created domain.Category
@@ -65,12 +64,7 @@ func TestEditCategoryPickerCreatesAndSelectsSubcategoryCAT1(t *testing.T) {
 	if created.ID == "" || created.ParentID != "cat-income" || created.Kind != domain.KindIncome {
 		t.Fatalf("created category = %#v, want an income child of cat-income", created)
 	}
-	selected := false
-	for _, option := range f.AllByTag("option") {
-		if option.Text() == "Pay > Side work" && option.Property("selected") == true {
-			selected = true
-		}
-	}
+	selected := f.ByID("txn-edit-category").Text() == "Pay > Side work"
 	if !selected {
 		t.Fatalf("new category %q is not selected in Edit", created.ID)
 	}

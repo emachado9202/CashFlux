@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/categorytree"
 	"github.com/monstercameron/CashFlux/internal/categoryview"
 	"github.com/monstercameron/CashFlux/internal/catmerge"
@@ -136,7 +137,9 @@ func Categories() ui.Node {
 			Span(uistate.T("categories.smartBtn")))
 	}
 
-	onReassignTo := ui.UseEvent(func(e ui.Event) { reassignTo.Set(e.GetValue()) })
+	// C549: "merge into a new category" is a button beside the target picker,
+	// so it is reachable without typing a name first.
+	onMergeIntoNew := ui.UseEvent(func() { reassignTo.Set(mergeNewSentinel) })
 	// C549: the name for a merge target that does not exist yet.
 	mergeNewName := state.UseAtom("categories:mergeNewName", "")
 	onMergeNewName := ui.UseEvent(func(e ui.Event) { mergeNewName.Set(e.GetValue()) })
@@ -182,10 +185,6 @@ func Categories() ui.Node {
 		errMsg.Set("")
 		bump()
 	}))
-	onMergeFrom := ui.UseEvent(func(e ui.Event) {
-		reassignID.Set(e.GetValue())
-		reassignTo.Set("")
-	})
 	mergeBtn := func() ui.Node {
 		return Button(css.Class("btn btn-tool", tw.InlineFlex, tw.ItemsCenter, tw.Gap15), Type("button"),
 			Attr("data-testid", "categories-merge"), Title(uistate.T("categories.mergeMenuTitle")),
@@ -450,36 +449,52 @@ func Categories() ui.Node {
 		fromPage := panelMerge.Get() && (rid == mergeAnySentinel || pickedFromPage.Get())
 		pickingSource := rid == mergeAnySentinel
 		target := catByID[rid]
-		opts := []ui.Node{Option(Value(""), SelectedIf(reassignTo.Get() == ""), uistate.T("categories.chooseCategory"))}
-		if panelMerge.Get() && !pickingSource {
-			// Merge only. Reassign-on-delete is about finding an existing home for
-			// data; offering to invent an empty one there would be a different
-			// operation wearing the same button.
-			opts = append(opts, Option(Value(mergeNewSentinel),
-				SelectedIf(reassignTo.Get() == mergeNewSentinel), uistate.T("categories.mergeIntoNew")))
+		merging := panelMerge.Get()
+		// Merge only: reassign-on-delete is about finding an existing home for
+		// data; offering to invent an empty one there would be a different
+		// operation wearing the same button.
+		offerNew := merging && !pickingSource
+		// Only same-kind targets: moving an expense category's data to an income
+		// category (or the reverse) is wrong and a data-integrity hazard (C63).
+		// The category being retired is never offered. Until a source is chosen
+		// there is no kind to match, so everything is offered.
+		targetSelected, targetPlaceholder := reassignTo.Get(), uistate.T("categories.chooseCategory")
+		if targetSelected == mergeNewSentinel {
+			targetSelected, targetPlaceholder = "", uistate.T("categories.mergeIntoNew")
 		}
-		for _, c := range cats {
-			// Only offer same-kind targets: reassigning an expense category's data to
-			// an income category (or vice versa) is semantically wrong and a
-			// data-integrity hazard (C63). Skip the category being retired. Until a
-			// source is chosen there is no kind to match, so everything is offered.
-			if c.ID == rid || (!pickingSource && c.Kind != target.Kind) {
-				continue
+		targetProps := categorypicker.Props{
+			ID:          "cats-move-target",
+			Categories:  cats,
+			Offered:     categorytree.MergeTargets(cats, rid),
+			Selected:    targetSelected,
+			OnChange:    func(id string) { reassignTo.Set(id) },
+			Placeholder: targetPlaceholder,
+			TestID:      "cats-move-target",
+		}
+		if offerNew {
+			targetProps.OnCreate = func(name string) {
+				reassignTo.Set(mergeNewSentinel)
+				mergeNewName.Set(name)
 			}
-			opts = append(opts, Option(Value(c.ID), SelectedIf(reassignTo.Get() == c.ID), c.Name))
 		}
 		// Source picker, shown only when the panel was opened from the page rather
 		// than from a specific category's row.
 		var sourcePicker ui.Node = Fragment()
 		if fromPage {
-			sopts := []ui.Node{Option(Value(mergeAnySentinel), SelectedIf(pickingSource), uistate.T("categories.mergeChooseSource"))}
-			for _, c := range cats {
-				sopts = append(sopts, Option(Value(c.ID), SelectedIf(rid == c.ID), c.Name))
+			sourceSelected := rid
+			if pickingSource {
+				sourceSelected = ""
 			}
-			sourcePicker = Select(css.Class("field"), Attr("data-testid", "cats-merge-source"),
-				Attr("aria-label", uistate.T("categories.mergeChooseSource")), OnChange(onMergeFrom), sopts)
+			sourcePicker = categorypicker.Picker(categorypicker.Props{
+				ID:          "cats-merge-source",
+				Label:       uistate.T("categories.mergeChooseSource"),
+				Categories:  cats,
+				Selected:    sourceSelected,
+				OnChange:    func(id string) { reassignID.Set(id); reassignTo.Set("") },
+				Placeholder: uistate.T("categories.mergeChooseSource"),
+				TestID:      "cats-merge-source",
+			})
 		}
-		merging := panelMerge.Get()
 		title := uistate.T("common.reassignTitle")
 		refs, refsErr := app.CategoryDeleteReferences(rid)
 		desc := uistate.T("calculation.unavailable")
@@ -495,6 +510,7 @@ func Categories() ui.Node {
 			desc = uistate.T("categories.mergeDesc")
 			confirmLabel = uistate.T("categories.mergeConfirm")
 		}
+		targetProps.Label = title
 		// The preview is computed by the SAME sweep that will run, so a promise of
 		// "128 transactions" cannot be contradicted by an apply that moves 131.
 		var preview ui.Node = Fragment()
@@ -512,8 +528,12 @@ func Categories() ui.Node {
 			// The consequence is stated ABOVE the button that causes it. Below, it
 			// is a receipt for a decision already made.
 			preview,
-			Form(css.Class("form-grid"), OnSubmit(confirmReassign),
-				Select(css.Class("field"), Attr("aria-label", title), Attr("data-testid", "cats-move-target"), OnChange(onReassignTo), opts),
+			Form(css.Class("form-grid"), Attr("data-testid", "cats-move-form"), OnSubmit(confirmReassign),
+				categorypicker.Picker(targetProps),
+				If(offerNew,
+					Button(css.Class("btn btn-tool"), Type("button"), Attr("data-testid", "cats-merge-new"),
+						Attr("aria-pressed", ariaBool(reassignTo.Get() == mergeNewSentinel)),
+						OnClick(onMergeIntoNew), uistate.T("categories.mergeIntoNew"))),
 				// C549: name the target when it does not exist yet. Kind and parent
 				// are inherited from the source, so there is nothing else to ask.
 				If(reassignTo.Get() == mergeNewSentinel,

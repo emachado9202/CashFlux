@@ -81,7 +81,7 @@ func TestCSQUICKFieldChildren(t *testing.T) {
 				t.Fatal(d)
 			}
 		}},
-		{"category", quickAddCategory, "txn-add-category", "select", "cq-food", true, func(t *testing.T, d txnform.QuickDraft) {
+		{"category", quickAddCategory, "txn-add-category", "button", "cq-food", true, func(t *testing.T, d txnform.QuickDraft) {
 			if d.CategoryID != "cq-food" {
 				t.Fatal(d)
 			}
@@ -108,6 +108,8 @@ func TestCSQUICKFieldChildren(t *testing.T) {
 				t.Fatalf("missing %s", tc.id)
 			}
 			switch {
+			case tc.id == "txn-add-category":
+				choosePickerValue(t, f, tc.id, tc.input)
 			case tc.tag == "button":
 				chooseQuickAddAccount(t, f, tc.id, tc.input)
 			case tc.change:

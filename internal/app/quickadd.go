@@ -14,6 +14,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/accountselect"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/id"
@@ -380,15 +381,13 @@ func quickAddDirection(p quickAddFieldsProps) uic.Node {
 }
 
 func quickAddCategory(p quickAddFieldsProps) uic.Node {
-	catOpts := []uic.Node{Option(Value(""), SelectedIf(p.Draft.CategoryID == ""), uistate.T("quickAdd.noCategory"))}
-	for _, o := range p.View.Categories {
-		catOpts = append(catOpts, Option(Value(o.Value), SelectedIf(p.Draft.CategoryID == o.Value), o.Label))
-	}
 	setCategory := func(category string) {
 		p.Change(func(d txnform.QuickDraft) txnform.QuickDraft { d.CategoryID = category; return d })
 	}
-	onCat := uic.UseEvent(func(e uic.Event) { setCategory(e.GetValue()) })
-	toggleNewCategory := uic.UseEvent(Prevent(func() { p.SetCategoryOpen(true) }))
+	// newName pre-fills the create panel with the name typed in the picker.
+	newName := uic.UseState("")
+	// The panel opens before the name is cleared; see OnCreate below for why the order matters.
+	toggleNewCategory := uic.UseEvent(Prevent(func() { p.SetCategoryOpen(true); newName.Set("") }))
 	catAssist := screens.SmartFieldAssist(uistate.LoadSmartSettings(), "qa-cat", p.View.CategorySuggestion, func() { setCategory(p.View.RuleCategoryID) })
 	learnedCatAssist := screens.SmartFieldAssist(uistate.LoadSmartSettings(), "qa-learned-cat", p.View.LearnedCategoryName, func() { setCategory(p.View.LearnedCategoryID) })
 	budgetImpact := screens.QuickAddBudgetImpactWithContext(p.App, p.Draft.CategoryID, p.View.ImpactMinor, p.View.Currency, p.Draft.Date)
@@ -396,14 +395,24 @@ func quickAddCategory(p quickAddFieldsProps) uic.Node {
 	return Div(css.Class("labeled-field", "txn-edit-category-field"),
 		Div(css.Class("txn-edit-category-label"), Span(css.Class("t-caption", tw.TextDim), uistate.T("quickAdd.category"))),
 		Div(css.Class("txn-cat-picker"),
-			Div(css.Class("txn-cat-row"), Select(css.Class("field"), Attr("data-testid", "txn-add-category"), Attr("aria-label", uistate.T("quickAdd.category")), OnChange(onCat), catOpts),
+			Div(css.Class("txn-cat-row"),
+				// The wrapper lets the picker fill the row beside the "+" button.
+				Div(css.Class("txn-cat-field", tw.Flex1, tw.MinW0), categorypicker.Picker(categorypicker.Props{
+					ID: "txn-add-category", TestID: "txn-add-category", Label: uistate.T("quickAdd.category"),
+					Categories: p.Source.Categories, Offered: categorypicker.OfKind(p.Source.Categories, p.View.CategoryKind),
+					Selected: p.Draft.CategoryID, ClearLabel: uistate.T("quickAdd.noCategory"), OnChange: setCategory,
+					// The parent's state is set before this field's own: GoWebComponents v8 drops an
+					// ancestor's update made in the same tick right after a descendant's.
+					OnCreate: func(name string) { p.SetCategoryOpen(true); newName.Set(name) },
+				})),
 				screens.TxnNewCategoryAction("txn-add-newcat-toggle", p.CategoryOpen, toggleNewCategory)),
 			catAssist, learnedCatAssist, budgetImpact,
 			If(p.CategoryOpen, uic.CreateElement(screens.CategoryPicker, screens.CategoryPickerProps{
-				Kind:     p.View.CategoryKind,
-				Selected: p.Draft.CategoryID,
-				OnPick:   func(categoryID string) { setCategory(categoryID); p.SetCategoryOpen(false) },
-				OnClose:  func() { p.SetCategoryOpen(false) },
+				Kind:         p.View.CategoryKind,
+				Selected:     p.Draft.CategoryID,
+				InitialQuery: newName.Get(),
+				OnPick:       func(categoryID string) { setCategory(categoryID); p.SetCategoryOpen(false) },
+				OnClose:      func() { p.SetCategoryOpen(false) },
 			})),
 		),
 	)

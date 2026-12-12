@@ -18,11 +18,11 @@ import (
 
 func TestR4SplitOpensWithoutErrorsAndShowsLiveRemainder(t *testing.T) {
 	f := render.New(t)
-	f.Render(ui.CreateElement(SplitEditor, splitEditorProps{
+	f.Render(Body(ui.CreateElement(SplitEditor, splitEditorProps{
 		Txn:          domain.Transaction{ID: "expense", CategoryID: "food", Amount: money.New(-6400, "USD")},
 		Categories:   []domain.Category{{ID: "food", Name: "Food", Kind: domain.KindExpense}, {ID: "home", Name: "Home", Kind: domain.KindExpense}},
 		FooterFormID: SplitModalFormID,
-	}))
+	})))
 
 	if strings.Contains(f.Text(), "Add at least two rows") || strings.Contains(f.Text(), "Finish or remove this split row") {
 		t.Fatalf("validation errors appeared before the user acted: %q", f.Text())
@@ -31,7 +31,7 @@ func TestR4SplitOpensWithoutErrorsAndShowsLiveRemainder(t *testing.T) {
 		t.Fatalf("initial remainder = %v, want Left to assign: $64.00", got)
 	}
 	byTestID(f, "input", "split-amt-0").Input("32.00")
-	byTestID(f, "select", "split-cat-1").Change("home")
+	chooseSharedPickerOption(t, f, "split-cat-1", "home")
 	byTestID(f, "input", "split-amt-1").Input("32.00")
 	f.Stabilize()
 	if got := byTestID(f, "span", "split-remainder"); got == nil || got.Text() != "Balanced" {
@@ -41,10 +41,10 @@ func TestR4SplitOpensWithoutErrorsAndShowsLiveRemainder(t *testing.T) {
 
 func TestR4SplitSaveValidatesAndLabelsColumns(t *testing.T) {
 	f := render.New(t)
-	f.Render(ui.CreateElement(SplitEditor, splitEditorProps{
+	f.Render(Body(ui.CreateElement(SplitEditor, splitEditorProps{
 		Txn:     domain.Transaction{ID: "expense", Amount: money.New(-6400, "USD")},
 		Members: []domain.Member{{ID: "member-1", Name: "Cam"}},
-	}))
+	})))
 	for id, want := range map[string]string{
 		"split-label-category": "Category",
 		"split-label-who":      "Who",
@@ -54,15 +54,15 @@ func TestR4SplitSaveValidatesAndLabelsColumns(t *testing.T) {
 			t.Errorf("column label %q = %v, want %q", id, got, want)
 		}
 	}
-	newCategoryOption := false
-	for _, option := range f.AllByTag("option") {
-		if option.Property("value") == splitNewCategoryOption && option.Text() == "New category…" {
-			newCategoryOption = true
-		}
+	f.ByID("split-cat-0").Dispatch("onkeydown", render.Event{Key: "ArrowDown"})
+	f.Stabilize()
+	f.ByID("split-cat-0-search").Input("Garden")
+	f.Stabilize()
+	if !f.ByID("split-cat-0-create").Exists() {
+		t.Error("the category picker does not offer to create a new category")
 	}
-	if !newCategoryOption {
-		t.Error("category select is missing the New category… option")
-	}
+	f.ByID("split-cat-0-search").Dispatch("onkeydown", render.Event{Key: "Escape"})
+	f.Stabilize()
 	byTestID(f, "button", "split-save").Click()
 	f.Stabilize()
 	if got := f.Text(); !strings.Contains(got, "Add at least two categories") {
@@ -84,19 +84,15 @@ func TestR4SplitCategoryOptionsMatchTransactionDirection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := render.New(t)
-			f.Render(ui.CreateElement(SplitEditor, splitEditorProps{
+			f.Render(Body(ui.CreateElement(SplitEditor, splitEditorProps{
 				Txn: domain.Transaction{Amount: money.New(tc.amount, "USD")}, Categories: categories,
-			}))
-			selectNode := byTestID(f, "select", "split-cat-0")
-			if selectNode == nil {
-				t.Fatal("category selector did not render")
+			})))
+			values := sharedPickerValues(t, f, "split-cat-0")
+			if !containsValue(values, tc.selected) {
+				t.Errorf("matching category missing from options: %v", values)
 			}
-			options := selectNode.Text()
-			if !strings.Contains(options, map[string]string{"expense": "Groceries", "income": "Paycheck"}[tc.selected]) {
-				t.Errorf("matching category missing from options: %q", options)
-			}
-			if strings.Contains(options, map[string]string{"expense": "Groceries", "income": "Paycheck"}[tc.excluded]) {
-				t.Errorf("wrong-kind category included in options: %q", options)
+			if containsValue(values, tc.excluded) {
+				t.Errorf("wrong-kind category included in options: %v", values)
 			}
 		})
 	}

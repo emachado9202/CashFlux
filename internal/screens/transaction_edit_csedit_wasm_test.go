@@ -69,22 +69,24 @@ func TestCSEDITCategoryChild(t *testing.T) {
 	defer f.Cleanup()
 	opened := 0
 	selected := ""
-	props := txnEditCategoryProps{Kind: domain.KindExpense, Options: []uiw.SelectOption{{Value: "food", Label: "Food"}, {Value: txnEditNewCategoryOption, Label: "New category…"}},
+	food := []domain.Category{{ID: "food", Name: "Food", Kind: domain.KindExpense}}
+	props := txnEditCategoryProps{Kind: domain.KindExpense, Categories: food, Offered: food,
 		OnOpen: func() { opened++ }, OnSelect: func(v string) { selected = v }, OnPick: func(string) {}, OnClose: func() {}}
-	f.Render(ui.CreateElement(txnEditCategory, props))
-	findByTestID(f, "select", "txn-edit-category").Change("food")
-	findByTestID(f, "select", "txn-edit-category").Change(txnEditNewCategoryOption)
+	f.Render(sh.Body(ui.CreateElement(txnEditCategory, props)))
+	chooseSharedPickerOption(t, f, "txn-edit-category", "food")
+	sharedPickerCreate(t, f, "txn-edit-category", "Snacks")
 	if selected != "food" || opened != 1 {
 		t.Fatal(selected, opened)
 	}
 	props.Open = true
-	f.Rerender(ui.CreateElement(txnEditCategory, props))
+	f.Rerender(sh.Body(ui.CreateElement(txnEditCategory, props)))
 	if findByTestID(f, "div", "catpick") == nil {
 		t.Fatal("picker did not open")
 	}
 	props.Open = false
-	f.Rerender(ui.CreateElement(txnEditCategory, props))
-	findByTestID(f, "select", "txn-edit-category").Change("food")
+	f.Rerender(sh.Body(ui.CreateElement(txnEditCategory, props)))
+	selected = ""
+	chooseSharedPickerOption(t, f, "txn-edit-category", "food")
 	if selected != "food" {
 		t.Fatal("category hook moved after picker close")
 	}

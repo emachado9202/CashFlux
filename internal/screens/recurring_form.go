@@ -12,6 +12,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/amountmath"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -80,7 +81,6 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 	onLabel := ui.UseEvent(func(v string) { labelS.Set(v) })
 	onAmount := ui.UseEvent(func(v string) { amountS.Set(v) })
 	onCadence := ui.UseEvent(func(e ui.Event) { cadenceS.Set(e.GetValue()) })
-	onCategory := ui.UseEvent(func(e ui.Event) { categoryS.Set(e.GetValue()) })
 	onDue := ui.UseEvent(func(v string) { dueS.Set(v) })
 
 	save := ui.UseEvent(Prevent(func() {
@@ -150,13 +150,11 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 	} {
 		cadenceOpts = append(cadenceOpts, Option(Value(string(c)), SelectedIf(cadenceS.Get() == string(c)), recurCadence(c)))
 	}
-	catOpts := []ui.Node{Option(Value(""), SelectedIf(categoryS.Get() == ""), uistate.T("recurring.noCategory"))}
 	var accounts []domain.Account
+	var categories []domain.Category
 	if app != nil {
 		accounts = app.Accounts()
-		for _, c := range app.Categories() {
-			catOpts = append(catOpts, Option(Value(c.ID), SelectedIf(categoryS.Get() == c.ID), c.Name))
-		}
+		categories = app.Categories()
 	}
 
 	return Div(css.Class("rec-modal"), Attr("data-testid", "recurring-form"),
@@ -196,8 +194,16 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 					TestID:     "rec-account",
 				})),
 			labeledField(uistate.T("recurring.categoryOptional"),
-				Select(css.Class("field"), Attr("aria-label", uistate.T("recurring.category")), Attr("data-testid", "rec-category"),
-					OnChange(onCategory), catOpts)),
+				categorypicker.Picker(categorypicker.Props{
+					GroupByKind: true,
+					ID:          "rec-category",
+					Label:       uistate.T("recurring.category"),
+					Categories:  categories,
+					Selected:    categoryS.Get(),
+					OnChange:    func(id string) { categoryS.Set(id) },
+					ClearLabel:  uistate.T("recurring.noCategory"),
+					TestID:      "rec-category",
+				})),
 			Div(css.Class("rec-modal-wide"),
 				labeledField(uistate.T("recurring.nextDueLabel"),
 					Input(css.Class("field"), Type("date"), Attr("data-testid", "recurring-nextdue"),

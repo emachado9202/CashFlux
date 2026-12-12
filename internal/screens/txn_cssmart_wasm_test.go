@@ -14,6 +14,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/smartai"
 	"github.com/monstercameron/CashFlux/internal/smartcatview"
 	"github.com/monstercameron/CashFlux/internal/uistate"
+	sh "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -194,13 +195,13 @@ func TestCSSMARTCategoryFormChild(t *testing.T) {
 		OnSave:     func() { saved++ }, OnNewCategory: func() { created++ }, OnPick: func(id string) { picked = id },
 		OnAsk: func() {}, OnBatch: func() {}, OnPickerPick: func(string) {}, OnPickerClose: func() {},
 	}
-	f.Render(ui.CreateElement(catSuggestForm, p))
+	f.Render(sh.Body(ui.CreateElement(catSuggestForm, p)))
 	form := f.ByID(CatSuggestFormID)
 	if form == nil || form.Attr("data-testid") != "catsuggest-modal" || !strings.Contains(form.Text(), "Store") {
 		t.Fatal("form contract")
 	}
 	form.Dispatch("onsubmit", render.Event{})
-	byTestID(f, "select", "catsuggest-pick").Change("food")
+	chooseSharedPickerOption(t, f, "catsuggest-pick", "food")
 	byTestID(f, "button", "catsuggest-new-category").Click()
 	if saved != 1 || created != 1 || picked != "food" {
 		t.Fatalf("save %d new %d pick %q", saved, created, picked)

@@ -19,7 +19,7 @@
 // from; "fixing" it in sample.go would delete the case rather than prove the
 // workflow. The test corrects it at runtime and asserts the correction holds.
 import { test, expect } from "@playwright/test";
-import { boot, nav, settle, openVia, afterSaved } from "./fixtures.mjs";
+import { boot, nav, settle, openVia, afterSaved, pickerOptions, choosePicker } from "./fixtures.mjs";
 
 const ROW = "tx-coffee-anomaly-2026-06";
 const NEW_CATEGORY = "Groceries";
@@ -83,15 +83,12 @@ test.describe("C601 — the known-bad coffee control", () => {
     await openVia(page, row.locator('[data-testid^="txn-kebab-"]'), edit);
     await edit.click();
     await expect(page.locator("[data-testid=txn-edit-form]")).toBeVisible({ timeout: 15_000 });
-    // Pick by the category's own name. The picker labels options with their full
-    // path ("Housing > Mortgage"), so match the leaf rather than the whole string.
+    // Pick by the category's own name: the picker lists each category by name,
+    // with its parents' path beside it.
     const catSelect = page.getByTestId("txn-edit-category");
-    const targetValue = await catSelect.evaluate((el, name) => {
-      const opt = [...el.options].find((o) => o.text.trim().split(">").pop().trim() === name);
-      return opt ? opt.value : "";
-    }, NEW_CATEGORY);
-    expect(targetValue, `a "${NEW_CATEGORY}" category exists to correct it into`).not.toBe("");
-    await catSelect.selectOption(targetValue);
+    const names = (await pickerOptions(page, catSelect)).map((o) => o.name);
+    expect(names, `a "${NEW_CATEGORY}" category exists to correct it into`).toContain(NEW_CATEGORY);
+    await choosePicker(page, catSelect, { name: NEW_CATEGORY });
     await afterSaved(page, () => page.locator("[data-testid=txn-edit-save]").click());
 
     // Saving a category change can raise the apply-to-similar offer, which keeps the

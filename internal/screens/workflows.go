@@ -14,6 +14,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/accountpicker"
 	"github.com/monstercameron/CashFlux/internal/accountselect"
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/categorypicker"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/customfields"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -637,7 +638,6 @@ func addWorkflowForm(props addWorkflowFormProps) ui.Node {
 	onCondition := ui.UseEvent(func(v string) { condition.Set(v) })
 	onDraftKind := ui.UseEvent(func(v string) { draftKind.Set(v) })
 	onDraftText := ui.UseEvent(func(v string) { draftText.Set(v) })
-	onDraftCat := ui.UseEvent(func(e ui.Event) { draftCat.Set(e.GetValue()) })
 	onDraftFrom := func(id string) { draftFrom.Set(id) }
 	onDraftTo := func(id string) { draftTo.Set(id) }
 	onDraftAmt := ui.UseEvent(func(v string) { draftAmt.Set(v) })
@@ -756,13 +756,20 @@ func addWorkflowForm(props addWorkflowFormProps) ui.Node {
 	var paramControl ui.Node
 	switch workflow.ActionKind(draftKind.Get()) {
 	case workflow.ActionSetCategory:
-		opts := []ui.Node{Option(Value(""), uistate.T("workflows.chooseCategory"))}
-		if appstate.Default != nil {
-			for _, c := range appstate.Default.Categories() {
-				opts = append(opts, Option(Value(c.ID), SelectedIf(draftCat.Get() == c.ID), c.Name))
-			}
+		var cats []domain.Category
+		if app := appstate.Default; app != nil {
+			cats = app.Categories()
 		}
-		paramControl = Select(css.Class("field"), OnChange(onDraftCat), opts)
+		paramControl = categorypicker.Picker(categorypicker.Props{
+			ID:          "wf-draft-category",
+			Label:       uistate.T("workflows.actSetCategory"),
+			Categories:  cats,
+			Selected:    draftCat.Get(),
+			OnChange:    func(id string) { draftCat.Set(id) },
+			Placeholder: uistate.T("workflows.chooseCategory"),
+			GroupByKind: true,
+			TestID:      "wf-draft-category",
+		})
 	case workflow.ActionTransfer:
 		var accounts []domain.Account
 		if app := appstate.Default; app != nil {

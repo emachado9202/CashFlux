@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/budgeting"
+	"github.com/monstercameron/CashFlux/internal/categorytree"
 	"github.com/monstercameron/CashFlux/internal/catname"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -113,11 +114,24 @@ func TrackingDraft(b domain.Budget, cats []domain.Category, picked, tags map[str
 	return b, true
 }
 
-// CategoryOption is one filtered checklist row, with its path and overlap label.
-type CategoryOption struct{ ID, Name, AlsoIn string }
+// CategoryOption is one row of the tracked-categories checklist, laid out as
+// the category tree. Name is the category's own name and Parents its parents'
+// path ("Auto > Car"), so two sub-categories with the same name stay apart;
+// Path is the full path, for the row's accessible name. Disabled marks a parent
+// listed only so its matching sub-categories sit under it.
+type CategoryOption struct {
+	ID, Name, Parents, Path, AlsoIn string
+	Depth                           int
+	Disabled                        bool
+}
 
-// CategoryOptions preserves input order and counts categories hidden by kind
-// independently of the search. The first named overlapping budget wins.
+// CategoryOptions returns the checklist rows: the categories a budget may
+// track, in tree order with siblings A to Z, filtered by query against each
+// category's full path, so typing a parent's name finds its sub-categories. A
+// spending budget offers spending categories only; the second result counts
+// the categories withheld by kind, independent of the search. AlsoIn names the
+// first other budget already tracking a category; exclude is the budget being
+// edited, whose own tracking is ignored.
 func CategoryOptions(cats []domain.Category, budgets []domain.Budget, exclude, query string, saving bool) ([]CategoryOption, int) {
 	other := map[string]string{}
 	for _, b := range budgets {
@@ -132,17 +146,33 @@ func CategoryOptions(cats []domain.Category, budgets []domain.Budget, exclude, q
 	}
 	q := normalizeTag(query)
 	hidden := 0
-	var shown []CategoryOption
+	offered := make([]domain.Category, 0, len(cats))
 	for _, c := range cats {
 		if !saving && c.Kind != domain.KindExpense {
 			hidden++
 			continue
 		}
-		label := catname.Label(cats, c)
-		if q != "" && !strings.Contains(strings.ToLower(label), q) {
+		path := catname.Path(cats, c)
+		if q != "" && !strings.Contains(strings.ToLower(path), q) {
 			continue
 		}
-		shown = append(shown, CategoryOption{ID: c.ID, Name: label, AlsoIn: other[c.ID]})
+		offered = append(offered, c)
+	}
+	if len(offered) == 0 {
+		return nil, hidden
+	}
+	rows := categorytree.Layout(cats, offered)
+	shown := make([]CategoryOption, 0, len(rows))
+	for _, r := range rows {
+		name := catname.Normalize(r.Category.Name)
+		path := name
+		if r.Parents != "" {
+			path = r.Parents + " > " + name
+		}
+		shown = append(shown, CategoryOption{
+			ID: r.Category.ID, Name: name, Parents: r.Parents, Path: path,
+			AlsoIn: other[r.Category.ID], Depth: r.Depth, Disabled: r.Context,
+		})
 	}
 	return shown, hidden
 }

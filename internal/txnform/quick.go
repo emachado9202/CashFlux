@@ -49,7 +49,7 @@ type QuickView struct {
 	TemplatePayee, TemplateNote                    string
 	ShowMembers, ShowTemplates                     bool
 	AccountID, Date, Currency                      string
-	Categories, Members                            []Option
+	Members                                        []Option
 	CategoryKind                                   domain.CategoryKind
 	Owners                                         []string
 	Colors                                         map[string]string
@@ -304,7 +304,7 @@ func QuickPreview(d QuickDraft, s QuickSource, attempted bool) QuickView {
 	if d.Direction == "Income" {
 		direction = "in"
 	}
-	v.Categories, v.CategoryKind = Categories(s.Categories, direction)
+	v.CategoryKind = CategoryKind(direction)
 	v.Members, v.Colors = Members(s.Members)
 	a, _ := domain.AccountByID(s.Accounts, v.AccountID)
 	v.Owners = QuickOwners(d.Owners, s.ActiveMember, a, d.OwnersTouched)

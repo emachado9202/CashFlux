@@ -8,13 +8,17 @@ package styles
 // reveal-on-demand name field + Add/Cancel below it. Theme tokens only.
 func registerTxnEditSurface() {
 	// The category picker stacks the select row over the (optional) inline add row.
+	// It spans its field, so a chosen sub-category's full path ("Insurance > Car
+	// insurance") fits on one line.
 	rule(".txn-cat-picker",
 		display("flex"),
 		flexDirection("column"),
 		gap("var(--space-2)"),
+		width("100%"),
 	)
-	// Row 1: the category select grows, the "New category" button trails it.
+	// Row 1: the category picker grows, the "New category" button trails it.
 	rule(".txn-cat-row",
+		width("100%"),
 		display("flex"),
 		alignItems("center"),
 		gap("var(--space-2)"),
@@ -22,10 +26,6 @@ func registerTxnEditSurface() {
 	rule(".txn-cat-row .field",
 		flex("1 1 auto"),
 		minWidth("0"),
-	)
-	// The keyed wrapper that remounts the category select adds no box of its own.
-	rule(".txn-cat-row > .txn-cat-select",
-		display("contents"),
 	)
 	rule(".txn-cat-new",
 		flexShrink("0"),
