@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
 ### Added
 - Releases are cut by tag and deploy themselves. `tools/release.sh X.Y.Z` bumps `internal/version/version.go`, dates the CHANGELOG, commits and tags. Pushing the `vX.Y.Z` tag builds the image, and `release.yml`'s deploy hook moves cash.emachado.ai to it. The droplet health-gates the new version, copies the database first and rolls back on failure. `deploy/cash-emachado/` holds the droplet's updater, hook receiver, systemd units, Caddyfile and setup notes.
 

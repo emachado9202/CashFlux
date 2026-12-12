@@ -1,3 +1,7 @@
+## 2026-12-12 — Release v2.0.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 1.19.161 to 2.0.0, and the CHANGELOG's Unreleased section becomes [2.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-12 — Tag releases deploy themselves
 
 The owner asked why the Actions do nothing on their own, and then for tag-driven releases with automatic deploys.
