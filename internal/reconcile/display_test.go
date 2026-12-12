@@ -102,3 +102,26 @@ func TestOwedMinorAndStatedOwed(t *testing.T) {
 		t.Errorf("StatedOwed(MinInt64) = %d, want MinInt64", got)
 	}
 }
+
+func TestTypedStated(t *testing.T) {
+	card := domain.Account{Class: domain.ClassLiability, Type: domain.TypeCreditCard}
+	checking := domain.Account{Class: domain.ClassAsset, Type: domain.TypeChecking}
+	for _, tc := range []struct {
+		name  string
+		a     domain.Account
+		typed int64
+		want  int64
+	}{
+		{"a debt typed as the amount owed", card, 600000, -600000},
+		{"a debt typed with a minus sign", card, -600000, -600000},
+		{"a debt paid off", card, 0, 0},
+		{"an asset as typed", checking, 600000, 600000},
+		{"an overdrawn asset as typed", checking, -2500, -2500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := TypedStated(tc.a, tc.typed); got != tc.want {
+				t.Fatalf("TypedStated(%d) = %d, want %d", tc.typed, got, tc.want)
+			}
+		})
+	}
+}

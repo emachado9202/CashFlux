@@ -66,3 +66,14 @@ func StatedOwed(owed int64) int64 {
 	}
 	return -owed
 }
+
+// TypedStated reads a balance the user typed for an account. On a debt the figure is
+// the amount owed whatever sign was typed, so 6000 and -6000 both mean $6,000 owed:
+// the account type decides the sign, not the person typing. Any other account takes
+// the figure as typed.
+func TypedStated(a domain.Account, typed int64) int64 {
+	if a.IsLiability() {
+		return StatedOwed(typed)
+	}
+	return typed
+}

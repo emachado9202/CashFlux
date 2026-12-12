@@ -249,7 +249,7 @@ func AccountEditForm(props AccountEditFormProps) ui.Node {
 			uistate.PostNotice(uistate.T("accounts.invalidBalance"), true)
 			return
 		}
-		ev := reconciliationEvent(stmtMinor, a.Currency, stmtDateS.Get(), 0, false)
+		ev := reconciliationEvent(reconcile.TypedStated(a, stmtMinor), a.Currency, stmtDateS.Get(), 0, false)
 		outcome, ok := recordReconciliation(ev)
 		if !ok {
 			return
@@ -750,6 +750,7 @@ func unresolvedDifference(app *appstate.App, a domain.Account, conv reconcile.Co
 	if err != nil {
 		return 0, reconcile.Result{}, false
 	}
+	stmtMinor = reconcile.TypedStated(a, stmtMinor)
 	cleared, err := ledger.ClearedBalanceThrough(a, app.Transactions(), stmtDate)
 	if err != nil {
 		slog.Error("reconcile: calculate cleared balance", "account_id", a.ID, "error", err)
@@ -792,13 +793,19 @@ func setBalanceNote(a domain.Account, curStated, targetStated int64) ui.Node {
 	default:
 		text = uistate.T("accounts.setBalanceDeltaPreview", signedDiffLabel(delta, currency.Symbol(a.Currency), currency.Decimals(a.Currency)))
 	}
-	line := P(css.Class("t-caption acct-value-delta"), Attr("data-testid", "setbal-delta-preview"), text)
-	warning := If(isDebt && reconcile.LooksLikeUnsignedDebt(curStated, targetStated), P(css.Class("t-caption"), Attr("data-testid", "setbal-unsigned-warning"),
-		uistate.T("accounts.setBalanceUnsignedDebt", fmtMoney(money.New(-targetStated, a.Currency)))))
-	return Div(line, warning)
+	return P(css.Class("t-caption acct-value-delta"), Attr("data-testid", "setbal-delta-preview"), text)
 }
 
 // setBalanceInputID is the id of the new-value input of the account's editor.
+// setBalancePlaceholderKey names what the new-balance field asks for: on a debt it is the
+// amount owed, which is read the same whichever sign is typed (reconcile.TypedStated).
+func setBalancePlaceholderKey(a domain.Account) string {
+	if a.IsLiability() {
+		return "accounts.setBalanceOwedAmount"
+	}
+	return "accounts.setBalanceAmount"
+}
+
 func setBalanceInputID(accountID string) string { return "acct-setbal-" + accountID }
 
 // setBalanceAsOfInputID is the id of the as-of date input that appears beside the new value.
@@ -861,7 +868,7 @@ func acctValueUpdateSection(a domain.Account, curStated money.Money, balanceKnow
 		if parseErr != nil {
 			return Fragment()
 		}
-		return setBalanceNote(a, curStated.Amount, targetMinor)
+		return setBalanceNote(a, curStated.Amount, reconcile.TypedStated(a, targetMinor))
 	})
 	nowText := uistate.T("accounts.currentValueNow", fmtMoney(curStated))
 	if !balanceKnown {
@@ -869,7 +876,7 @@ func acctValueUpdateSection(a domain.Account, curStated money.Money, balanceKnow
 	}
 	valID, asOfID := setBalanceInputID(a.ID), setBalanceAsOfInputID(a.ID)
 	valInput := []any{css.Class("field", fieldInvalidName(problem, valID)), Attr("id", valID), Attr("data-testid", "acct-setbal-input"),
-		Type("number"), Placeholder(uistate.T("accounts.setBalanceAmount")),
+		Type("number"), Placeholder(uistate.T(setBalancePlaceholderKey(a))),
 		Step(accountedit.MoneyStep(a.Currency)), OnInput(onSetBalAmt)}
 	valInput = append(valInput, fieldInvalidAttrs(problem, valID, errID)...)
 	if valueFirst {
@@ -969,6 +976,7 @@ func reconcileView(p reconcileProps) ui.Node {
 	stmtText := strings.TrimSpace(p.StmtBal.Get())
 	stmtTyped := stmtText != ""
 	stmtMinor, stmtErr := money.ParseMinor(stmtText, p.Decimals)
+	stmtMinor = reconcile.TypedStated(a, stmtMinor)
 	// A figure that cannot be read is not a statement balance of zero: the difference, the resolution
 	// actions and the finish button wait until it is a number.
 	stmtInvalid := stmtTyped && stmtErr != nil

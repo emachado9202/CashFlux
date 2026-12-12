@@ -33,11 +33,3 @@ func ClassifyChange(currentStated, targetStated int64) Shape {
 		return ShapeOther
 	}
 }
-
-// LooksLikeUnsignedDebt reports whether a figure typed as positive would be read as
-// money held on an account that is currently owed money. It flags the likely slip of
-// leaving off the minus sign. It does not block the entry, because a debt can
-// legitimately be paid off into credit.
-func LooksLikeUnsignedDebt(currentStated, typedStated int64) bool {
-	return currentStated < 0 && typedStated > 0
-}

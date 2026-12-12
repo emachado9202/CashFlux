@@ -248,6 +248,8 @@ func buildAcctRowCallbacks(app *appstate.App) acctRowCallbacks {
 				uistate.PostNotice(uistate.T("accounts.invalidBalance"), true)
 				return false
 			}
+			// On a debt the figure is the amount owed, whichever sign was typed.
+			typed = reconcile.TypedStated(ac, typed)
 			// The date the balance was true as of. A figure read on Friday and entered on Monday
 			// belongs to Friday; a blank one means today, and a date that does not parse is refused.
 			asOf, asOfOK := balanceAsOfDate(asOfISO, time.Now())

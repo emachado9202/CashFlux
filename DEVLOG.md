@@ -1,3 +1,19 @@
+## 2026-12-12 — The account type decides a debt's sign
+
+The owner's rule: an ordinary person should not have to think about plus or minus, so the account type decides.
+
+The new `reconcile.TypedStated(account, typed)` returns `StatedOwed(typed)` on a liability, which is −|typed|, and returns the figure as typed for anything else. It applies in three places:
+- the update-balance handler and its preview;
+- the reconcile statement balance (record, force-record and the live difference).
+
+`LooksLikeUnsignedDebt` and its "Did you mean" warning only existed to catch a missing minus, so they are removed.
+
+Trade-off: a card paid into credit can no longer be set from Update balance. A payment transaction still does it, and the old path flagged a credit as a likely slip anyway.
+
+Tests: `TestTypedStated` (native) and the setbal note test (wasm). The e2e `card_charge_sign.spec.mjs` starts a card at 0 and updates it to 6000 or −6000; it shows ($6,000.00), then ($6,050.00) after $50 of gas. On v2.3.1 the 6000 case previewed a +$6,000 change.
+
+The spec's add-account step now repeats the save click until the form closes. A click that lands while the dialog is still flipping in is lost, which explains its one full-suite failure.
+
 ## 2026-12-12 — New debts book a purchase as more debt
 
 The owner reported a card with $6,000 owed showing less debt after $50 of gas. Reproduced in the real app:

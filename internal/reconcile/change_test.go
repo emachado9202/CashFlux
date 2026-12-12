@@ -28,25 +28,3 @@ func TestClassifyChange(t *testing.T) {
 		})
 	}
 }
-
-func TestLooksLikeUnsignedDebt(t *testing.T) {
-	tests := []struct {
-		name           string
-		current, typed int64
-		want           bool
-	}{
-		{"debt typed without a minus sign", -800000, 750000, true},
-		{"debt typed with a minus sign", -800000, -750000, false},
-		{"debt paid off to zero", -800000, 0, false},
-		{"debt paid into credit on purpose", -800000, 50000, true},
-		{"asset typed positive", 100000, 150000, false},
-		{"asset typed negative", 100000, -150000, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := LooksLikeUnsignedDebt(tt.current, tt.typed); got != tt.want {
-				t.Errorf("LooksLikeUnsignedDebt(%d, %d) = %v, want %v", tt.current, tt.typed, got, tt.want)
-			}
-		})
-	}
-}

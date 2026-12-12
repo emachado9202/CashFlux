@@ -5,10 +5,12 @@
 package screens
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/domain"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 	"github.com/monstercameron/GoWebComponents/v8/testkit/render"
 )
 
@@ -43,11 +45,17 @@ func TestSetBalanceNoteExplainsDebtMoves(t *testing.T) {
 	}
 }
 
-func TestSetBalanceNoteWarnsOnDebtTypedWithoutMinus(t *testing.T) {
+// A debt's new balance is the amount owed whichever sign is typed, so 7500 and
+// -7500 on an $8,000 loan both read as the debt going down, with no minus to remember.
+func TestSetBalanceNoteReadsATypedDebtAsTheAmountOwed(t *testing.T) {
 	loan := domain.Account{ID: "loan", Name: "Loan", Class: domain.ClassLiability, Type: domain.TypeLoan, Currency: "USD"}
-	got := setBalNoteText(t, loan, -800000, 750000)
-	if !strings.Contains(got, "Did you mean ($7,500.00)?") {
-		t.Errorf("note = %q, want the minus-sign warning", got)
+	for _, typed := range []int64{750000, -750000} {
+		t.Run(fmt.Sprint(typed), func(t *testing.T) {
+			got := setBalNoteText(t, loan, -800000, reconcile.TypedStated(loan, typed))
+			if !strings.Contains(got, "Debt down $500.00") {
+				t.Errorf("note = %q, want the debt to go down by $500.00", got)
+			}
+		})
 	}
 }
 
