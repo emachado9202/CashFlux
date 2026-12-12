@@ -156,6 +156,8 @@ var (
 	prefsCacheVal   prefs.Prefs
 	prefsCacheAt    time.Time
 	prefsCacheValid bool
+	prefsCacheApp   *appstate.App
+	prefsCacheRev   uint64
 )
 
 // prefsCacheTTL bounds how long a memoized read may be reused.
@@ -172,8 +174,12 @@ func invalidatePrefsCache() {
 // loadPrefs reads saved preferences from the dataset's settings KV, falling back
 // to defaults when absent or invalid. The result is always normalized.
 func loadPrefs() prefs.Prefs {
+	app, rev := appstate.Default, uint64(0)
+	if app != nil {
+		rev = app.Rev()
+	}
 	prefsCacheMu.Lock()
-	if prefsCacheValid && time.Since(prefsCacheAt) < prefsCacheTTL {
+	if prefsCacheValid && prefsCacheApp == app && prefsCacheRev == rev && time.Since(prefsCacheAt) < prefsCacheTTL {
 		p := prefsCacheVal
 		prefsCacheMu.Unlock()
 		return p
@@ -183,7 +189,7 @@ func loadPrefs() prefs.Prefs {
 	p := readPrefs()
 
 	prefsCacheMu.Lock()
-	prefsCacheVal, prefsCacheAt, prefsCacheValid = p, time.Now(), true
+	prefsCacheVal, prefsCacheAt, prefsCacheValid, prefsCacheApp, prefsCacheRev = p, time.Now(), true, app, rev
 	prefsCacheMu.Unlock()
 	return p
 }

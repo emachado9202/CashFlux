@@ -1,3 +1,7 @@
+## 2026-12-12 — Settings memo outlived a data swap
+
+Inherited test LOCKREG showed that `uistate.loadPrefs`'s 250 ms memo was cleared only by this tab's own settings writes. If something read the settings on an empty app during unlock and the real data arrived within 250 ms, the defaults were served. That is harmless today on a cold boot, but a later save could write those defaults back over the real settings. The memo is now keyed on the app and its store revision as well, which is a cheap atomic load. Repeated reads within one render still hit it.
+
 ## 2026-12-12 — Weekly plan limit after a mid-month change
 
 Inherited test INT3 showed a real bug. Since f71d73f1 (#170), `budgetSummaryWindowPlan` only trusted the status's own limit when its period began on the 1st, so the week of Oct 19 used the Oct 1 limit ($500, not $600). It now compares the period start with the start of the part of the month the window covers. Month, quarter and year windows start on the 1st and are unchanged. `budgetview/overage_explain.go:183` has the same pattern and is a follow-up.

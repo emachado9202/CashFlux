@@ -15,6 +15,7 @@ and every commit updates this file under `Unreleased`.
 - Pull to reload gives a light tap when the pull passes the point where letting go reloads, and again if you back off and cross it once more, as native apps do. On Android it vibrates for 10 ms. On iOS it uses the switch-checkbox haptic, which Safari offers on iOS 17.4 to 26.4; Apple removed it in iOS 26.5, where there is no web haptic. After the release the spinner shows for a moment before the page reloads.
 
 ### Fixed
+- Settings read just after the data was replaced (unlock, sync download, import) no longer return the defaults. The 250 ms settings memo now also resets whenever the data changes.
 - A weekly budget plan for a week that starts mid-month uses the limit in force that week, not the one from the 1st. A change made mid-month (#170) had made it compare the budget's period start with the month start.
 
 ## [2.1.0] - 2026-12-12
