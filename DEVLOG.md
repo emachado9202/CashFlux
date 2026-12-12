@@ -1,3 +1,24 @@
+## 2026-12-12 — New debts book a purchase as more debt
+
+The owner reported a card with $6,000 owed showing less debt after $50 of gas. Reproduced in the real app:
+- Opening typed as −6000: the card shows ($6,050). Correct.
+- Opening typed as 6000, which the form's hint ("the amount you currently owe") invites, or a zero card later updated to −6000: the card shows ($5,950), and net worth rises.
+
+`WithLiabilitySign` derives the convention from the opening: positive or zero gives `positive_owed`, negative gives `negative_owed`. Quick add and the edit form always store Money out as negative, in cash-flow sign, so on a `positive_owed` card a charge was a payment. Budgets read that same raw sign: `IsExpense` is negative and not a transfer, over a ledger built without accounts. So booking the charge positive in the form alone would have fixed the balance and broken budgets. The sample household, the importer's tests and the owner's expectation all use `negative_owed`, where the booking sign and the cash-flow sign agree.
+
+Forward fix, with no data rewrite:
+- The new `domain.Account.WithOwedOpening` stores a debt as a negative balance with `negative_owed`, whatever sign the opening was typed with.
+- `accountedit.Apply` uses it for a new account (`base.ID == ""`) and for a debt already kept that way.
+- `setup.PrepareAccount` (onboarding) uses it.
+- Assistant account creation uses it, so a zero-balance debt no longer becomes `positive_owed`.
+- Cards saved under `positive_owed` keep it: their posted rows mix both signs, since quick add wrote cash flow and imports, transfers and checkpoints wrote booking sign.
+
+An audit of every writer shows `Source` cannot tell those rows apart, so converting existing cards is a separate, gated change.
+
+On edit, `Apply` negates a positive opening only when the opening was changed. It reads the base's derived sign, so a legacy unsigned card with a negative opening counts. Re-saving an overpaid `negative_owed` card, whose credit is a positive opening, under a new name keeps the credit.
+
+Tests: `TestNewCardChargeGrowsTheDebtAndCountsAsSpending` builds the account through `accountedit.Apply` and the charge through `txnform.BuildQuick`. It fails on v2.3.2 with 595000 owed and passes with the fix. `card_charge_sign.spec.mjs` does the same through the UI, and on v2.3.2 shows ($5,950.00). Two wasm tests asserted the old positive convention, for onboarding and the assistant preview, and now assert the negative one.
+
 ## 2026-12-12 — Release v2.3.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.3.1 to 2.3.2, and the CHANGELOG's Unreleased section becomes [2.3.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

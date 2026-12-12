@@ -289,6 +289,24 @@ func (a Account) WithLiabilitySign() Account {
 	return a
 }
 
+// WithOwedOpening records a liability the way every new one is recorded: the
+// debt is a negative balance (LiabilityNegativeOwed), so a charge is a negative
+// amount like any other spending and a payment a positive one, and budgets,
+// reports and the balance all agree on what a "Money out" is. An opening
+// balance entered as the amount owed (6000) and one entered as a negative
+// balance (-6000) both become -6000. Accounts that are not liabilities are
+// returned unchanged.
+func (a Account) WithOwedOpening() Account {
+	if !a.IsLiability() {
+		return a
+	}
+	if a.OpeningBalance.Amount > 0 {
+		a.OpeningBalance.Amount = -a.OpeningBalance.Amount
+	}
+	a.LiabilitySign = LiabilityNegativeOwed
+	return a
+}
+
 // InflowSign returns the booking direction for money entering the account.
 // For liabilities this is the direction of a payment, independent of live balance.
 func (a Account) InflowSign() int64 {

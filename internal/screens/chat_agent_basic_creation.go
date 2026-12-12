@@ -209,7 +209,8 @@ func prepareAssistantAccount(app *appstate.App, raw json.RawMessage) assistantAc
 		account.MinPayment = money.New(minor, code)
 		provided = append(provided, "min_payment")
 	}
-	account = account.WithLiabilitySign()
+	// The balance above is already negative for a debt; a debt with nothing owed is kept the same way.
+	account = account.WithOwedOpening()
 	if issues := validate.ValidateAccount(account); !issues.OK() {
 		return assistantAccountPlan{err: fmt.Errorf("account is not valid: %w", issues)}
 	}

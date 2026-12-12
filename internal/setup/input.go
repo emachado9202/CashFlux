@@ -33,6 +33,8 @@ type AccountPlan struct {
 	Class          domain.AccountClass
 	Currency       string
 	OpeningBalance money.Money
+	// LiabilitySign is how a debt is kept; set for liabilities only.
+	LiabilitySign domain.LiabilitySign
 }
 
 // PrepareIncome parses optional monthly income exactly in the explicit currency.
@@ -58,7 +60,8 @@ func PrepareIncome(raw, currencyCode string) (IncomePlan, error) {
 
 // PrepareAccount validates the full first-account draft before returning any
 // write-ready data. Blank balance keeps the wizard's existing zero default.
-// Nonnegative liability inputs retain the established positive-owed convention.
+// A liability balance is entered as the amount owed and kept as a negative
+// balance (domain.Account.WithOwedOpening), like every new debt.
 func PrepareAccount(name, rawBalance, currencyCode string, accountType domain.AccountType) (AccountPlan, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -81,10 +84,12 @@ func PrepareAccount(name, rawBalance, currencyCode string, accountType domain.Ac
 			return AccountPlan{}, ErrNegativeAmount
 		}
 	}
+	account := domain.Account{Type: accountType, Class: accountType.Class(), OpeningBalance: money.New(minor, currencyCode)}.WithOwedOpening()
 	return AccountPlan{
-		Name: name, Type: accountType, Class: accountType.Class(),
+		Name: name, Type: accountType, Class: account.Class,
 		Currency:       strings.ToUpper(strings.TrimSpace(currencyCode)),
-		OpeningBalance: money.New(minor, currencyCode),
+		OpeningBalance: account.OpeningBalance,
+		LiabilitySign:  account.LiabilitySign,
 	}, nil
 }
 

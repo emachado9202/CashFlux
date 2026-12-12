@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- A new credit card, loan or other debt now records a purchase as more debt. The add form asks for the amount owed, and typing it as a positive number (6000) used to store the debt as positive: a $50 "Money out" then paid it down, to $5,950 owed instead of $6,050, and lifted net worth. Every new debt now stores the amount owed as a negative balance, whichever sign is typed. This applies to the add form, editing a debt already kept that way, onboarding and accounts created by the assistant. Cards created before this keep their convention for now. Editing a card kept as a negative balance flips a positive opening only when the opening itself is changed, so renaming an overpaid card keeps its credit.
+
 ## [2.3.2] - 2026-12-12
 
 ### Fixed

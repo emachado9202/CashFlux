@@ -46,7 +46,7 @@ func TestPrepareAccount(t *testing.T) {
 		wantErr                          bool
 	}{
 		{"asset exact cents", " Wallet ", "100.01", "USD", domain.TypeChecking, 10001, domain.ClassAsset, false},
-		{"liability positive owed", "Card", "250", "USD", domain.TypeCreditCard, 25000, domain.ClassLiability, false},
+		{"liability owed kept negative", "Card", "250", "USD", domain.TypeCreditCard, -25000, domain.ClassLiability, false},
 		{"jpy", "Cash", "1234", "JPY", domain.TypeCash, 1234, domain.ClassAsset, false},
 		{"blank balance zero", "Cash", "", "USD", domain.TypeCash, 0, domain.ClassAsset, false},
 		{"blank name", " ", "1", "USD", domain.TypeChecking, 0, "", true},
@@ -71,6 +71,9 @@ func TestPrepareAccount(t *testing.T) {
 			}
 			if got.Name == "" || got.OpeningBalance.Amount != tt.wantMinor || got.OpeningBalance.Currency != tt.currency || got.Class != tt.wantClass {
 				t.Fatalf("PrepareAccount() = %+v", got)
+			}
+			if wantSign := map[bool]domain.LiabilitySign{true: domain.LiabilityNegativeOwed}[tt.wantClass == domain.ClassLiability]; got.LiabilitySign != wantSign {
+				t.Fatalf("LiabilitySign = %q, want %q", got.LiabilitySign, wantSign)
 			}
 		})
 	}

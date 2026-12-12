@@ -219,6 +219,15 @@ func Apply(base domain.Account, f Fields) (domain.Account, []Issue) {
 
 	if a.Class == domain.ClassLiability {
 		applyLiability(&a, f, cur, add)
+		// A new debt takes the opening as the amount owed whichever sign was typed (the form
+		// asks for the amount owed). So does a debt already kept as a negative balance when its
+		// opening is changed; an unchanged opening is kept, so saving an overpaid card under a
+		// new name does not turn its credit into debt. A card saved under the older positive
+		// convention keeps what was typed, so its posted amounts keep their meaning.
+		negative := base.WithLiabilitySign().LiabilitySign == domain.LiabilityNegativeOwed
+		if base.ID == "" || (negative && a.OpeningBalance.Amount != base.OpeningBalance.Amount) {
+			a = a.WithOwedOpening()
+		}
 	} else {
 		applyAsset(&a, f, add)
 	}
