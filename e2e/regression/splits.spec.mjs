@@ -1,6 +1,6 @@
 // splits.spec.mjs — the split-transaction editor: percentage entry mode
 // (Amounts/Percentages toggle, mode conversion, 100% balance gate, save).
-import { test, expect, nav } from "./fixtures.mjs";
+import { test, expect, nav, choosePicker } from "./fixtures.mjs";
 
 // Opens the split flip modal from a mid-list row's ⋯ menu (nth 6 avoids the
 // sticky-chrome click hazard, like interactions.spec) and returns the row id so
@@ -45,8 +45,8 @@ test.describe("transactions: percent split mode", () => {
     await expect(remainder).toHaveText(/^Left to assign: /);
     const whole = (await remainder.textContent()).replace(/[^0-9.]/g, "");
     await app.getByTestId("split-amt-0").fill(whole);
-    if (!(await app.getByTestId("split-cat-0").inputValue())) {
-      await app.getByTestId("split-cat-0").selectOption({ index: 2 });
+    if (/No category/i.test(await app.getByTestId("split-cat-0").textContent())) {
+      await choosePicker(app, app.getByTestId("split-cat-0"), { index: 2 });
     }
     await app.getByTestId("split-mode-percent").click();
     await expect(app.getByTestId("split-mode-percent")).toHaveAttribute("aria-pressed", "true");
@@ -54,7 +54,7 @@ test.describe("transactions: percent split mode", () => {
     // 60/40 across two categories — entered unbalanced first.
     await app.getByTestId("split-amt-0").fill("60");
     await app.getByTestId("split-amt-1").fill("30");
-    await app.getByTestId("split-cat-1").selectOption({ index: 1 });
+    await choosePicker(app, app.getByTestId("split-cat-1"), { index: 1 });
     // 60 + 30 = 90% → the remainder line demands the missing 10%.
     await expect(app.getByTestId("split-remainder")).toContainText(/10\.00% left/i);
     // Saving while unbalanced is not possible: Save refuses the draft, says why,

@@ -6,7 +6,7 @@
 // hero band's denominator only under the zero-based method, and the default
 // method is Simple. The tests below are the guard that the control always
 // changes something a person can see.
-import { test, expect, nav } from "./fixtures.mjs";
+import { test, expect, nav, pickerOptions } from "./fixtures.mjs";
 
 async function openBudgets(app) {
   await nav(app, "/budgets");
@@ -173,12 +173,10 @@ test.describe("adding a budget no longer mints a category behind your back", { t
     // This is an accessible searchable picker, not a native <select>. Open it
     // and read a real category from its listbox so the duplicate check remains
     // tied to existing data rather than a hard-coded sample name.
+    // Already-budgeted categories are listed greyed out, so read the first one
+    // that can be chosen, by its own name (its parents are shown beside it).
     const picker = app.getByTestId("budget-existing-cat");
-    await picker.click();
-    // Scope the option to this picker's listbox. The page's member-view <select>
-    // also exposes native <option> roles; its first item is "Everyone", which
-    // is not a category and would correctly preview as a new category.
-    const firstOption = (await app.getByRole("listbox", { name: /category/i }).getByRole("option").first().innerText()).trim();
+    const firstOption = (await pickerOptions(app, picker))[0].name;
     await app.keyboard.press("Escape");
     await app.getByTestId("budget-create-cat").check();
 

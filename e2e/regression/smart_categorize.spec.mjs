@@ -44,7 +44,8 @@ test.describe("SMART categorization (local, no LLM)", () => {
   test("fills categories with no API key configured", async ({ app }) => {
     await openReview(app);
 
-    // Every merchant group carries a category select. At least one must arrive
+    // Every merchant group carries a category picker; an empty one reads
+    // "Choose a category". At least one must arrive
     // pre-filled from a local source — that is the entire point of Phase E, and
     // it must hold with no provider configured.
     const sels = app.locator('[data-testid^="review-cat-"]');
@@ -53,7 +54,7 @@ test.describe("SMART categorization (local, no LLM)", () => {
 
     let filled = 0;
     for (let i = 0; i < n; i++) {
-      if (await sels.nth(i).inputValue()) filled++;
+      if (!/Choose a category/i.test(await sels.nth(i).textContent())) filled++;
     }
     expect(filled, "local sources should pre-fill at least one merchant").toBeGreaterThan(0);
   });
@@ -61,18 +62,18 @@ test.describe("SMART categorization (local, no LLM)", () => {
   test("tiers reflect what the local sources could answer", async ({ app }) => {
     await openReview(app);
     // A merchant nothing could resolve belongs in the "no suggestion" tier with
-    // an empty select — never guessed at.
+    // an empty picker — never guessed at.
     const noneTier = app.locator('[data-tier="is-none"]');
     if (await noneTier.count()) {
       const sel = noneTier.locator('[data-testid^="review-cat-"]').first();
       if (await sel.count()) {
-        expect(await sel.inputValue()).toBe("");
+        await expect(sel).toHaveText(/Choose a category/i);
       }
     }
     // A "ready" merchant must have a category chosen for it.
     const ready = app.locator('[data-tier="is-ready"] [data-testid^="review-cat-"]').first();
     if (await ready.count()) {
-      expect(await ready.inputValue()).not.toBe("");
+      await expect(ready).not.toHaveText(/Choose a category/i);
     }
   });
 

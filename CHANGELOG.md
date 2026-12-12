@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
+- The Playwright regression specs drive the shared category picker (open, search, choose, create) through new `pickerOptions` and `choosePicker` helpers in `e2e/regression/fixtures.mjs`, instead of `<select>` calls.
 - Category pickers that offer both kinds (goal link, recurring item, recurring row edit, account balance update) list spending and income categories under their own headings.
 - The add-budget category picker lists categories that already have a budget for the period greyed out, with "Already budgeted for this period" beside them, as the old dropdown did. `categorypicker.Props.Unavailable` (ids → reason) and `categorypicker.MarkUnavailable` do this for any screen.
 - The transaction screens pick a category with the shared category picker, which lists the tree A to Z and shows each category's parents:

@@ -3,7 +3,7 @@
 // The thesis under test: a queue of ~250 charges is not 250 decisions, it is a
 // handful of merchant decisions, tiered by how confident the matcher is. These
 // assertions all hold with NO API key — nothing here touches SMART+.
-import { test, expect, nav } from "./fixtures.mjs";
+import { test, expect, nav, pickerOptions, choosePicker } from "./fixtures.mjs";
 
 // Bulk mode prints the queue size in its intro line; single mode carries it on a
 // hidden node. Only one of the two is mounted at a time.
@@ -80,22 +80,22 @@ test.describe("review surface: bulk mode", () => {
     await expect(sel).toContainText(/Nothing selected/i);
   });
 
-  test("a merchant's category is an inline select, changeable without a modal", async ({ app }) => {
+  test("a merchant's category is an inline picker, changeable without a modal", async ({ app }) => {
     await openReview(app);
     const sel = app.locator('[data-testid^="review-cat-"]').first();
     await expect(sel).toBeVisible();
 
-    // Options carry the FULL path, so a bare ambiguous leaf can never be picked
-    // by mistake (the C489 collision, made visible).
-    const opts = await sel.locator("option").evaluateAll((els) => els.map((e) => e.textContent.trim()));
-    // The select holds ONLY real categories — the create escape hatch is a
-    // separate button, so a sentinel can never become the element's value.
-    expect(opts.some((o) => /New category or sub-category/i.test(o))).toBe(false);
+    // The picker lists ONLY real categories — the create escape hatch is a
+    // separate button, so a sentinel can never become the row's value. A
+    // sub-category names its parents beside it (the C489 collision, made visible).
+    const opts = await pickerOptions(app, sel);
+    expect(opts.some((o) => /New category or sub-category/i.test(o.name))).toBe(false);
+    await app.keyboard.press("Escape");
     await expect(app.locator('[data-testid^="review-newcat-"]').first()).toBeVisible();
 
-    const target = opts.find((o) => o && !/New category|Choose a category/i.test(o));
-    await sel.selectOption({ label: target });
-    await expect(sel).toHaveAttribute("data-manual", "true");
+    const target = await choosePicker(app, sel, (o) => o.value !== "");
+    await expect(sel).toHaveClass(/is-manual/);
+    await expect(sel).toContainText(target.name);
   });
 
   test("expanding a merchant reveals its individual charges", async ({ app }) => {
@@ -194,19 +194,15 @@ test.describe("review surface: category picker", () => {
     await expect(make).toContainText(/Cold Brew/);
 
     // Nest it under an existing parent, which no inline quick-add could do before.
-    // The parent is chosen in the shared category picker: open it and take the
-    // first real category (option 0 is "as a top-level category").
-    await app.getByTestId("catpick-parent").click();
-    const inside = app.locator('#catpick-parent-listbox [role="option"][aria-disabled="false"]').nth(1);
-    await expect(inside, "there should be a category to nest under").toBeVisible();
-    await inside.click();
+    // The parent is chosen in the shared category picker: take the first real
+    // category (the clear choice is "as a top-level category").
+    await choosePicker(app, app.getByTestId("catpick-parent"), (o) => o.value !== "");
     await app.getByTestId("catpick-create").click();
 
     // The picker closes and the new category is selected on the row.
     await expect(pick).toHaveCount(0);
-    await expect(sel).toHaveAttribute("data-manual", "true");
-    const chosen = await sel.locator("option:checked").textContent();
-    expect(chosen).toContain("Cold Brew");
+    await expect(sel).toHaveClass(/is-manual/);
+    await expect(sel).toContainText("Cold Brew");
   });
 
   test("search narrows the list and offers a top-level create", async ({ app }) => {
@@ -320,7 +316,7 @@ test.describe("review surface: accessibility (C512)", () => {
     expect(await tier.getAttribute("role")).toBe("group");
     expect(await tier.getAttribute("aria-label")).toBeTruthy();
 
-    // Category selects carry a label too.
+    // Category pickers carry a label too.
     const cat = app.locator('[data-testid^="review-cat-"]').first();
     expect(await cat.getAttribute("aria-label")).toBeTruthy();
   });
@@ -367,7 +363,7 @@ test.describe("review surface: edge cases", () => {
 
     const pick = noneTier.locator('[data-testid^="review-pick-"]').first();
     const sel = noneTier.locator('[data-testid^="review-cat-"]').first();
-    expect(await sel.inputValue(), "this tier must start empty").toBe("");
+    await expect(sel, "this tier must start empty").toHaveText(/Choose a category/i);
 
     const before = await readCharges(app);
     await pick.click();
@@ -383,18 +379,19 @@ test.describe("review surface: edge cases", () => {
   test("dismissing the picker leaves the row's real category intact", async ({ app }) => {
     await openReview(app);
     const sel = app.locator('[data-testid^="review-cat-"]').first();
-    const before = await sel.inputValue();
+    const before = (await sel.textContent()).trim();
 
     await app.locator('[data-testid^="review-newcat-"]').first().click();
     await expect(app.getByTestId("catpick")).toBeVisible();
     await app.getByTestId("catpick-close").click();
     await expect(app.getByTestId("catpick")).toHaveCount(0);
 
-    // The select is untouched: opening the picker is not a category change, and
-    // no sentinel value can be left showing where a category should be.
-    expect(await sel.inputValue()).toBe(before);
-    const opts = await sel.locator("option").evaluateAll((els) => els.map((e) => e.value));
-    expect(opts).not.toContain("__new__");
+    // The row's picker is untouched: opening the create panel is not a category
+    // change, and no sentinel can be left showing where a category should be.
+    expect((await sel.textContent()).trim()).toBe(before);
+    const opts = await pickerOptions(app, sel);
+    expect(opts.map((o) => o.value)).not.toContain("__new__");
+    await app.keyboard.press("Escape");
   });
 
   test("creating a category with only whitespace does nothing", async ({ app }) => {

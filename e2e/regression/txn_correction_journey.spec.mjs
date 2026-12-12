@@ -111,12 +111,16 @@ test.describe("C583 — the human correction loop", () => {
     expect(clipped).toBe(false);
 
     // Create the missing category without leaving the dialog — no route change.
+    // Typing a name the picker does not list offers to create it, which opens the
+    // create panel with the name filled in.
     const newCat = "Journey coffee " + shown;
-    await catSelect.selectOption("__txn_edit_new_category__");
-    await page.getByTestId("catpick-search").fill(newCat);
+    await catSelect.click();
+    await page.locator("#txn-edit-category-search").fill(newCat);
+    await page.locator("#txn-edit-category-create").click();
+    await expect(page.getByTestId("catpick-search")).toHaveValue(newCat);
     await page.getByTestId("catpick-create").click();
     await expect(page.getByTestId("catpick")).toHaveCount(0, { timeout: 10_000 });
-    await expect(catSelect.locator("option:checked")).toContainText(newCat, { timeout: 10_000 });
+    await expect(catSelect).toContainText(newCat, { timeout: 10_000 });
     await page.locator("[data-testid=txn-edit-save]").click();
 
     // Saving a category change can raise the "N more look like this — recategorize

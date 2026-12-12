@@ -349,3 +349,49 @@ export async function openAddTransaction(page, check, options) {
   await openVia(page, page.getByTestId("add-menu-btn"), page.locator('[data-testid="add-transaction-btn"]:visible'), options);
   await openVia(page, page.getByTestId("add-transaction-btn"), check, options);
 }
+
+// Shared category and account pickers (ui.Picker) replaced native selects. The
+// trigger is a button; its list is portalled to <body> as `#<id>-listbox`, with
+// options `[role=option][data-value]` whose first text node is the name (the
+// parents' path follows in a span).
+
+// pickerOptions opens the picker behind trigger and returns its choosable
+// options as {value, name, path, nth}, leaving the list open. value is "" for a
+// clear choice such as "No category"; nth is the option's position in the list.
+export async function pickerOptions(page, trigger) {
+  await expect(trigger).toBeVisible();
+  const id = await trigger.getAttribute("id");
+  const list = page.locator(`[id="${id}-listbox"]`);
+  if (!(await list.isVisible().catch(() => false))) await trigger.click();
+  await expect(list).toBeVisible();
+  return list.locator('[role="option"]').evaluateAll((els) =>
+    els
+      .map((el, nth) => ({
+        nth,
+        disabled: el.getAttribute("aria-disabled") === "true",
+        value: (el.dataset.value || "").startsWith("\u0000") ? "" : el.dataset.value || "",
+        name: (el.firstChild?.textContent || "").trim(),
+        path: (el.querySelector(".cf-picker-secondary")?.textContent || "").trim(),
+      }))
+      .filter((o) => !o.disabled),
+  );
+}
+
+// choosePicker opens the picker behind trigger and clicks the first choosable
+// option matching want: {value}, {name}, {index} (among choosable options,
+// counting a leading clear choice such as "No category") or a predicate over
+// {value, name, path}. Returns the option chosen.
+export async function choosePicker(page, trigger, want = { index: 0 }) {
+  const options = await pickerOptions(page, trigger);
+  let pick;
+  if (typeof want === "function") pick = options.find(want);
+  else if (want.value !== undefined) pick = options.find((o) => o.value === want.value);
+  else if (want.name !== undefined) pick = options.find((o) => o.name === want.name);
+  else pick = options[want.index];
+  if (!pick) throw new Error(`picker has no option matching ${String(want.toString?.() ?? want)}: ${JSON.stringify(options)}`);
+  const id = await trigger.getAttribute("id");
+  const list = page.locator(`[id="${id}-listbox"]`);
+  await list.locator('[role="option"]').nth(pick.nth).click();
+  await expect(list).toHaveCount(0);
+  return pick;
+}

@@ -1,3 +1,7 @@
+## 2026-12-11 — Regression specs on the category picker
+
+Nine Playwright specs still called `selectOption` on category fields that are now pickers. Two helpers in `fixtures.mjs` replace that: `pickerOptions` opens a picker and lists its options (name, parent path, value, disabled), and `choosePicker` chooses by value, name, index or predicate and waits for the list to close. The tree-order check in `txn_audit` now reads the indented names and paths instead of option text. Against the branch build: 81 passed. The two C560 calendar failures fail the same way on `main`, and the flaky split and select-all cases are timing-related, not picker-related.
+
 ## 2026-12-11 — The category create row did not open the panel
 
 The Playwright transaction-correction journey caught it. Choosing "Create “X”" in Quick add (and the edit form) ran `OnCreate`, but the new-category panel never appeared, and afterwards even "+" did nothing. A `main` build compared side by side showed "+" works there, so the regression came from this branch.
