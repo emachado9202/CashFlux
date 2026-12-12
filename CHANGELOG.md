@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- The Money out / Money in / Transfer choice in the Bills & recurring form no longer runs past the right edge of the form on iPhone. It now has its own full-width row at the top of the form, since it decides which fields follow.
+
 ## [2.3.0] - 2026-12-12
 
 ### Added

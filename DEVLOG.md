@@ -1,3 +1,9 @@
+## 2026-12-12 — Recurring direction toggle overflowing on iPhone
+
+The recurring form is a `form-grid`: auto-fit columns of at least 150px. On an iPhone the form is about 320px wide, so it gets two columns. The direction toggle sat in one of them, and since v2.3.0 it has three options (Money out, Money in, Transfer). It needs about 260px, so Safari pushed Transfer 94px past the edge, measured on the iOS simulator. The toggle now sits in a `rec-modal-wide` wrapper (full row), placed first because it decides which fields the form shows (Transfer swaps the category for a To account).
+
+Desktop Chromium hid the bug at 390px. Its scrollbar and side rail make the form about 266px wide, which is a single column, so the toggle had the full row anyway. The new `recurring_form_fits.spec.mjs` therefore also runs at 430, 480 and 540px, where Chromium lays out two columns. It fails on v2.3.0 at those widths and passes with the fix. It checks that all three options sit on one line and inside the form.
+
 ## 2026-12-12 — Release v2.3.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.2.0 to 2.3.0, and the CHANGELOG's Unreleased section becomes [2.3.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

@@ -183,20 +183,23 @@ func RecurringForm(props RecurringFormProps) ui.Node {
 
 	return Div(css.Class("rec-modal"), Attr("data-testid", "recurring-form"),
 		Form(css.Class("form-grid rec-modal-form"), Attr("id", "recurring-form"), OnSubmit(save),
+			// The direction picks which fields follow, and its three options need
+			// more room than one grid column has on a phone, so it gets its own row.
+			Div(css.Class("rec-modal-wide"),
+				labeledField(uistate.T("recurring.directionLabel"),
+					uiw.Segmented(uiw.SegmentedProps{
+						Label:    uistate.T("recurring.directionLabel"),
+						Selected: dirS.Get(),
+						OnSelect: func(v string) { dirS.Set(v) },
+						Options: []uiw.SegOption{
+							{Value: "out", Label: uistate.T("recurring.dirOut"), TestID: "rec-dir-out"},
+							{Value: "in", Label: uistate.T("recurring.dirIn"), TestID: "rec-dir-in"},
+							{Value: recurDirTransfer, Label: uistate.T("recurring.dirTransfer"), TestID: "rec-dir-transfer"},
+						},
+					}))),
 			labeledField(uistate.T("recurring.labelPlaceholder"),
 				Input(css.Class("field"), Type("text"), Attr("data-testid", "rec-label"), Attr("autofocus", "true"),
 					Placeholder(uistate.T("recurring.labelPlaceholder")), OnInput(onLabel), uiw.FieldValue(labelS.Get()))),
-			labeledField(uistate.T("recurring.directionLabel"),
-				uiw.Segmented(uiw.SegmentedProps{
-					Label:    uistate.T("recurring.directionLabel"),
-					Selected: dirS.Get(),
-					OnSelect: func(v string) { dirS.Set(v) },
-					Options: []uiw.SegOption{
-						{Value: "out", Label: uistate.T("recurring.dirOut"), TestID: "rec-dir-out"},
-						{Value: "in", Label: uistate.T("recurring.dirIn"), TestID: "rec-dir-in"},
-						{Value: recurDirTransfer, Label: uistate.T("recurring.dirTransfer"), TestID: "rec-dir-transfer"},
-					},
-				})),
 			labeledField(uistate.T("recurring.amountLabel", base),
 				// C561: text + inputmode=decimal, not number + min=0. This form's save
 				// normalizes a typed sign to a magnitude and lets the direction toggle
