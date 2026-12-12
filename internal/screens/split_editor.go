@@ -126,9 +126,11 @@ func splitEditorContent(props splitEditorContentProps) ui.Node {
 	}
 	setAmt := func(i int, v string) { props.Change(splitdraft.Action{Kind: splitdraft.SetAmount, Index: i, Value: v}) }
 	setOwner := func(i int, v string) { props.Change(splitdraft.Action{Kind: splitdraft.SetOwner, Index: i, Value: v}) }
+	// The parent's draft changes before this editor's own name: GoWebComponents v8 drops an
+	// ancestor's update made in the same tick right after a descendant's.
 	openPicker := func(i int, name string) {
-		newName.Set(name)
 		props.Change(splitdraft.Action{Kind: splitdraft.OpenPicker, Index: i})
+		newName.Set(name)
 	}
 	remove := func(i int) { props.Change(splitdraft.Action{Kind: splitdraft.Remove, Index: i}) }
 	var rows []ui.Node

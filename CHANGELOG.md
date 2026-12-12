@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
+- `e2e/regression/category_create_row.spec.mjs` checks that the create row opens the pre-filled panel in Quick add, a split line, the bulk bar and the add-rule form, in a real browser. `pickerOptions` retries a trigger click that lands while the form reflows.
 - The Playwright regression specs drive the shared category picker (open, search, choose, create) through new `pickerOptions` and `choosePicker` helpers in `e2e/regression/fixtures.mjs`, instead of `<select>` calls.
 - Category pickers that offer both kinds (goal link, recurring item, recurring row edit, account balance update) list spending and income categories under their own headings.
 - The add-budget category picker lists categories that already have a budget for the period greyed out, with "Already budgeted for this period" beside them, as the old dropdown did. `categorypicker.Props.Unavailable` (ids → reason) and `categorypicker.MarkUnavailable` do this for any screen.
@@ -34,7 +35,7 @@ and every commit updates this file under `Unreleased`.
   - A closed picker no longer mounts its overlay, which kept a hidden overlay on the shared stack and broke other overlays opened from the same form.
 
 ### Fixed
-- Choosing "Create" in the Quick add or transaction edit category picker opens the new-category panel with the typed name, and the "+" button opens it again afterwards. Before, the panel stayed shut, and "+" stopped working after a create-row visit.
+- Choosing "Create" in the Quick add, transaction edit or split-line category picker opens the new-category panel with the typed name, and the "+" button opens it again afterwards. Before, the panel stayed shut, and "+" stopped working after a create-row visit.
 - A picker's closed field keeps a long choice (a category's full path) on one line with an ellipsis, and its tooltip shows it whole; disabled picker options are greyed out; the Quick add and edit category field spans its column. Review's hand-set mark is a ring, because the picker trigger sets its border inline (`internal/ui/picker.go`, `internal/styles/rules_uicomponents.go`, `rules_txnedit.go`, `rules_reviewsurface.go`).
 - Review marks a category set by hand with the accent border again; the rule now targets the picker trigger's `is-manual` class. The budgets checklist builds on `categorytree.Layout` instead of the picker package, which had made a wasm test import cycle (budgetview → categorypicker → uistate → appstate).
 - Opening or closing a picker no longer changes its hook order (`GWC-RUNTIME-HOOK-ORDER`, "32 hooks last render, 33 now"), and its option rows are keyed. The framework's `Overlay` calls one more hook while open, so `pickerOverlay` now hosts it in a component of a different type while open and while closed (`internal/ui/picker.go`, `picker_hooks_wasm_test.go`).

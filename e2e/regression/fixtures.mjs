@@ -362,8 +362,12 @@ export async function pickerOptions(page, trigger) {
   await expect(trigger).toBeVisible();
   const id = await trigger.getAttribute("id");
   const list = page.locator(`[id="${id}-listbox"]`);
-  if (!(await list.isVisible().catch(() => false))) await trigger.click();
-  await expect(list).toBeVisible();
+  // A form can reflow under the pointer just as the click lands (a split line's hint
+  // disappears once it is complete), so a click that missed the trigger is retried.
+  await expect(async () => {
+    if (!(await list.isVisible().catch(() => false))) await trigger.click();
+    await expect(list).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
   return list.locator('[role="option"]').evaluateAll((els) =>
     els
       .map((el, nth) => ({
