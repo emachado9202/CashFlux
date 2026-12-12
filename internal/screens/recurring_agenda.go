@@ -477,7 +477,7 @@ func rhyAgendaRow(props rhyAgendaRowProps) ui.Node {
 			return
 		}
 		uistate.BumpDataRevision()
-		uistate.PostNotice("Marked "+it.Name+" ("+uistate.CurrentPrefs().FormatDate(it.Date)+") paid.", false)
+		uistate.PostNotice(uistate.T("inherited.markedPaid", it.Name, uistate.CurrentPrefs().FormatDate(it.Date)), false)
 	}))
 	// The budget-fit chip is a CONTROL, not a caption: "this fits Groceries" is a
 	// claim about another screen, and the chip is one click from the card that

@@ -1,3 +1,7 @@
+## 2026-12-12 — Hardcoded English moved into the catalog
+
+The hardcoded-English guard was the last rule still failing: 59 strings in screens (mostly the next-month plan dialog and the statement import flow), the column-resize tooltip in the shared table, and the sync gate's "history missing" message. Every one now goes through `uistate.T` with keys in three new catalog files: `en_plannextmonth.go`, `en_importreview.go` and `en_inheritedcopy.go`. The English text is byte-for-byte the same, because the end-to-end tests select by text. Strings built with `+` or `fmt.Sprintf` became format keys with the same verbs. The baselines stay at zero.
+
 ## 2026-12-12 — styles wasm test build
 
 `rules_v5type_test.go` runs on both platforms but used the font-token maps and `stripImportant` from `font_tokens_test.go`, which is `//go:build !js`, so the wasm test build failed. The shared tables moved to `font_tokens_shared_test.go` with no build tag, and the source-reading guard and its regexp stay native.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
+	"github.com/monstercameron/CashFlux/internal/uistate"
 )
 
 // blobSyncSupport remembers, per server and for this session only, whether
@@ -63,7 +64,7 @@ func noteBlobSyncMissing() bool {
 			app.Log().Error("record-level sync is missing on a server this workspace already synced with; nothing was uploaded",
 				"appliedSeq", applied)
 		}
-		setSyncStatus(syncStatus{State: "error", Message: "The server no longer has this household's sync history. Nothing was uploaded; contact whoever runs your server."})
+		setSyncStatus(syncStatus{State: "error", Message: uistate.T("inherited.syncHistoryMissing")})
 		return false
 	}
 	setBlobSyncSupport(currentDatasetServerID(), syncstate.BlobSyncMissing)

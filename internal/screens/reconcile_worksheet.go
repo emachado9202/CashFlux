@@ -72,14 +72,14 @@ func reconcileWorksheet(app *appstate.App, a domain.Account, statementDate strin
 	if l.Checkpoints != 0 {
 		facts = append(facts, uiw.KeyValueFact{Label: uistate.T("worksheet.checkpoints"), Value: Fragment(amt(l.Checkpoints))})
 	}
-	facts = append(facts, uiw.KeyValueFact{Label: "Working balance (includes outstanding)", Value: Fragment(amt(summary.WorkingMinor))})
+	facts = append(facts, uiw.KeyValueFact{Label: uistate.T("inherited.workingBalance"), Value: Fragment(amt(summary.WorkingMinor))})
 	if summary.UnclearedCount > 0 {
 		facts = append(facts, uiw.KeyValueFact{
-			Label: fmt.Sprintf("Outstanding (%d uncleared)", summary.UnclearedCount),
+			Label: uistate.T("inherited.outstanding", summary.UnclearedCount),
 			Value: Fragment(amt(summary.UnclearedMinor)),
 		})
 	}
-	facts = append(facts, uiw.KeyValueFact{Label: "Cleared balance", Value: Fragment(amt(summary.ClearedMinor)), Tone: "acct-ws-total"})
+	facts = append(facts, uiw.KeyValueFact{Label: uistate.T("inherited.clearedBalance"), Value: Fragment(amt(summary.ClearedMinor)), Tone: "acct-ws-total"})
 
 	// Only compare the bank statement against the cleared balance; outstanding
 	// items are expected to clear on a later statement and are never "missing".

@@ -10,14 +10,15 @@ import (
 	"syscall/js"
 
 	"github.com/monstercameron/CashFlux/internal/txntable"
+	"github.com/monstercameron/CashFlux/internal/uistate"
 	"github.com/monstercameron/GoWebComponents/v8/css"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 
 type dtColResizerProps struct {
-	ColKey  string
-	Label   string
+	ColKey   string
+	Label    string
 	OnResize func(colKey string, widthPx int)
 	OnReset  func(colKey string)
 }
@@ -155,7 +156,7 @@ func dtColResizer(props dtColResizerProps) ui.Node {
 		Attr("aria-label", ariaLabel),
 		Attr("tabindex", "0"),
 		Attr("data-testid", "col-resize-"+props.ColKey),
-		Title("Drag to resize · Double-click to reset"),
+		Title(uistate.T("inherited.colResizeTitle")),
 		OnClick(onClick),
 		OnDoubleClick(onDblClick),
 		OnKeyDown(onKeyDown),

@@ -763,28 +763,28 @@ func txnNoiseToggles(_ struct{}) ui.Node {
 	if f.HideExcluded {
 		exclCls += " is-on"
 	}
-	return Div(css.Class("txn-noise-toggles"), Attr("role", "group"), Attr("aria-label", "Visual filters"),
+	return Div(css.Class("txn-noise-toggles"), Attr("role", "group"), Attr("aria-label", uistate.T("inherited.visualFilters")),
 		Label(ClassStr(adjCls),
 			Input(Type("checkbox"), css.Class("cf-check"),
 				Attr("data-testid", "txn-hide-adjustments"),
 				CheckedIf(f.HideAdjustments),
 				OnChange(toggleAdjustments)),
-			Span("Hide adjustments"),
+			Span(uistate.T("inherited.hideAdjustments")),
 		),
 		Label(ClassStr(xferCls),
 			Input(Type("checkbox"), css.Class("cf-check"),
 				Attr("data-testid", "txn-hide-transfers"),
 				CheckedIf(f.HideTransfers),
 				OnChange(toggleTransfers)),
-			Span("Hide transfers"),
+			Span(uistate.T("inherited.hideTransfers")),
 		),
 		Label(ClassStr(exclCls),
-			Title("Hide transactions left out of budgets and reports"),
+			Title(uistate.T("inherited.hideExcludedTitle")),
 			Input(Type("checkbox"), css.Class("cf-check"),
 				Attr("data-testid", "txn-hide-excluded"),
 				CheckedIf(f.HideExcluded),
 				OnChange(toggleExcluded)),
-			Span("Hide excluded"),
+			Span(uistate.T("inherited.hideExcluded")),
 		),
 	)
 }
@@ -1296,7 +1296,7 @@ func txnBulkCategory(c txnBulkController, cid string) {
 					}
 				}
 				if len(compatible) == 0 {
-					uistate.PostNotice("None of the selected transactions match this category's direction (income vs. expense).", true)
+					uistate.PostNotice(uistate.T("inherited.bulkDirectionMismatch"), true)
 					return
 				}
 				targetSelection = compatible

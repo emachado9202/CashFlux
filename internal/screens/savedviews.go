@@ -286,7 +286,7 @@ func savedViewRow(props savedViewRowProps) ui.Node {
 	pin := ui.UseEvent(Prevent(func() {
 		if existing := findPinnedSavedViewPlacement(props.App, v.ID); existing != "" {
 			unpinSavedView(props.App, existing, layoutAtom)
-			uistate.PostNotice("Unpinned "+v.Name+" from dashboard.", false)
+			uistate.PostNotice(uistate.T("inherited.unpinnedView", v.Name), false)
 		} else {
 			pinSavedView(props.App, v, layoutAtom)
 			uistate.PostNotice(uistate.T("savedViews.pinned", v.Name), false)

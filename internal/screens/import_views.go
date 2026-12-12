@@ -364,7 +364,7 @@ func importStatementCheckBanner(c *documentsController) ui.Node {
 	switch check.Status {
 	case importdraft.StatementCheckMatched:
 		return Div(css.Class("notice"), Attr("data-testid", "import-statement-check"), Style(map[string]string{"margin-bottom": "var(--space-3)"}),
-			Span("Statement check: extracted activity reconciles to opening and closing balances."))
+			Span(uistate.T("importReview.checkReconciles")))
 	case importdraft.StatementCheckDiscrepancy:
 		gap := check.DifferenceMinor
 		if gap < 0 {
@@ -378,9 +378,9 @@ func importStatementCheckBanner(c *documentsController) ui.Node {
 			Style(map[string]string{"display": "flex", "flex-wrap": "wrap", "align-items": "center", "justify-content": "space-between", "gap": "var(--space-2)", "margin-bottom": "var(--space-3)"}),
 			Span(msg),
 			Button(css.Class("btn btn-sm"), Type("button"), Attr("data-testid", "import-add-missing-row"), addMissingClick,
-				IfElse(check.MatchesInterestGap, Text("+ Add interest row"), Text("+ Add missing row"))))
+				IfElse(check.MatchesInterestGap, Text(uistate.T("importReview.addInterestRow")), Text(uistate.T("importReview.addMissingRow")))))
 	default:
 		return Div(css.Class(importMuted), Attr("data-testid", "import-statement-check"), Style(map[string]string{"margin-bottom": "var(--space-3)"}),
-			Span("Statement opening/closing balance check could not be performed (balances were not extracted from the PDF)."))
+			Span(uistate.T("importReview.checkUnavailable")))
 	}
 }
