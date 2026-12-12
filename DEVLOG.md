@@ -1,3 +1,7 @@
+## 2026-12-12 — Weekly plan limit after a mid-month change
+
+Inherited test INT3 showed a real bug. Since f71d73f1 (#170), `budgetSummaryWindowPlan` only trusted the status's own limit when its period began on the 1st, so the week of Oct 19 used the Oct 1 limit ($500, not $600). It now compares the period start with the start of the part of the month the window covers. Month, quarter and year windows start on the 1st and are unchanged. `budgetview/overage_explain.go:183` has the same pattern and is a follow-up.
+
 ## 2026-12-12 — No zoom on touch screens, haptic tap on pull to reload
 
 The owner reported that tapping a form field in the installed app zooms the page, which breaks the native feel. They also asked for the haptic tap that native pull-to-refresh gives.

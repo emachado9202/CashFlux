@@ -149,7 +149,7 @@ func budgetSummaryWindowPlan(statuses []budgeting.Status, vw period.Window, prev
 			}
 			budget := status.Budget
 			base, err := budgeting.BudgetBaseAt(budget, monthStart)
-			if !status.Start.IsZero() && status.Start.Equal(monthStart) && status.Base.Currency != "" {
+			if !status.Start.IsZero() && status.Start.Equal(coveredStart) && status.Base.Currency != "" {
 				base = status.Base
 			}
 			if err != nil {

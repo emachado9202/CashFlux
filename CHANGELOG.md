@@ -14,6 +14,9 @@ and every commit updates this file under `Unreleased`.
   - In the installed app pinch zoom is off: the viewport tag handles Android and the gesture events handle iOS. Pinch zoom stays available in a browser tab.
 - Pull to reload gives a light tap when the pull passes the point where letting go reloads, and again if you back off and cross it once more, as native apps do. On Android it vibrates for 10 ms. On iOS it uses the switch-checkbox haptic, which Safari offers on iOS 17.4 to 26.4; Apple removed it in iOS 26.5, where there is no web haptic. After the release the spinner shows for a moment before the page reloads.
 
+### Fixed
+- A weekly budget plan for a week that starts mid-month uses the limit in force that week, not the one from the 1st. A change made mid-month (#170) had made it compare the budget's period start with the month start.
+
 ## [2.1.0] - 2026-12-12
 
 ### Added
