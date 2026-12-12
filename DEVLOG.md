@@ -1,3 +1,12 @@
+## 2026-12-12 — Inherited hook-order and token violations
+
+Three screenlint guards had been failing since upstream commits from Dec 4 and 5 added code after the guards existed. The fixes:
+- Hooks move above early returns (`budgetOverageExplainPanel`, `budgetPlanNextMonthDialog`).
+- `OnClick` options are built before branches (track-untracked, import statement check, calendar pager and preview, save-filter inline), as upstream did in 62b82027.
+- Raw sizes become tokens in `categorypicker.go` and `quarantine.go`.
+
+Visible changes: the picker's 11px captions become 12px (`--font-size-xs`, the smallest token), and its 10px top margin becomes 8px. The baselines were not touched.
+
 ## 2026-12-12 — Settings memo outlived a data swap
 
 Inherited test LOCKREG showed that `uistate.loadPrefs`'s 250 ms memo was cleared only by this tab's own settings writes. If something read the settings on an empty app during unlock and the real data arrived within 250 ms, the defaults were served. That is harmless today on a cold boot, but a later save could write those defaults back over the real settings. The memo is now keyed on the app and its store revision as well, which is a cheap atomic load. Repeated reads within one render still hit it.

@@ -109,6 +109,7 @@ func trackUntrackedForm(_ trackUntrackedFormProps) ui.Node {
 	useYearScope := ui.UseEvent(Prevent(func() { scanScope.Set("year") }))
 	var applyFn func()
 	closeOnClick := OnClick(closeSheet)
+	periodScopeClick, yearScopeClick := OnClick(usePeriodScope), OnClick(useYearScope)
 
 	base := budgetBaseCurrency("")
 	rates := currency.Rates{Base: base}
@@ -158,10 +159,10 @@ func trackUntrackedForm(_ trackUntrackedFormProps) ui.Node {
 	}
 	scopeToggle := Div(css.Class("seg"), Attr("data-testid", "track-scope-toggle"),
 		Button(ClassStr(periodCls), Type("button"), Attr("data-testid", "track-scope-period"),
-			Attr("aria-pressed", ariaBool(!isYearScope)), OnClick(usePeriodScope),
+			Attr("aria-pressed", ariaBool(!isYearScope)), periodScopeClick,
 			uistate.T("track.scopeSelectedPeriod", vw.Label())),
 		Button(ClassStr(yearCls), Type("button"), Attr("data-testid", "track-scope-year"),
-			Attr("aria-pressed", ariaBool(isYearScope)), OnClick(useYearScope),
+			Attr("aria-pressed", ariaBool(isYearScope)), yearScopeClick,
 			uistate.T("track.scopeLast12Months", from.Format("Jan 2006"), endLabel)),
 	)
 	introText := uistate.T("track.introPeriod", vw.Label(), wStart.Format("Jan 2, 2006"), endLabel)

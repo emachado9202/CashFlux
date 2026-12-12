@@ -809,18 +809,19 @@ func txnSaveFilterInline(props txnSaveFilterInlineProps) ui.Node {
 		formAtom.Set(false)
 		openAtom.Set(true)
 	}))
+	onSaveClick, onBrowseClick := OnClick(onSave), OnClick(onBrowse)
 	if !props.HasFilters && props.SavedCount == 0 {
 		return Fragment()
 	}
 	return Fragment(
 		If(props.HasFilters, Button(css.Class("btn btn-tool"), Type("button"),
 			Attr("data-testid", "txn-save-filter-inline"),
-			OnClick(onSave),
+			onSaveClick,
 			uiw.Icon(icon.Plus, css.Class(tw.ShrinkO, tw.W35, tw.H35)),
 			Span(uistate.T("transactions.saveFilterInline")))),
 		If(props.SavedCount > 0, Button(css.Class("btn btn-tool"), Type("button"),
 			Attr("data-testid", "txn-saved-filters-inline"),
-			OnClick(onBrowse),
+			onBrowseClick,
 			Span(uistate.T("transactions.savedFiltersInline")),
 			Span(css.Class("bud-filter-count"), strconv.Itoa(props.SavedCount)))),
 	)

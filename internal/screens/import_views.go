@@ -360,6 +360,7 @@ func importStatementCheckBanner(c *documentsController) ui.Node {
 		c.model.Append(c.source.Get(), []extract.Row{row})
 		c.syncDraft()
 	}))
+	addMissingClick := OnClick(addMissing)
 	switch check.Status {
 	case importdraft.StatementCheckMatched:
 		return Div(css.Class("notice"), Attr("data-testid", "import-statement-check"), Style(map[string]string{"margin-bottom": "var(--space-3)"}),
@@ -376,7 +377,7 @@ func importStatementCheckBanner(c *documentsController) ui.Node {
 		return Div(css.Class("notice notice-warn"), Attr("role", "alert"), Attr("data-testid", "import-statement-check"),
 			Style(map[string]string{"display": "flex", "flex-wrap": "wrap", "align-items": "center", "justify-content": "space-between", "gap": "var(--space-2)", "margin-bottom": "var(--space-3)"}),
 			Span(msg),
-			Button(css.Class("btn btn-sm"), Type("button"), Attr("data-testid", "import-add-missing-row"), OnClick(addMissing),
+			Button(css.Class("btn btn-sm"), Type("button"), Attr("data-testid", "import-add-missing-row"), addMissingClick,
 				IfElse(check.MatchesInterestGap, Text("+ Add interest row"), Text("+ Add missing row"))))
 	default:
 		return Div(css.Class(importMuted), Attr("data-testid", "import-statement-check"), Style(map[string]string{"margin-bottom": "var(--space-3)"}),

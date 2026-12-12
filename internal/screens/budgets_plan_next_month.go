@@ -46,10 +46,10 @@ type budgetPlanNextMonthProps struct {
 func budgetPlanNextMonthDialog(props budgetPlanNextMonthProps) ui.Node {
 	openAtom := useBudgetPlanNextMonthOpen()
 	openBudgetPlanNextMonthFn = func() { openAtom.Set(true) }
+	vw := uistate.UsePeriod().Get()
 	if !openAtom.Get() {
 		return Fragment()
 	}
-	vw := uistate.UsePeriod().Get()
 	dest := vw.Shift(1)
 	return ui.CreateElement(budgetPlanNextMonthInner, budgetPlanNextMonthInnerProps{
 		View:    props.View,

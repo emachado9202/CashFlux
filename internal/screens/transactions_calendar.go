@@ -163,6 +163,7 @@ func txnCalCalendar(props txnCalCalendarProps) ui.Node {
 			props.OnJumpMonth(props.Month.NextMonth)
 		}
 	}))
+	prevMatchClick, nextMatchClick := OnClick(onPrevMatch), OnClick(onNextMatch)
 	var allDatesPager ui.Node = Fragment()
 	if props.Month.AllDates && (!props.Month.PrevMonth.IsZero() || !props.Month.NextMonth.IsZero()) {
 		prevText := "← " + uistate.T("transactions.calEarliestMatch")
@@ -184,11 +185,11 @@ func txnCalCalendar(props txnCalCalendarProps) ui.Node {
 			Button(css.Class("btn btn-sm"), Type("button"), Attr("data-testid", "txn-cal-prev-match"),
 				Disabled(props.Month.PrevMonth.IsZero()),
 				Attr("aria-label", prevAria),
-				OnClick(onPrevMatch), prevText),
+				prevMatchClick, prevText),
 			Button(css.Class("btn btn-sm"), Type("button"), Attr("data-testid", "txn-cal-next-match"),
 				Disabled(props.Month.NextMonth.IsZero()),
 				Attr("aria-label", nextAria),
-				OnClick(onNextMatch), nextText),
+				nextMatchClick, nextText),
 		)
 	}
 	var matchStatus ui.Node = Fragment()
@@ -443,12 +444,13 @@ func txnCalMonthCell(props txnCalMonthCellProps) ui.Node {
 		If(summary.ShowNet, Span(ClassStr("txn-cal-net "+props.NetTone), props.NetStr)),
 		If(summary.ShowMoved, Span(css.Class("txn-cal-moved text-dim"), props.MovedStr)),
 		Span(css.Class("txn-cal-dots"), Fragment(dots...)), Fragment(ghosts...))
+	previewClick := OnClick(openPreview)
 	var previewBtn ui.Node = Fragment()
 	if props.Count > 0 && props.InMonth {
 		previewBtn = Button(css.Class("txn-cal-day-preview-btn"), Type("button"),
 			Attr("data-testid", "txn-cal-preview-btn-"+props.DateKey),
 			Attr("aria-label", uistate.T("transactions.calPreviewButton", txnCalPreviewTitle(props.DateKey))),
-			OnClick(openPreview), "⋯")
+			previewClick, "⋯")
 	}
 	return Div(css.Class("txn-cal-gridcell"), Attr("role", "gridcell"), Button(args...), previewBtn)
 }
