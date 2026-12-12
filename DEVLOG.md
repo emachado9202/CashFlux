@@ -1,3 +1,12 @@
+## 2026-12-12 — The account form shows a debt's opening without a sign
+
+After the conversion, a debt's edit form showed the raw −6000 opening, which breaks the owner's no-signs rule. The new `accountedit.OpeningText` seeds the field with the amount owed (the magnitude) for a `negative_owed` debt. `Apply` reads it back:
+- A figure of the same magnitude as the stored opening keeps the stored value, so an overpaid card's credit survives a rename.
+- A changed figure is the amount owed.
+- A new debt is always owed.
+
+The round trip is tested for a debt, a credit, an older positive card and an asset.
+
 ## 2026-12-12 — Converting existing positive-owed debts
 
 `internal/liabconvert` (pure) plans one account's conversion from `positive_owed` to `negative_owed`:

@@ -219,13 +219,20 @@ func Apply(base domain.Account, f Fields) (domain.Account, []Issue) {
 
 	if a.Class == domain.ClassLiability {
 		applyLiability(&a, f, cur, add)
-		// A new debt takes the opening as the amount owed whichever sign was typed (the form
-		// asks for the amount owed). So does a debt already kept as a negative balance when its
-		// opening is changed; an unchanged opening is kept, so saving an overpaid card under a
-		// new name does not turn its credit into debt. A card saved under the older positive
-		// convention keeps what was typed, so its posted amounts keep their meaning.
+		// A debt's opening is the amount owed, whichever sign is typed (the form shows it that
+		// way, see OpeningText). A new debt, and an edited one already kept as a negative
+		// balance, store it negative. An unchanged figure keeps what was stored, so saving an
+		// overpaid card under a new name does not turn its credit into debt. A card saved under
+		// the older positive convention keeps what was typed, so its posted amounts keep their
+		// meaning.
 		negative := base.WithLiabilitySign().LiabilitySign == domain.LiabilityNegativeOwed
-		if base.ID == "" || (negative && a.OpeningBalance.Amount != base.OpeningBalance.Amount) {
+		switch {
+		case base.ID == "":
+			a = a.WithOwedOpening()
+		case negative && magnitude(a.OpeningBalance.Amount) == magnitude(base.OpeningBalance.Amount):
+			a.OpeningBalance.Amount = base.OpeningBalance.Amount
+			a.LiabilitySign = domain.LiabilityNegativeOwed
+		case negative:
 			a = a.WithOwedOpening()
 		}
 	} else {
@@ -566,4 +573,22 @@ func WithShare(shares map[string]int, memberID, raw string) map[string]int {
 		out[memberID] = n
 	}
 	return out
+}
+
+// OpeningText is the opening balance as the account form shows it. A debt kept as a negative
+// balance shows the amount owed, with no sign to think about; any other account shows the
+// stored figure.
+func OpeningText(a domain.Account, decimals int) string {
+	minor := a.OpeningBalance.Amount
+	if a.IsLiability() && a.WithLiabilitySign().LiabilitySign == domain.LiabilityNegativeOwed {
+		minor = magnitude(minor)
+	}
+	return money.FormatMinor(minor, decimals)
+}
+
+func magnitude(v int64) int64 {
+	if v < 0 && v != math.MinInt64 {
+		return -v
+	}
+	return v
 }

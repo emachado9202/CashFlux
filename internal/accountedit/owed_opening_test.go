@@ -72,3 +72,35 @@ func TestApplyLeavesAPositiveConventionCardAsTyped(t *testing.T) {
 		t.Fatalf("opening %d sign %q, want 650000 positive_owed", a.OpeningBalance.Amount, a.LiabilitySign)
 	}
 }
+
+// The form shows a debt's opening as the amount owed, and saving that text unchanged
+// keeps the stored balance, debt or credit.
+func TestOpeningTextRoundTrips(t *testing.T) {
+	card := func(opening int64, sign domain.LiabilitySign) domain.Account {
+		return domain.Account{ID: "card", Class: domain.ClassLiability, Type: domain.TypeCreditCard, Currency: "USD",
+			LiabilitySign: sign, OpeningBalance: money.New(opening, "USD")}
+	}
+	for _, tc := range []struct {
+		name string
+		a    domain.Account
+		text string
+	}{
+		{"a debt shows the amount owed", card(-600000, domain.LiabilityNegativeOwed), "6000.00"},
+		{"an overpaid card shows its credit as a figure", card(2500, domain.LiabilityNegativeOwed), "25.00"},
+		{"an older positive card shows what is stored", card(600000, domain.LiabilityPositiveOwed), "6000.00"},
+		{"an asset shows what is stored", domain.Account{ID: "chk", Class: domain.ClassAsset, Type: domain.TypeChecking, Currency: "USD", OpeningBalance: money.New(-1500, "USD")}, "-15.00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := OpeningText(tc.a, 2); got != tc.text {
+				t.Fatalf("OpeningText = %q, want %q", got, tc.text)
+			}
+			f := valid()
+			f.Type, f.Opening = string(tc.a.Type), tc.text
+			got, issues := Apply(tc.a, f)
+			issuesOf(t, issues)
+			if got.OpeningBalance.Amount != tc.a.OpeningBalance.Amount {
+				t.Fatalf("saving the shown text changed the opening from %d to %d", tc.a.OpeningBalance.Amount, got.OpeningBalance.Amount)
+			}
+		})
+	}
+}

@@ -390,7 +390,7 @@ func AccountEditForm(props AccountEditFormProps) ui.Node {
 	nameS := ui.UseState(a.Name)
 	typeS := ui.UseState(string(a.Type))
 	varField := useEntityVarField(accountVarKind, nameS, a.VarName)
-	balS := ui.UseState(money.FormatMinor(a.OpeningBalance.Amount, dec))
+	balS := ui.UseState(accountedit.OpeningText(a, dec))
 	climS := ui.UseState(moneyMajorOrEmpty(a.CreditLimit, dec))
 	aprS := ui.UseState(rateFieldValue(a))
 	minpS := ui.UseState(moneyMajorOrEmpty(a.MinPayment, dec))
