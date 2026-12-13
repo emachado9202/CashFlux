@@ -292,7 +292,7 @@ func TestTransactionsCSVGuardDoesNotChangeNonTextColumns(t *testing.T) {
 func TestTransactionsCSVGuardsEveryNamedTextColumn(t *testing.T) {
 	nonTextColumns := map[string]struct{}{
 		"date": {}, "amount": {}, "cleared": {}, "cleared_at": {}, "reviewed": {},
-		"exclude_from_reports": {}, "balance_checkpoint_at": {},
+		"exclude_from_reports": {}, "balance_checkpoint_at": {}, "pending": {},
 	}
 	seenText := make(map[string]struct{}, len(csvTextColumns))
 	fixture := make([]string, len(csvHeader))

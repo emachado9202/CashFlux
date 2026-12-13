@@ -1,3 +1,11 @@
+## 2026-12-13 — Bank feed, step 3: persistence
+
+Records are stored as JSON, and the dataset export is JSON too, so `BankLink`, `ExternalID` and `Pending` round-trip with no store change. A test covers Export → Import → Load → Snapshot.
+
+The native transactions CSV is meant to be lossless as well, so `external_id` (text, guarded against spreadsheet formulas) and `pending` (bool) are appended after `subscription_name`. Positional readers of the older columns are unaffected. The CSV guard test makes every column declare whether it holds text, so `pending` is listed as non-text.
+
+Every native `internal/...` test passes.
+
 ## 2026-12-13 — Bank feed, step 2: `internal/bankfeed`
 
 A pure package that is the whole import decision. It has four parts:

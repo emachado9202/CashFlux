@@ -9,6 +9,7 @@ and every commit updates this file under `Unreleased`.
 ### Added
 - Accounts and transactions can now record that they come from the bank: an account remembers which bank account it is linked to, and a transaction keeps the bank's own id and whether the bank still shows it as pending. "From the bank" is a new choice in the transactions Source filter. Nothing links to a bank yet; this prepares the bank feed (docs/TELLER_BANK_FEED.md).
 - The bank feed's import rules, not yet wired to any screen. Each bank row is matched by the bank's own id first, then recognised as a purchase already in the ledger (same amount and payee within three days), so history imported from a file or typed by hand is not counted twice. A pending purchase follows the bank when it posts, keeps the category, note and tags you gave it even when the bank reissues it under a new id, and disappears if the bank drops it unless you had worked on it. The opening balance can be anchored so the account matches the bank's balance.
+- The transactions CSV export carries two new columns at the end, `external_id` and `pending`, so a bank row's id and pending state survive exporting and importing the file. The columns before them are unchanged.
 
 ## [2.4.0] - 2026-12-12
 

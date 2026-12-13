@@ -57,7 +57,7 @@ var csvHeader = []string{
 	// v2-only fields are appended so established positional columns stay stable.
 	"splits", "cleared_at", "legacy_member_id", "source_doc_id", "attachments", "custom",
 	"reviewed", "exclude_from_reports", "balance_checkpoint_at", "note", "holding_id", "goal_id",
-	"bill_account_id", "subscription_name",
+	"bill_account_id", "subscription_name", "external_id", "pending",
 }
 
 // csvTextColumns names every exported column whose values are text. Keep this
@@ -69,7 +69,7 @@ var csvTextColumns = map[string]struct{}{
 	"source": {}, "transfer_group_id": {}, "cashflux_export": {}, "member_ids": {},
 	"splits": {}, "legacy_member_id": {}, "source_doc_id": {}, "attachments": {},
 	"custom": {}, "note": {}, "holding_id": {}, "goal_id": {},
-	"bill_account_id": {}, "subscription_name": {},
+	"bill_account_id": {}, "subscription_name": {}, "external_id": {},
 }
 
 // csvGuardedColumnIndexes is derived once from the stable export header. The
@@ -196,6 +196,8 @@ func TransactionsToCSVWithNames(txns []domain.Transaction, names CSVExportNames)
 			t.GoalID,
 			t.BillAccountID,
 			t.SubscriptionName,
+			t.ExternalID,
+			strconv.FormatBool(t.Pending),
 		}
 		if includeNames {
 			row = append(row,
@@ -289,6 +291,10 @@ func applyCSVV2Fields(tx *domain.Transaction, row []string, idx map[string]int, 
 	tx.GoalID = csvText(row, idx, "goal_id", native)
 	tx.BillAccountID = csvText(row, idx, "bill_account_id", native)
 	tx.SubscriptionName = csvText(row, idx, "subscription_name", native)
+	tx.ExternalID = csvText(row, idx, "external_id", native)
+	if tx.Pending, err = parseCSVBool(row, idx, "pending", native); err != nil {
+		return err
+	}
 	timeColumns := []struct {
 		name   string
 		target *time.Time
