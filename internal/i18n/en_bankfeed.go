@@ -58,6 +58,8 @@ var bankfeedKeys = Catalog{
 	"bankfeed.connect":            "Connect a bank",
 	"bankfeed.checkNow":           "Check now",
 	"bankfeed.checking":           "Checking your banks…",
+	"bankfeed.checkDone":          "Your banks were checked. Anything new will appear in a moment.",
+	"bankfeed.checkFailed":        "Your banks couldn't be checked right now. If you just checked, wait a minute and try again.",
 	"bankfeed.fixIt":              "Fix it",
 	"bankfeed.fixItAria":          "Sign in to %s again",
 	"bankfeed.disconnect":         "Disconnect",

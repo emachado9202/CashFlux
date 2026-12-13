@@ -1,3 +1,7 @@
+## 2026-12-13: Bank feed: Check now reports its result
+
+`refreshBank` only logged a failure, so *Check now* went quiet when the server refused. That happens when it throttles `RefreshNow` to once a minute per login, or when the server can't be reached. `refreshBank` now returns the error. `BankFeedService.CheckNow` passes it to the card, which shows a short "checked" note or a plain failure. `RefreshBankNow` ignores the error as before.
+
 ## 2026-12-13: Bank feed: provider change, the Teller sign-in comes out
 
 The owner is moving the bank feed from Teller to Plaid, because Teller no longer takes sign-ups. Following the coordinator, this removes what was Teller-specific from step 6 and keeps the provider-neutral screens:

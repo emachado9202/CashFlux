@@ -122,12 +122,12 @@ func (bankFeedUI) KnownConnections() []backendrpc.BankConnection {
 	return append([]backendrpc.BankConnection(nil), bankFeedRecent.conns...)
 }
 
-func (bankFeedUI) CheckNow(done func()) {
+func (bankFeedUI) CheckNow(done func(error)) {
 	go func() {
-		refreshBank(backendrpc.RefreshBankNowRequest{})
+		err := refreshBank(backendrpc.RefreshBankNowRequest{})
 		requestBankFeedSync()
 		if done != nil {
-			done()
+			done(err)
 		}
 	}()
 }

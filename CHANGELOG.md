@@ -26,6 +26,7 @@ and every commit updates this file under `Unreleased`.
 - Saving an account always keeps its bank link as stored, so a Save right after Unlink can no longer link the account again.
 - The bank notes Settings keeps in memory (accounts waiting to be linked, balances that differ) now belong to the household that was open when they were found, and are never shown for another one.
 - **Connect a bank** and **Fix it** now say "Connecting a bank isn't available yet": the bank provider is changing, and the Teller sign-in page, its server exception and Teller-specific wording are removed before release. The Bank connections wording now talks about the bank and the server's bank connections, not one provider; the connection count shows only when the server reports a limit.
+- **Check now** in Bank connections now says whether the banks were checked, or that they couldn't be right now (for example, right after another check).
 
 ## [2.4.0] - 2026-12-12
 

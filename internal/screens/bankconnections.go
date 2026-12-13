@@ -67,8 +67,8 @@ type BankFeedService interface {
 	// once; the returned func stops waiting.
 	Connect(repairEnrollmentID string, useLastConnections bool, done func(BankConnectResult)) (cancel func())
 	// CheckNow asks the server to fetch every bank now and imports what it
-	// brings; done is called when the request is answered.
-	CheckNow(done func())
+	// brings; done is called with the server's answer.
+	CheckNow(done func(error))
 	// Disconnect removes a bank login.
 	Disconnect(ctx context.Context, enrollmentID string) error
 	// LinkAccount links an existing account to a bank account.
@@ -257,8 +257,13 @@ func BankConnectionsCard() ui.Node {
 			return
 		}
 		busy.Set(uistate.T("bankfeed.checking"))
-		svc.CheckNow(func() {
+		svc.CheckNow(func(err error) {
 			busy.Set("")
+			if err != nil {
+				uistate.PostNotice(uistate.T("bankfeed.checkFailed"), true)
+			} else {
+				uistate.PostTransient(uistate.T("bankfeed.checkDone"))
+			}
 			bump()
 		})
 	}

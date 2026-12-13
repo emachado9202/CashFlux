@@ -86,7 +86,7 @@ func requestBankFeedSync() {
 // workspace now, then imports what it brought.
 func RefreshBankNow() {
 	go func() {
-		refreshBank(backendrpc.RefreshBankNowRequest{})
+		_ = refreshBank(backendrpc.RefreshBankNowRequest{})
 		requestBankFeedSync()
 	}()
 }
@@ -152,12 +152,13 @@ func afterBankLink(enrollmentID string, sibling bool) {
 	requestBankFeedSync()
 }
 
-// refreshBank asks the server to fetch now for the active workspace.
-func refreshBank(req backendrpc.RefreshBankNowRequest) {
+// refreshBank asks the server to fetch now for the active workspace and
+// reports whether it agreed.
+func refreshBank(req backendrpc.RefreshBankNowRequest) error {
 	app := appstate.Default
 	scope, ok := currentV2Scope()
 	if app == nil || !ok {
-		return
+		return errors.New("this workspace is not connected to a server")
 	}
 	req.Owner, req.Workspace = v2RemoteAddress(scope.WorkspaceID)
 	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
@@ -165,9 +166,10 @@ func refreshBank(req backendrpc.RefreshBankNowRequest) {
 	resp, err := bankFeedRPC{}.RefreshNow(ctx, req)
 	if err != nil {
 		app.Log().Warn("bank refresh failed", "fullHistory", req.FullHistory, "err", err)
-		return
+		return err
 	}
 	app.Log().Info("bank refresh done", "fetched", resp.Fetched, "fullHistory", req.FullHistory)
+	return nil
 }
 
 // runBankFeedPass does one pass for the active workspace when it is unlocked,
