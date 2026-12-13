@@ -14,7 +14,7 @@ import (
 )
 
 // BankInboxKeyPrefix starts the appkv keys that hold the household's bank inbox
-// key pair (docs/TELLER_BANK_FEED.md).
+// key pair (docs/BANK_FEED_PLAID.md).
 //
 // The pair lives in the dataset, not on the device, because every device of the
 // household must open the items the server seals to it. appkv rows are ordinary

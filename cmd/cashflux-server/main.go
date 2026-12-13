@@ -237,8 +237,8 @@ func main() {
 	stopBlobCleanup := server.StartBlobCleanup(ctx, cfg.DataDir, 0, 0, logger)
 	defer stopBlobCleanup()
 
-	// Fetch linked banks in the background (docs/TELLER_BANK_FEED.md). It
-	// returns at once when no Teller application is configured.
+	// Fetch linked banks in the background (docs/BANK_FEED_PLAID.md). It
+	// returns at once when Plaid is not configured.
 	go bankFeed.RunPoller(ctx, 5*time.Minute)
 
 	select {

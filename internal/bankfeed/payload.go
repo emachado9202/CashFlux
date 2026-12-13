@@ -16,24 +16,24 @@ type AccountPlan struct {
 	// HasBalance is true.
 	BankBalance int64
 	HasBalance  bool
-	// Skipped counts rows the bank sent that could not be read (a bad amount or
-	// date); they are left out rather than guessed.
+	// Skipped counts rows the bank sent that could not be read (a bad amount,
+	// date or currency); they are left out rather than guessed.
 	Skipped int
 }
 
 // PayloadPlan is what one inbox item changes across the household's accounts.
 type PayloadPlan struct {
 	Accounts []AccountPlan
-	// Unlinked are bank accounts no CashFlux account is linked to yet.
-	Unlinked []TellerAccount
-	// Closed are bank accounts the bank reports closed. Nothing is changed for
-	// them: an empty fetch must not read as every pending row being dropped.
-	Closed []TellerAccount
+	// Unlinked are bank accounts in the item no CashFlux account is linked to
+	// yet, each stamped with the item's bank login.
+	Unlinked []BankAccountSnapshot
 }
 
-// PlanPayload decides what an inbox item changes, account by account. Only
-// accounts linked to a bank account in the item are touched; closed bank
-// accounts and ones nobody has linked are reported and left alone.
+// PlanPayload decides what an inbox item changes, account by account, with
+// PlanChanges. Only accounts linked to a bank account the item mentions are
+// touched, and a Full item's "absent means removed" rule applies only to
+// accounts the item lists; bank accounts nobody has linked are reported and
+// left alone. Items of one login must be planned and applied in Seq order.
 func PlanPayload(p InboxPayload, accounts []domain.Account, existing []domain.Transaction) PayloadPlan {
 	linked := map[string]domain.Account{}
 	for _, a := range accounts {
@@ -41,35 +41,73 @@ func PlanPayload(p InboxPayload, accounts []domain.Account, existing []domain.Tr
 			linked[a.BankLink.ExternalAccountID] = a
 		}
 	}
-	var out PayloadPlan
-	for _, af := range p.Accounts {
-		if af.Closed {
-			out.Closed = append(out.Closed, af.Account)
+	snapshots := map[string]BankAccountSnapshot{}
+	mentioned := map[string]bool{}
+	for _, s := range p.Accounts {
+		snapshots[s.AccountID] = s
+		mentioned[s.AccountID] = true
+	}
+	upserts := map[string][]PlaidTransaction{}
+	for _, t := range append(append([]PlaidTransaction{}, p.Added...), p.Modified...) {
+		upserts[t.AccountID] = append(upserts[t.AccountID], t)
+		mentioned[t.AccountID] = true
+	}
+	removed := map[string][]string{}
+	var removedAnywhere []string
+	for _, r := range p.Removed {
+		if r.AccountID == "" {
+			removedAnywhere = append(removedAnywhere, r.TransactionID)
 			continue
 		}
-		acc, ok := linked[af.Account.ID]
+		removed[r.AccountID] = append(removed[r.AccountID], r.TransactionID)
+		mentioned[r.AccountID] = true
+	}
+
+	var out PayloadPlan
+	for id := range mentioned {
+		snap, listed := snapshots[id]
+		acc, ok := linked[id]
 		if !ok {
-			out.Unlinked = append(out.Unlinked, af.Account)
+			if listed {
+				if snap.EnrollmentID == "" {
+					snap.EnrollmentID = p.EnrollmentID
+				}
+				out.Unlinked = append(out.Unlinked, snap)
+			}
 			continue
+		}
+		accountType := snap.Type
+		if !listed {
+			accountType = typeForAccount(acc)
 		}
 		ap := AccountPlan{Account: acc}
-		var incoming []Mapped
-		for _, tt := range af.Transactions {
-			m, err := MapTransaction(tt, acc, af.Account.IsCredit())
+		c := Changes{Account: acc, Full: p.Full && listed, Removed: append(append([]string{}, removed[id]...), removedAnywhere...)}
+		for _, pt := range upserts[id] {
+			m, err := MapPlaidTransaction(pt, acc, accountType)
 			if err != nil {
 				ap.Skipped++
 				continue
 			}
-			incoming = append(incoming, m)
+			c.Upserts = append(c.Upserts, m)
 		}
-		ap.Plan = Reconcile(Fetch{Account: acc, Incoming: incoming, From: p.From, To: p.To}, existing)
-		if af.Balance != nil {
-			if bal, err := BankBalanceMinor(*af.Balance, acc, af.Account.IsCredit()); err == nil {
+		ap.Plan = PlanChanges(c, existing)
+		if listed {
+			if bal, err := PlaidBalanceMinor(snap, acc); err == nil {
 				ap.BankBalance, ap.HasBalance = bal, true
 			}
 		}
 		out.Accounts = append(out.Accounts, ap)
 	}
 	sort.SliceStable(out.Accounts, func(i, j int) bool { return out.Accounts[i].Account.ID < out.Accounts[j].Account.ID })
+	sort.SliceStable(out.Unlinked, func(i, j int) bool { return out.Unlinked[i].AccountID < out.Unlinked[j].AccountID })
 	return out
+}
+
+// typeForAccount is the Plaid account type to read a linked account's rows
+// as when the item does not describe the bank account.
+func typeForAccount(acc domain.Account) string {
+	if acc.Class == domain.ClassLiability {
+		return PlaidTypeCredit
+	}
+	return PlaidTypeDepository
 }

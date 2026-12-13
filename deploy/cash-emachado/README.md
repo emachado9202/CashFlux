@@ -81,43 +81,38 @@ Actions secret and set the `CASHFLUX_DEPLOY_HOOK_URL` variable.
 `/etc/cashflux` and `/opt/cashflux` stay root-only (they hold secrets and
 `.env`); that is why the hook's files live in `/opt/cashflux-hook`.
 
-## Bank feed (Teller)
+## Bank feed (Plaid)
 
-The bank feed stays off until the Teller settings below are present. The
-certificate, its private key, the signing key and the webhook secret go only
-on the droplet. Never put them in the repository, an issue or a chat.
+The bank feed stays off until the Plaid client id and secret below are
+present. Both go only in `/opt/cashflux/.env` on the droplet. Never put them
+in the repository, an issue or a chat. No certificate or mounted file is
+needed.
 
-```sh
-install -d -m 0750 -o root -g 65532 /etc/cashflux/teller
-install -m 0440 -o root -g 65532 certificate.pem private_key.pem /etc/cashflux/teller/
-```
-
-Mount that folder read-only in the `cashflux-server` service of
-`/opt/cashflux/compose.yaml`:
-
-```yaml
-    volumes:
-      - /etc/cashflux/teller:/run/secrets/teller:ro
-```
-
-Then add the settings to `/opt/cashflux/.env`:
+Add the settings to `/opt/cashflux/.env`:
 
 ```sh
-CASHFLUX_SERVER_TELLER_APP_ID=app_...
-CASHFLUX_SERVER_TELLER_ENV=development           # sandbox while testing
-CASHFLUX_SERVER_TELLER_CERT_FILE=/run/secrets/teller/certificate.pem
-CASHFLUX_SERVER_TELLER_KEY_FILE=/run/secrets/teller/private_key.pem
-CASHFLUX_SERVER_TELLER_SIGNING_KEY=...           # Teller's token signing public key
-CASHFLUX_SERVER_TELLER_WEBHOOK_SECRET=...        # optional; webhooks speed up updates
-CASHFLUX_SERVER_TELLER_POLL_INTERVAL=4h
+CASHFLUX_SERVER_PLAID_CLIENT_ID=...
+CASHFLUX_SERVER_PLAID_SECRET=...                 # the secret for the chosen environment
+CASHFLUX_SERVER_PLAID_ENV=sandbox                # sandbox while testing, then production
+CASHFLUX_SERVER_PLAID_WEBHOOK_URL=https://cash.emachado.ai/v1/bankfeed/plaid/webhook
+CASHFLUX_SERVER_PLAID_POLL_INTERVAL=4h           # how often each login is checked; at least 15m
+CASHFLUX_SERVER_PLAID_ITEM_LIMIT=10              # bank logins the plan pays for; 0 means no limit
 ```
 
-Finally, run `docker compose up -d cashflux-server`. The server refuses to
-start if a setting is inconsistent. For example, outside sandbox it needs a
-certificate, and it always needs `CASHFLUX_SERVER_MASTER_KEY`. If Teller sends
-webhooks, set their URL in the Teller dashboard to
-`https://cash.emachado.ai/v1/bankfeed/teller/webhook`.
+Then run `docker compose up -d cashflux-server`. The server refuses to start
+if a setting is inconsistent: a client id without a secret (or the reverse),
+an environment other than `sandbox` or `production`, a webhook address that is
+not `https`, a check more often than every 15 minutes, or no
+`CASHFLUX_SERVER_MASTER_KEY`. The webhook is optional but makes new
+transactions arrive within minutes; the server checks each login on the poll
+interval either way. Plaid signs every webhook, and the server checks that
+signature against Plaid's published keys before acting on one.
 
-The release that adds the bank feed moves the database to schema 25. Older
+`CASHFLUX_SERVER_PLAID_BASE_URL` exists only for tests against a fake Plaid;
+leave it unset.
+
+The release that adds the bank feed moves the database to schema 25. A test
+database that ran an earlier, unreleased build of that schema must be
+recreated. Older
 images refuse that database. A rollback past that release therefore needs the
 matching `pre-deploy-*.db` copy restored first (see "Manual rollback" above).

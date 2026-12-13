@@ -1,6 +1,6 @@
 # Bank feed: switching the provider from Teller to Plaid
 
-Status: **draft, 2026-12-13, awaiting the owner's approval.** This document changes
+Status: **approved 2026-12-13; steps 1–3 built on `agent/plaid-core`** (see "Build order"). This document changes
 [`TELLER_BANK_FEED.md`](./TELLER_BANK_FEED.md) only where the provider shows. Everything not
 mentioned here stays as approved there.
 
@@ -142,13 +142,33 @@ and `full`, and `import_floor` goes away. The client data model only gains the p
 
 ## Build order
 
-1. Connector `internal/plaid` with tests against a fake server, and the webhook check.
-2. Server: change-stream inbox, rewritten migration 25, Link sessions, webhooks; tests.
-3. Pure package `internal/bankfeed`: Plaid mapping, explicit removals,
+1. **Built.** Connector `internal/plaid` with tests against a fake server, and the webhook check.
+2. **Built.** Server: change-stream inbox, rewritten migration 25, Link sessions, webhooks; tests.
+3. **Built.** Pure package `internal/bankfeed`: Plaid mapping, explicit removals,
    `pending_transaction_id`; tests.
 4. Client: apply items in order, handle *full* items.
 5. Bank sign-in page `/bank-connect.html` with its headers, and wiring to the existing buttons.
 6. Plaid sandbox test (`user_good` / `pass_good`): check signs, posting of pending purchases,
    repair, removals. Then the owner's 10 real logins.
 
-The Teller code is removed in step 1 so no dead code remains.
+The Teller code is removed so no dead code remains. It went in the commit that switched the
+server and the inbox over (after steps 1 and 3 landed alongside it), not in step 1, so every
+commit builds.
+
+### Where the build refined this document
+
+- **Ids keep their generic names.** `EnrollmentID` holds Plaid's `item_id` and the server
+  tables keep their names (`bank_enrollments`, …); only the meaning changed.
+- **The full flag's column is `is_full`**, because `full` is an SQL keyword.
+- **Full items are guarded.** A full item is never sealed while Plaid still reports
+  `NOT_READY`; it applies only to accounts it lists, and treats as removed only rows dated on
+  or after the oldest row it holds for that account, so a history Plaid is still preparing
+  never reads as rows gone.
+- **A waiting stream stays bounded.** Past 200 waiting items, or one older than 60 days, the
+  next poll fetches the whole history as one full item, which replaces what waited.
+- **A key change refetches from scratch.** Registering a new inbox key drops what waited and
+  resets every login's cursor; a poll that was running when the key changed is dropped.
+- **CompleteLink can be repeated.** A session completed once answers again with the login it
+  made, so a lost reply never costs one of the 10 logins.
+- **Balances alone are worth an item.** The server keeps a keyed fingerprint of each login's
+  accounts and balances (never the balances themselves) and seals an item when it changes.

@@ -14,33 +14,38 @@ import (
 )
 
 // InboxVersion is the version of the inbox payload format.
-const InboxVersion = 1
+//
+// Version 2 is Plaid's change stream: each item carries what changed since
+// the previous item of the same bank login, in order (Seq), or the login's
+// whole current history (Full).
+const InboxVersion = 2
 
 // ErrInboxVersion is returned for a payload written by a newer format.
 var ErrInboxVersion = errors.New("bankfeed: inbox item uses a newer format")
 
-// AccountFetch is what one fetch returned for one bank account.
-type AccountFetch struct {
-	Account      TellerAccount       `json:"account"`
-	Transactions []TellerTransaction `json:"transactions,omitempty"`
-	// Balance is nil when the bank gave none.
-	Balance *TellerBalance `json:"balance,omitempty"`
-	// Closed is true when the bank reports the account closed.
-	Closed bool `json:"closed,omitempty"`
-}
-
-// InboxPayload is one fetch of one bank login, as the server seals it for the
-// household's devices.
+// InboxPayload is one sealed item of one bank login's change stream, as the
+// server seals it for the household's devices.
+//
+// A device applies a login's items in Seq order. A Full item holds the
+// login's whole current history and supersedes every earlier item: the
+// server deletes older waiting items of the login when it stores one.
 type InboxPayload struct {
-	Version      int    `json:"version"`
+	Version int `json:"version"`
+	// EnrollmentID is the bank login the item belongs to (Plaid's item_id).
 	EnrollmentID string `json:"enrollmentId"`
 	Institution  string `json:"institution,omitempty"`
-	// From and To bound the days fetched, inclusive. A zero From means the
-	// bank's full history.
-	From      time.Time      `json:"from,omitempty"`
-	To        time.Time      `json:"to"`
-	FetchedAt time.Time      `json:"fetchedAt"`
-	Accounts  []AccountFetch `json:"accounts"`
+	// Seq orders a login's items; it only grows.
+	Seq int64 `json:"seq"`
+	// Full is true when the item is the login's whole current history rather
+	// than the changes since the previous item.
+	Full      bool      `json:"full,omitempty"`
+	FetchedAt time.Time `json:"fetchedAt"`
+	// Accounts are the login's accounts with their balances at FetchedAt.
+	Accounts []BankAccountSnapshot `json:"accounts,omitempty"`
+	// Added, Modified and Removed are Plaid's changes; an id is in at most one.
+	Added    []PlaidTransaction   `json:"added,omitempty"`
+	Modified []PlaidTransaction   `json:"modified,omitempty"`
+	Removed  []RemovedTransaction `json:"removed,omitempty"`
 }
 
 // InboxKeyPair is a household's inbox key pair. The public key is published on

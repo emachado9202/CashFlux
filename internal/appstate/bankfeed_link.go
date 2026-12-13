@@ -84,7 +84,7 @@ func (a *App) UnlinkBankAccount(accountID string) error {
 // market or CD account a savings account, and a credit account a credit card
 // kept as a negative balance (domain.Account.WithOwedOpening). The opening
 // balance starts at zero; the first import anchors it to the bank's balance.
-func (a *App) CreateAccountFromBank(acct bankfeed.TellerAccount, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
+func (a *App) CreateAccountFromBank(acct bankfeed.BankAccountSnapshot, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
 	if err := a.roleGuard(); err != nil {
 		return domain.Account{}, err
 	}
@@ -95,18 +95,15 @@ func (a *App) CreateAccountFromBank(acct bankfeed.TellerAccount, enrollmentID, i
 	if strings.TrimSpace(enrollmentID) == "" {
 		enrollmentID = acct.EnrollmentID
 	}
-	if strings.TrimSpace(institution) == "" {
-		institution = acct.Institution.Name
-	}
-	link := domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: strings.TrimSpace(enrollmentID),
-		ExternalAccountID: strings.TrimSpace(acct.ID), LinkedAt: a.clock().UTC()}
+	link := domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: strings.TrimSpace(enrollmentID),
+		ExternalAccountID: strings.TrimSpace(acct.AccountID), LinkedAt: a.clock().UTC()}
 	if link.EnrollmentID == "" || link.ExternalAccountID == "" {
 		return domain.Account{}, ErrBankLinkInvalid
 	}
 	if err := a.checkBankAccountFree("", link.ExternalAccountID); err != nil {
 		return domain.Account{}, err
 	}
-	cur := strings.ToUpper(strings.TrimSpace(acct.Currency))
+	cur := acct.Currency()
 	scope := domain.ScopeIndividual
 	if ownerMemberID == domain.GroupOwnerID {
 		scope = domain.ScopeShared
@@ -119,7 +116,7 @@ func (a *App) CreateAccountFromBank(acct bankfeed.TellerAccount, enrollmentID, i
 		Class:          typ.Class(),
 		Type:           typ,
 		Institution:    strings.TrimSpace(institution),
-		Mask:           strings.TrimSpace(acct.LastFour),
+		Mask:           strings.TrimSpace(acct.Mask),
 		BankLink:       &link,
 		Currency:       cur,
 		OpeningBalance: money.New(0, cur),
@@ -146,13 +143,13 @@ func (a *App) checkBankAccountFree(accountID, externalAccountID string) error {
 	return nil
 }
 
-func bankAccountType(acct bankfeed.TellerAccount) (domain.AccountType, error) {
+func bankAccountType(acct bankfeed.BankAccountSnapshot) (domain.AccountType, error) {
 	switch acct.Type {
-	case "credit":
+	case bankfeed.PlaidTypeCredit:
 		return domain.TypeCreditCard, nil
-	case "depository":
+	case bankfeed.PlaidTypeDepository:
 		switch acct.Subtype {
-		case "savings", "money_market", "certificate_of_deposit":
+		case "savings", "money market", "cd":
 			return domain.TypeSavings, nil
 		default:
 			return domain.TypeChecking, nil
@@ -162,7 +159,7 @@ func bankAccountType(acct bankfeed.TellerAccount) (domain.AccountType, error) {
 	}
 }
 
-func bankAccountName(acct bankfeed.TellerAccount, institution string) string {
+func bankAccountName(acct bankfeed.BankAccountSnapshot, institution string) string {
 	if name := strings.TrimSpace(acct.Name); name != "" {
 		return name
 	}
@@ -170,7 +167,7 @@ func bankAccountName(acct bankfeed.TellerAccount, institution string) string {
 	if name == "" {
 		name = "Bank account"
 	}
-	if last := strings.TrimSpace(acct.LastFour); last != "" {
+	if last := strings.TrimSpace(acct.Mask); last != "" {
 		name += " ••" + last
 	}
 	return name

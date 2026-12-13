@@ -16,6 +16,9 @@ import (
 
 var now = time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC)
 
+// usd is a bank account balance block that only names its currency.
+var usd = bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}
+
 func TestStatus(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -108,7 +111,7 @@ func TestRefusalFor(t *testing.T) {
 
 func linkedAccount(id, external string) domain.Account {
 	return domain.Account{ID: id, Name: id, Currency: "USD",
-		BankLink: &domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: external}}
+		BankLink: &domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1", ExternalAccountID: external}}
 }
 
 func TestUnlinked(t *testing.T) {
@@ -116,7 +119,6 @@ func TestUnlinked(t *testing.T) {
 		{EnrollmentID: "enr_1", Institution: "Chase", Status: "active", Accounts: []backendrpc.BankAccount{
 			{AccountID: "acc_a", Name: "Savings", Type: "depository", Subtype: "savings", Currency: "USD", LastFour: "1111"},
 			{AccountID: "acc_b", Name: "Checking", Type: "depository", Subtype: "checking", Currency: "USD", LastFour: "2222"},
-			{AccountID: "acc_c", Name: "Old", Type: "depository", Currency: "USD", Status: "closed"},
 		}},
 		{EnrollmentID: "enr_2", Institution: "Amex", Status: "needs_signin", Accounts: []backendrpc.BankAccount{
 			{AccountID: "acc_d", Name: "Gold", Type: "credit", Subtype: "credit_card", Currency: "USD", LastFour: "3333"},
@@ -125,26 +127,26 @@ func TestUnlinked(t *testing.T) {
 			{AccountID: "acc_e", Name: "Gone", Currency: "USD"},
 		}},
 	}
-	imported := []bankfeed.TellerAccount{
-		{ID: "acc_f", EnrollmentID: "enr_1", Name: "Brokerage cash", Currency: "USD"},
-		{ID: "acc_b", EnrollmentID: "enr_1", Name: "Checking", Currency: "USD"},
-		{ID: "acc_g", EnrollmentID: "enr_9", Name: "Unknown login", Currency: "USD"},
+	imported := []bankfeed.BankAccountSnapshot{
+		{AccountID: "acc_f", EnrollmentID: "enr_1", Name: "Brokerage cash", Balances: usd},
+		{AccountID: "acc_b", EnrollmentID: "enr_1", Name: "Checking", Balances: usd},
+		{AccountID: "acc_g", EnrollmentID: "enr_9", Name: "Unknown login", Balances: usd},
 	}
 	accounts := []domain.Account{linkedAccount("mine", "acc_a")}
 
 	got := Unlinked(conns, imported, accounts)
 	var ids []string
 	for _, u := range got {
-		ids = append(ids, u.Account.ID)
+		ids = append(ids, u.Account.AccountID)
 	}
 	want := []string{"acc_d", "acc_f", "acc_b"}
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("Unlinked ids = %v, want %v", ids, want)
 	}
-	if got[0].Institution != "Amex" || got[0].Account.EnrollmentID != "enr_2" || got[0].Account.Institution.Name != "Amex" {
+	if got[0].Institution != "Amex" || got[0].Account.EnrollmentID != "enr_2" {
 		t.Fatalf("Amex row = %+v", got[0])
 	}
-	if got[2].Account.LastFour != "2222" || got[2].Account.Subtype != "checking" {
+	if got[2].Account.Mask != "2222" || got[2].Account.Currency() != "USD" || got[2].Account.Subtype != "checking" {
 		t.Fatalf("server row lost fields: %+v", got[2].Account)
 	}
 	if len(Unlinked(nil, imported, nil)) != 0 {
@@ -160,7 +162,7 @@ func TestLinkCandidates(t *testing.T) {
 		{ID: "4", Name: "Archived", Currency: "USD", Archived: true},
 		linkedAccount("5", "acc_x"),
 	}
-	got := LinkCandidates(bankfeed.TellerAccount{Currency: "USD"}, accounts, "USD")
+	got := LinkCandidates(bankfeed.BankAccountSnapshot{Balances: usd}, accounts, "USD")
 	var names []string
 	for _, a := range got {
 		names = append(names, a.Name)
@@ -168,21 +170,21 @@ func TestLinkCandidates(t *testing.T) {
 	if want := []string{"Everyday", "Joint checking"}; !reflect.DeepEqual(names, want) {
 		t.Fatalf("LinkCandidates = %v, want %v", names, want)
 	}
-	if got := LinkCandidates(bankfeed.TellerAccount{Currency: "USD"}, accounts, "EUR"); len(got) != 1 {
+	if got := LinkCandidates(bankfeed.BankAccountSnapshot{Balances: usd}, accounts, "EUR"); len(got) != 1 {
 		t.Fatalf("a currency-less account follows the base currency; got %d", len(got))
 	}
-	if got := LinkCandidates(bankfeed.TellerAccount{}, accounts, "USD"); len(got) != 0 {
+	if got := LinkCandidates(bankfeed.BankAccountSnapshot{}, accounts, "USD"); len(got) != 0 {
 		t.Fatal("a bank account without a currency matches nothing")
 	}
 }
 
 func TestBankAccountLabel(t *testing.T) {
 	cases := []struct {
-		acct bankfeed.TellerAccount
+		acct bankfeed.BankAccountSnapshot
 		want Phrase
 	}{
-		{bankfeed.TellerAccount{Name: "Checking", LastFour: "1234"}, Phrase{"bankfeed.accountWithDigits", []any{"Checking", "1234"}}},
-		{bankfeed.TellerAccount{Subtype: "savings"}, Phrase{"bankfeed.account", []any{"savings"}}},
+		{bankfeed.BankAccountSnapshot{Name: "Checking", Mask: "1234"}, Phrase{"bankfeed.accountWithDigits", []any{"Checking", "1234"}}},
+		{bankfeed.BankAccountSnapshot{Subtype: "savings"}, Phrase{"bankfeed.account", []any{"savings"}}},
 	}
 	for _, tc := range cases {
 		if got := BankAccountLabel(tc.acct); !reflect.DeepEqual(got, tc.want) {
@@ -222,7 +224,7 @@ func TestSummarizeAndNotice(t *testing.T) {
 	result := func(added, sorted int, unlinked ...string) appstate.BankImportResult {
 		r := appstate.BankImportResult{Accounts: []appstate.BankAccountImport{{Added: added, Categorized: sorted}}}
 		for _, id := range unlinked {
-			r.Unlinked = append(r.Unlinked, bankfeed.TellerAccount{ID: id})
+			r.Unlinked = append(r.Unlinked, bankfeed.BankAccountSnapshot{AccountID: id})
 		}
 		return r
 	}
@@ -306,15 +308,15 @@ func TestMergeDrift(t *testing.T) {
 }
 
 func TestMergeUnlinked(t *testing.T) {
-	prev := []bankfeed.TellerAccount{{ID: "x", EnrollmentID: "enr_1"}, {ID: "y", EnrollmentID: "enr_2"}}
+	prev := []bankfeed.BankAccountSnapshot{{AccountID: "x", EnrollmentID: "enr_1"}, {AccountID: "y", EnrollmentID: "enr_2"}}
 	results := []appstate.BankImportResult{
-		{EnrollmentID: "enr_1", Unlinked: []bankfeed.TellerAccount{{ID: "z"}}},
-		{EnrollmentID: "enr_3", Unlinked: []bankfeed.TellerAccount{{ID: "y", EnrollmentID: "enr_2"}}},
+		{EnrollmentID: "enr_1", Unlinked: []bankfeed.BankAccountSnapshot{{AccountID: "z"}}},
+		{EnrollmentID: "enr_3", Unlinked: []bankfeed.BankAccountSnapshot{{AccountID: "y", EnrollmentID: "enr_2"}}},
 	}
 	got := MergeUnlinked(prev, results)
 	var ids []string
 	for _, a := range got {
-		ids = append(ids, a.ID+"/"+a.EnrollmentID)
+		ids = append(ids, a.AccountID+"/"+a.EnrollmentID)
 	}
 	if want := []string{"y/enr_2", "z/enr_1"}; !reflect.DeepEqual(ids, want) {
 		t.Fatalf("MergeUnlinked = %v, want %v", ids, want)

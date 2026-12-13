@@ -34,8 +34,8 @@ type Config struct {
 	Billing   bool
 	AppOrigin string
 	MasterKey string
-	// Teller configures the bank feed (docs/TELLER_BANK_FEED.md).
-	Teller TellerConfig
+	// Plaid configures the bank feed (docs/BANK_FEED_PLAID.md).
+	Plaid PlaidConfig
 	// RegistrationOpen enables unauthenticated username/password self-signup.
 	// It is deliberately false by default: new people request access and wait
 	// for an operator, while existing users and operator-created accounts keep
@@ -245,10 +245,10 @@ func FromEnv() (Config, error) {
 		cfg.Token = token
 		cfg.GeneratedToken = true
 	}
+	cfg.Plaid = plaidConfigFromEnv()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
-	cfg.Teller = tellerConfigFromEnv()
 	return cfg, nil
 }
 
@@ -269,7 +269,7 @@ func (c Config) Validate() error {
 	if c.MasterKey != "" && !validAESKeyLength(len(c.MasterKey)) {
 		return fmt.Errorf("server: master key must be 16, 24, or 32 bytes")
 	}
-	if err := c.Teller.validate(c.MasterKey); err != nil {
+	if err := c.Plaid.validate(c.MasterKey); err != nil {
 		return err
 	}
 	if strings.TrimSpace(c.PayPalAPIBaseURL) != "" {

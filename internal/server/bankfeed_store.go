@@ -14,11 +14,15 @@ import (
 	"time"
 )
 
-// Bank-feed storage (docs/TELLER_BANK_FEED.md). The server keeps, per shared
+// Bank-feed storage (docs/BANK_FEED_PLAID.md). The server keeps, per shared
 // workspace: the inbox public key the household's devices registered, each
-// bank login (enrollment) with its Teller access token encrypted under the
-// master key, the bank accounts it holds, and at most one sealed inbox item per
-// enrollment. It never stores a bank transaction it can read.
+// bank login with its Plaid access token encrypted under the master key and
+// its sync cursor, the bank accounts it holds, and the login's ordered stream
+// of sealed inbox items. It never stores a bank transaction it can read.
+//
+// Tables keep the generic names of the first provider on purpose: an
+// "enrollment" is a bank login, which Plaid calls an Item, and enrollment_id
+// holds Plaid's item_id.
 
 // Enrollment states.
 const (
@@ -31,7 +35,18 @@ const (
 // in the addressed workspace.
 var errBankEnrollmentNotFound = errors.New("server store: bank enrollment not found")
 
-// migrateTo25 adds the bank-feed tables. Every change is additive.
+// errBankSessionUsed is returned when another request completed the same Link
+// session first.
+var errBankSessionUsed = errors.New("server store: bank link session already used")
+
+// errBankInboxStale is returned when an item sealed by a poll can no longer
+// be stored as it is: the inbox key, the cursor or the stream moved on while
+// the poll was fetching.
+var errBankInboxStale = errors.New("server store: bank inbox moved on during the fetch")
+
+// migrateTo25 adds the bank-feed tables. Every change is additive. It was
+// rewritten in place for Plaid before any release; a database that ran the
+// earlier, unreleased bank-feed version must be recreated.
 func (s *Store) migrateTo25() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -44,23 +59,26 @@ func (s *Store) migrateTo25() error {
   PRIMARY KEY(owner_user_id, workspace_id))`,
 		`CREATE TABLE IF NOT EXISTS bank_link_nonces (
   nonce TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  repair_enrollment_id TEXT NOT NULL DEFAULT '', enrollment_id TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL, used_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS bank_enrollments (
   enrollment_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-  institution TEXT NOT NULL DEFAULT '', token_ciphertext BLOB, token_nonce BLOB,
+  institution TEXT NOT NULL DEFAULT '', institution_id TEXT NOT NULL DEFAULT '', token_ciphertext BLOB, token_nonce BLOB,
   status TEXT NOT NULL, status_reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL,
-  import_floor TEXT NOT NULL DEFAULT '', last_polled_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '')`,
+  sync_cursor TEXT NOT NULL DEFAULT '', inbox_seq INTEGER NOT NULL DEFAULT 0, accounts_digest TEXT NOT NULL DEFAULT '',
+  update_status TEXT NOT NULL DEFAULT '', last_polled_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS bank_enrollments_ws ON bank_enrollments(owner_user_id, workspace_id)`,
 		`CREATE TABLE IF NOT EXISTS bank_accounts (
   account_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
   type TEXT NOT NULL DEFAULT '', subtype TEXT NOT NULL DEFAULT '', currency TEXT NOT NULL DEFAULT '',
-  last_four TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '')`,
+  last_four TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS bank_accounts_enrollment ON bank_accounts(enrollment_id)`,
 		`CREATE TABLE IF NOT EXISTS bank_inbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner_user_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-  enrollment_id TEXT NOT NULL, encapsulated BLOB NOT NULL, ciphertext BLOB NOT NULL,
-  window_from TEXT NOT NULL DEFAULT '', window_to TEXT NOT NULL, created_at TEXT NOT NULL)`,
+  enrollment_id TEXT NOT NULL, seq INTEGER NOT NULL, is_full INTEGER NOT NULL DEFAULT 0,
+  encapsulated BLOB NOT NULL, ciphertext BLOB NOT NULL, created_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS bank_inbox_ws ON bank_inbox(owner_user_id, workspace_id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS bank_inbox_stream ON bank_inbox(enrollment_id, seq)`,
 	} {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("server store: migrate v25 schema: %w", err)
@@ -78,16 +96,27 @@ type bankEnrollment struct {
 	OwnerID       string
 	WorkspaceID   string
 	Institution   string
+	InstitutionID string
 	Status        string
 	StatusReason  string
 	CreatedBy     string
 	CreatedAt     time.Time
-	ImportFloor   time.Time // zero: nothing imported yet, fetch the full history
+	// SyncCursor is where the next /transactions/sync starts; empty means the
+	// whole history.
+	SyncCursor string
+	// InboxSeq is the Seq of the last item stored for the login.
+	InboxSeq int64
+	// AccountsDigest fingerprints the accounts and balances last sealed, keyed
+	// by the master key, so an unchanged poll stores nothing without keeping
+	// balances readable at rest.
+	AccountsDigest string
+	// UpdateStatus is Plaid's last transactions_update_status.
+	UpdateStatus  string
 	LastPolledAt  time.Time
 	LastSuccessAt time.Time
 }
 
-// bankAccountRow is one bank account of an enrollment, as Teller describes it.
+// bankAccountRow is one bank account of an enrollment, as Plaid describes it.
 type bankAccountRow struct {
 	AccountID    string
 	EnrollmentID string
@@ -95,19 +124,28 @@ type bankAccountRow struct {
 	Type         string
 	Subtype      string
 	Currency     string
-	LastFour     string
-	Status       string
+	// LastFour is Plaid's mask.
+	LastFour string
 }
 
-// bankInboxItem is one sealed fetch waiting for a household device.
+// bankInboxItem is one sealed item waiting for a household device.
 type bankInboxItem struct {
 	ID           int64
 	EnrollmentID string
+	Seq          int64
+	Full         bool
 	Encapsulated []byte
 	Ciphertext   []byte
-	WindowFrom   time.Time
-	WindowTo     time.Time
 	CreatedAt    time.Time
+}
+
+// bankLinkSession is a Link session the server started.
+type bankLinkSession struct {
+	// RepairEnrollmentID is the login a repair session may only resolve to.
+	RepairEnrollmentID string
+	// EnrollmentID is the login the session completed with, once used.
+	EnrollmentID string
+	Used         bool
 }
 
 func formatBankTime(t time.Time) string {
@@ -125,18 +163,6 @@ func parseBankTime(s string) time.Time {
 	return t
 }
 
-// putBankInboxKey records the public key a workspace's devices open inbox items with.
-func (s *Store) putBankInboxKey(ctx context.Context, ownerID, workspaceID string, publicKey []byte, now time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO bank_inbox_keys(owner_user_id, workspace_id, public_key, updated_at) VALUES(?, ?, ?, ?)
-ON CONFLICT(owner_user_id, workspace_id) DO UPDATE SET public_key = excluded.public_key, updated_at = excluded.updated_at`,
-		ownerID, workspaceID, publicKey, formatBankTime(now))
-	if err != nil {
-		return fmt.Errorf("server store: put bank inbox key: %w", err)
-	}
-	return nil
-}
-
 // getBankInboxKey reads a workspace's inbox public key.
 func (s *Store) getBankInboxKey(ctx context.Context, ownerID, workspaceID string) ([]byte, bool, error) {
 	var key []byte
@@ -151,37 +177,96 @@ func (s *Store) getBankInboxKey(ctx context.Context, ownerID, workspaceID string
 	return key, true, nil
 }
 
-// putBankLinkNonce stores a one-time nonce for a Teller Connect session.
-func (s *Store) putBankLinkNonce(ctx context.Context, nonce, ownerID, workspaceID, userID string, expires time.Time) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO bank_link_nonces(nonce, owner_user_id, workspace_id, user_id, expires_at) VALUES(?, ?, ?, ?, ?)`,
-		nonce, ownerID, workspaceID, userID, formatBankTime(expires)); err != nil {
-		return fmt.Errorf("server store: put bank link nonce: %w", err)
+// setBankInboxKey records the public key a workspace's devices open inbox
+// items with and reports whether it changed. A change drops every waiting
+// item, which no device can open any more, and resets every login's cursor
+// and fingerprint, so the next fetch of each is its whole history: the
+// changes those items held would otherwise be lost.
+func (s *Store) setBankInboxKey(ctx context.Context, ownerID, workspaceID string, publicKey []byte, now time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("server store: set bank inbox key begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var current []byte
+	err = tx.QueryRowContext(ctx, `SELECT public_key FROM bank_inbox_keys WHERE owner_user_id = ? AND workspace_id = ?`,
+		ownerID, workspaceID).Scan(&current)
+	switch {
+	case err == nil && string(current) == string(publicKey):
+		return false, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return false, fmt.Errorf("server store: read bank inbox key: %w", err)
+	}
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO bank_inbox_keys(owner_user_id, workspace_id, public_key, updated_at) VALUES(?, ?, ?, ?)
+ON CONFLICT(owner_user_id, workspace_id) DO UPDATE SET public_key = excluded.public_key, updated_at = excluded.updated_at`,
+			[]any{ownerID, workspaceID, publicKey, formatBankTime(now)}},
+		{`DELETE FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ?`, []any{ownerID, workspaceID}},
+		{`UPDATE bank_enrollments SET sync_cursor = '', accounts_digest = '' WHERE owner_user_id = ? AND workspace_id = ?`,
+			[]any{ownerID, workspaceID}},
+	} {
+		if _, err := tx.ExecContext(ctx, stmt.query, stmt.args...); err != nil {
+			return false, fmt.Errorf("server store: set bank inbox key: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("server store: set bank inbox key commit: %w", err)
+	}
+	return true, nil
+}
+
+// putBankLinkSession stores a single-use Link session for a user of a
+// workspace; repairEnrollmentID names the login a repair session is for.
+func (s *Store) putBankLinkSession(ctx context.Context, id, ownerID, workspaceID, userID, repairEnrollmentID string, expires time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `
+INSERT INTO bank_link_nonces(nonce, owner_user_id, workspace_id, user_id, repair_enrollment_id, expires_at) VALUES(?, ?, ?, ?, ?, ?)`,
+		id, ownerID, workspaceID, userID, repairEnrollmentID, formatBankTime(expires)); err != nil {
+		return fmt.Errorf("server store: put bank link session: %w", err)
 	}
 	return nil
 }
 
-// consumeBankLinkNonce marks a nonce used and reports whether it was issued to
-// this user for this workspace, unused and unexpired.
-func (s *Store) consumeBankLinkNonce(ctx context.Context, nonce, ownerID, workspaceID, userID string, now time.Time) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `
-UPDATE bank_link_nonces SET used_at = ?
-WHERE nonce = ? AND owner_user_id = ? AND workspace_id = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?`,
-		formatBankTime(now), nonce, ownerID, workspaceID, userID, formatBankTime(now))
+// getBankLinkSession reads a session issued to this user for this workspace
+// that has not expired. Expired sessions are pruned on the way.
+func (s *Store) getBankLinkSession(ctx context.Context, id, ownerID, workspaceID, userID string, now time.Time) (bankLinkSession, bool, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM bank_link_nonces WHERE expires_at <= ?`, formatBankTime(now)); err != nil {
+		return bankLinkSession{}, false, fmt.Errorf("server store: prune bank link sessions: %w", err)
+	}
+	var sess bankLinkSession
+	var used sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT repair_enrollment_id, enrollment_id, used_at FROM bank_link_nonces
+WHERE nonce = ? AND owner_user_id = ? AND workspace_id = ? AND user_id = ? AND expires_at > ?`,
+		id, ownerID, workspaceID, userID, formatBankTime(now)).Scan(&sess.RepairEnrollmentID, &sess.EnrollmentID, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return bankLinkSession{}, false, nil
+	}
 	if err != nil {
-		return false, fmt.Errorf("server store: consume bank link nonce: %w", err)
+		return bankLinkSession{}, false, fmt.Errorf("server store: get bank link session: %w", err)
+	}
+	sess.Used = used.Valid
+	return sess, true, nil
+}
+
+// useBankLinkSession marks an unused session used by enrollmentID inside tx,
+// reporting false when another request used it first.
+func useBankLinkSession(ctx context.Context, tx *sql.Tx, id, enrollmentID string, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE bank_link_nonces SET used_at = ?, enrollment_id = ? WHERE nonce = ? AND used_at IS NULL`,
+		formatBankTime(now), enrollmentID, id)
+	if err != nil {
+		return false, fmt.Errorf("server store: use bank link session: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("server store: consume bank link nonce: %w", err)
-	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM bank_link_nonces WHERE expires_at <= ?`, formatBankTime(now)); err != nil {
-		return false, fmt.Errorf("server store: prune bank link nonces: %w", err)
+		return false, fmt.Errorf("server store: use bank link session: %w", err)
 	}
 	return n == 1, nil
 }
 
-// sealBankToken encrypts a Teller access token under the master key, bound to
-// its enrollment.
+// sealBankToken encrypts a Plaid access token under the master key, bound to
+// its login.
 func sealBankToken(masterKey []byte, enrollmentID, token string) (ciphertext, nonce []byte, err error) {
 	gcm, err := aesGCM(masterKey)
 	if err != nil {
@@ -194,9 +279,11 @@ func sealBankToken(masterKey []byte, enrollmentID, token string) (ciphertext, no
 	return gcm.Seal(nil, nonce, []byte(token), []byte("bankfeed|"+enrollmentID)), nonce, nil
 }
 
-// putBankEnrollment stores a new enrollment, or restores one that was repaired
-// or linked again, with its token and accounts.
-func (s *Store) putBankEnrollment(ctx context.Context, e bankEnrollment, token string, masterKey []byte, accounts []bankAccountRow) error {
+// putBankEnrollment stores a new login with its token, and marks the Link
+// session it came from used by it, in one transaction: a login is never
+// stored without its session knowing it, nor a session used without its
+// login. A login already stored for another workspace is refused.
+func (s *Store) putBankEnrollment(ctx context.Context, e bankEnrollment, token string, masterKey []byte, sessionID string, now time.Time) error {
 	ciphertext, nonce, err := sealBankToken(masterKey, e.EnrollmentID, token)
 	if err != nil {
 		return err
@@ -211,25 +298,28 @@ func (s *Store) putBankEnrollment(ctx context.Context, e bankEnrollment, token s
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO bank_enrollments(enrollment_id, owner_user_id, workspace_id, institution, token_ciphertext, token_nonce, status, created_by, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.EnrollmentID, e.OwnerID, e.WorkspaceID, e.Institution, ciphertext, nonce,
+INSERT INTO bank_enrollments(enrollment_id, owner_user_id, workspace_id, institution, institution_id, token_ciphertext, token_nonce,
+  status, created_by, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, e.EnrollmentID, e.OwnerID, e.WorkspaceID, e.Institution, e.InstitutionID, ciphertext, nonce,
 			bankStatusActive, e.CreatedBy, formatBankTime(e.CreatedAt)); err != nil {
 			return fmt.Errorf("server store: insert bank enrollment: %w", err)
 		}
 	case err != nil:
 		return fmt.Errorf("server store: read bank enrollment: %w", err)
 	case owner != e.OwnerID || workspace != e.WorkspaceID:
-		// An enrollment belongs to the workspace that first linked it.
+		// A login belongs to the workspace that first linked it.
 		return errBankEnrollmentNotFound
 	default:
 		if _, err := tx.ExecContext(ctx, `
-UPDATE bank_enrollments SET institution = ?, token_ciphertext = ?, token_nonce = ?, status = ?, status_reason = ''
-WHERE enrollment_id = ?`, e.Institution, ciphertext, nonce, bankStatusActive, e.EnrollmentID); err != nil {
+UPDATE bank_enrollments SET institution = ?, institution_id = ?, token_ciphertext = ?, token_nonce = ?, status = ?, status_reason = ''
+WHERE enrollment_id = ?`, e.Institution, e.InstitutionID, ciphertext, nonce, bankStatusActive, e.EnrollmentID); err != nil {
 			return fmt.Errorf("server store: restore bank enrollment: %w", err)
 		}
 	}
-	if err := replaceBankAccounts(ctx, tx, e.EnrollmentID, accounts); err != nil {
+	if ok, err := useBankLinkSession(ctx, tx, sessionID, e.EnrollmentID, now); err != nil {
 		return err
+	} else if !ok {
+		return errBankSessionUsed
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server store: put bank enrollment commit: %w", err)
@@ -237,32 +327,51 @@ WHERE enrollment_id = ?`, e.Institution, ciphertext, nonce, bankStatusActive, e.
 	return nil
 }
 
-func replaceBankAccounts(ctx context.Context, tx *sql.Tx, enrollmentID string, accounts []bankAccountRow) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM bank_accounts WHERE enrollment_id = ?`, enrollmentID); err != nil {
-		return fmt.Errorf("server store: clear bank accounts: %w", err)
+// completeBankRepair marks a repair session used and its login active again.
+// The login keeps its token: Plaid's update mode does not change it.
+func (s *Store) completeBankRepair(ctx context.Context, sessionID, enrollmentID string, now time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("server store: complete bank repair begin: %w", err)
 	}
-	for _, a := range accounts {
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO bank_accounts(account_id, enrollment_id, name, type, subtype, currency, last_four, status)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(account_id) DO UPDATE SET enrollment_id = excluded.enrollment_id, name = excluded.name, type = excluded.type,
-  subtype = excluded.subtype, currency = excluded.currency, last_four = excluded.last_four, status = excluded.status`,
-			a.AccountID, enrollmentID, a.Name, a.Type, a.Subtype, a.Currency, a.LastFour, a.Status); err != nil {
-			return fmt.Errorf("server store: put bank account: %w", err)
-		}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `UPDATE bank_enrollments SET status = ?, status_reason = '' WHERE enrollment_id = ? AND status != ?`,
+		bankStatusActive, enrollmentID, bankStatusRemoved)
+	if err != nil {
+		return fmt.Errorf("server store: complete bank repair: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errBankEnrollmentNotFound
+	}
+	if ok, err := useBankLinkSession(ctx, tx, sessionID, enrollmentID, now); err != nil {
+		return err
+	} else if !ok {
+		return errBankSessionUsed
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server store: complete bank repair commit: %w", err)
 	}
 	return nil
 }
 
-// updateBankAccounts refreshes an enrollment's account list after a fetch.
+// updateBankAccounts replaces a login's account list.
 func (s *Store) updateBankAccounts(ctx context.Context, enrollmentID string, accounts []bankAccountRow) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("server store: update bank accounts begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := replaceBankAccounts(ctx, tx, enrollmentID, accounts); err != nil {
-		return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM bank_accounts WHERE enrollment_id = ?`, enrollmentID); err != nil {
+		return fmt.Errorf("server store: clear bank accounts: %w", err)
+	}
+	for _, a := range accounts {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO bank_accounts(account_id, enrollment_id, name, type, subtype, currency, last_four) VALUES(?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(account_id) DO UPDATE SET enrollment_id = excluded.enrollment_id, name = excluded.name, type = excluded.type,
+  subtype = excluded.subtype, currency = excluded.currency, last_four = excluded.last_four`,
+			a.AccountID, enrollmentID, a.Name, a.Type, a.Subtype, a.Currency, a.LastFour); err != nil {
+			return fmt.Errorf("server store: put bank account: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("server store: update bank accounts commit: %w", err)
@@ -270,21 +379,21 @@ func (s *Store) updateBankAccounts(ctx context.Context, enrollmentID string, acc
 	return nil
 }
 
-const bankEnrollmentColumns = `enrollment_id, owner_user_id, workspace_id, institution, status, status_reason, created_by, created_at,
-  import_floor, last_polled_at, last_success_at`
+const bankEnrollmentColumns = `enrollment_id, owner_user_id, workspace_id, institution, institution_id, status, status_reason, created_by,
+  created_at, sync_cursor, inbox_seq, accounts_digest, update_status, last_polled_at, last_success_at`
 
 func scanBankEnrollment(row interface{ Scan(...any) error }) (bankEnrollment, error) {
 	var e bankEnrollment
-	var created, floor, polled, success string
-	if err := row.Scan(&e.EnrollmentID, &e.OwnerID, &e.WorkspaceID, &e.Institution, &e.Status, &e.StatusReason, &e.CreatedBy,
-		&created, &floor, &polled, &success); err != nil {
+	var created, polled, success string
+	if err := row.Scan(&e.EnrollmentID, &e.OwnerID, &e.WorkspaceID, &e.Institution, &e.InstitutionID, &e.Status, &e.StatusReason,
+		&e.CreatedBy, &created, &e.SyncCursor, &e.InboxSeq, &e.AccountsDigest, &e.UpdateStatus, &polled, &success); err != nil {
 		return bankEnrollment{}, err
 	}
-	e.CreatedAt, e.ImportFloor, e.LastPolledAt, e.LastSuccessAt = parseBankTime(created), parseBankTime(floor), parseBankTime(polled), parseBankTime(success)
+	e.CreatedAt, e.LastPolledAt, e.LastSuccessAt = parseBankTime(created), parseBankTime(polled), parseBankTime(success)
 	return e, nil
 }
 
-// getBankEnrollment reads one enrollment of a workspace.
+// getBankEnrollment reads one login of a workspace.
 func (s *Store) getBankEnrollment(ctx context.Context, ownerID, workspaceID, enrollmentID string) (bankEnrollment, error) {
 	e, err := scanBankEnrollment(s.db.QueryRowContext(ctx, `SELECT `+bankEnrollmentColumns+`
 FROM bank_enrollments WHERE enrollment_id = ? AND owner_user_id = ? AND workspace_id = ? AND status != ?`,
@@ -298,33 +407,7 @@ FROM bank_enrollments WHERE enrollment_id = ? AND owner_user_id = ? AND workspac
 	return e, nil
 }
 
-// listBankEnrollments lists a workspace's enrollments that are not removed.
-func (s *Store) listBankEnrollments(ctx context.Context, ownerID, workspaceID string) ([]bankEnrollment, error) {
-	return s.queryBankEnrollments(ctx, `SELECT `+bankEnrollmentColumns+` FROM bank_enrollments
-WHERE owner_user_id = ? AND workspace_id = ? AND status != ? ORDER BY created_at, enrollment_id`, ownerID, workspaceID, bankStatusRemoved)
-}
-
-// listActiveBankEnrollments lists every enrollment the poller should fetch.
-func (s *Store) listActiveBankEnrollments(ctx context.Context) ([]bankEnrollment, error) {
-	return s.queryBankEnrollments(ctx, `SELECT `+bankEnrollmentColumns+` FROM bank_enrollments
-WHERE status = ? ORDER BY last_polled_at, enrollment_id`, bankStatusActive)
-}
-
-// bankEnrollmentForAccount finds the enrollment that holds a Teller account.
-func (s *Store) bankEnrollmentForAccount(ctx context.Context, accountID string) (bankEnrollment, error) {
-	e, err := scanBankEnrollment(s.db.QueryRowContext(ctx, `SELECT `+prefixColumns("e.", bankEnrollmentColumns)+`
-FROM bank_enrollments e JOIN bank_accounts a ON a.enrollment_id = e.enrollment_id WHERE a.account_id = ? AND e.status != ?`,
-		accountID, bankStatusRemoved))
-	if errors.Is(err, sql.ErrNoRows) {
-		return bankEnrollment{}, errBankEnrollmentNotFound
-	}
-	if err != nil {
-		return bankEnrollment{}, fmt.Errorf("server store: bank enrollment for account: %w", err)
-	}
-	return e, nil
-}
-
-// bankEnrollmentByID finds an enrollment by its id alone, for webhooks.
+// bankEnrollmentByID finds a login by its id alone, for webhooks and polls.
 func (s *Store) bankEnrollmentByID(ctx context.Context, enrollmentID string) (bankEnrollment, error) {
 	e, err := scanBankEnrollment(s.db.QueryRowContext(ctx, `SELECT `+bankEnrollmentColumns+`
 FROM bank_enrollments WHERE enrollment_id = ? AND status != ?`, enrollmentID, bankStatusRemoved))
@@ -335,6 +418,18 @@ FROM bank_enrollments WHERE enrollment_id = ? AND status != ?`, enrollmentID, ba
 		return bankEnrollment{}, fmt.Errorf("server store: bank enrollment by id: %w", err)
 	}
 	return e, nil
+}
+
+// listBankEnrollments lists a workspace's logins that are not removed.
+func (s *Store) listBankEnrollments(ctx context.Context, ownerID, workspaceID string) ([]bankEnrollment, error) {
+	return s.queryBankEnrollments(ctx, `SELECT `+bankEnrollmentColumns+` FROM bank_enrollments
+WHERE owner_user_id = ? AND workspace_id = ? AND status != ? ORDER BY created_at, enrollment_id`, ownerID, workspaceID, bankStatusRemoved)
+}
+
+// listActiveBankEnrollments lists every login the poller should fetch.
+func (s *Store) listActiveBankEnrollments(ctx context.Context) ([]bankEnrollment, error) {
+	return s.queryBankEnrollments(ctx, `SELECT `+bankEnrollmentColumns+` FROM bank_enrollments
+WHERE status = ? ORDER BY last_polled_at, enrollment_id`, bankStatusActive)
 }
 
 func (s *Store) queryBankEnrollments(ctx context.Context, query string, args ...any) ([]bankEnrollment, error) {
@@ -357,9 +452,9 @@ func (s *Store) queryBankEnrollments(ctx context.Context, query string, args ...
 	return out, nil
 }
 
-// listBankAccounts lists the accounts of the given enrollments.
+// listBankAccounts lists a login's accounts.
 func (s *Store) listBankAccounts(ctx context.Context, enrollmentID string) ([]bankAccountRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT account_id, enrollment_id, name, type, subtype, currency, last_four, status
+	rows, err := s.db.QueryContext(ctx, `SELECT account_id, enrollment_id, name, type, subtype, currency, last_four
 FROM bank_accounts WHERE enrollment_id = ? ORDER BY name, account_id`, enrollmentID)
 	if err != nil {
 		return nil, fmt.Errorf("server store: list bank accounts: %w", err)
@@ -368,7 +463,7 @@ FROM bank_accounts WHERE enrollment_id = ? ORDER BY name, account_id`, enrollmen
 	var out []bankAccountRow
 	for rows.Next() {
 		var a bankAccountRow
-		if err := rows.Scan(&a.AccountID, &a.EnrollmentID, &a.Name, &a.Type, &a.Subtype, &a.Currency, &a.LastFour, &a.Status); err != nil {
+		if err := rows.Scan(&a.AccountID, &a.EnrollmentID, &a.Name, &a.Type, &a.Subtype, &a.Currency, &a.LastFour); err != nil {
 			return nil, fmt.Errorf("server store: scan bank account: %w", err)
 		}
 		out = append(out, a)
@@ -379,7 +474,7 @@ FROM bank_accounts WHERE enrollment_id = ? ORDER BY name, account_id`, enrollmen
 	return out, nil
 }
 
-// bankToken decrypts an enrollment's Teller access token.
+// bankToken decrypts a login's Plaid access token.
 func (s *Store) bankToken(ctx context.Context, enrollmentID string, masterKey []byte) (string, error) {
 	gcm, err := aesGCM(masterKey)
 	if err != nil {
@@ -411,53 +506,103 @@ func (s *Store) setBankEnrollmentStatus(ctx context.Context, enrollmentID, statu
 	return nil
 }
 
-// markBankPolled records a poll attempt, and its success when ok.
-func (s *Store) markBankPolled(ctx context.Context, enrollmentID string, at time.Time, ok bool) error {
-	query := `UPDATE bank_enrollments SET last_polled_at = ? WHERE enrollment_id = ?`
-	args := []any{formatBankTime(at), enrollmentID}
-	if ok {
-		query = `UPDATE bank_enrollments SET last_polled_at = ?, last_success_at = ? WHERE enrollment_id = ?`
-		args = []any{formatBankTime(at), formatBankTime(at), enrollmentID}
-	}
-	if _, err := s.db.ExecContext(ctx, query, args...); err != nil {
+// markBankPolled records a poll attempt, its success when ok, and Plaid's
+// update status when it gave one.
+func (s *Store) markBankPolled(ctx context.Context, enrollmentID string, at time.Time, ok bool, updateStatus string) error {
+	query := `UPDATE bank_enrollments SET last_polled_at = ?,
+  last_success_at = CASE WHEN ? THEN ? ELSE last_success_at END,
+  update_status = CASE WHEN ? != '' THEN ? ELSE update_status END
+WHERE enrollment_id = ?`
+	if _, err := s.db.ExecContext(ctx, query, formatBankTime(at), ok, formatBankTime(at), updateStatus, updateStatus, enrollmentID); err != nil {
 		return fmt.Errorf("server store: mark bank polled: %w", err)
 	}
 	return nil
 }
 
-// replaceBankInboxItem stores a sealed fetch for an enrollment and drops the
-// older one it covers: each fetch spans everything since the household last
-// imported, so only the newest is ever needed.
-func (s *Store) replaceBankInboxItem(ctx context.Context, ownerID, workspaceID string, item bankInboxItem) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("server store: put bank inbox begin: %w", err)
+// bankInboxBacklog is how many items of a login are waiting and how old the
+// oldest is.
+func (s *Store) bankInboxBacklog(ctx context.Context, enrollmentID string) (int, time.Time, error) {
+	var n int
+	var oldest sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), MIN(created_at) FROM bank_inbox WHERE enrollment_id = ?`, enrollmentID).Scan(&n, &oldest); err != nil {
+		return 0, time.Time{}, fmt.Errorf("server store: bank inbox backlog: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM bank_inbox WHERE enrollment_id = ?`, item.EnrollmentID); err != nil {
-		return 0, fmt.Errorf("server store: drop covered bank inbox item: %w", err)
-	}
-	res, err := tx.ExecContext(ctx, `
-INSERT INTO bank_inbox(owner_user_id, workspace_id, enrollment_id, encapsulated, ciphertext, window_from, window_to, created_at)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, ownerID, workspaceID, item.EnrollmentID, item.Encapsulated, item.Ciphertext,
-		formatBankTime(item.WindowFrom), formatBankTime(item.WindowTo), formatBankTime(item.CreatedAt))
-	if err != nil {
-		return 0, fmt.Errorf("server store: put bank inbox item: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("server store: put bank inbox item id: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("server store: put bank inbox commit: %w", err)
-	}
-	return id, nil
+	return n, parseBankTime(oldest.String), nil
 }
 
-// listBankInbox lists a workspace's waiting items.
+// bankStreamUpdate is what one poll stores for a login.
+type bankStreamUpdate struct {
+	EnrollmentID string
+	// ExpectCursor and ExpectSeq are the cursor and seq the poll read when it
+	// started; the update is refused when either moved since.
+	ExpectCursor string
+	ExpectSeq    int64
+	// SealedTo is the inbox key the item was sealed to; the update is refused
+	// when the workspace's key changed since.
+	SealedTo []byte
+	// Item is the sealed item to append, or nil when the poll found nothing
+	// worth showing and only the cursor moves.
+	Item       *bankInboxItem
+	NextCursor string
+	Digest     string
+}
+
+// appendBankStream stores a poll's result in one transaction: the sealed item
+// (a Full one replacing every older waiting item of the login), then the new
+// cursor, seq and fingerprint. The cursor is stored only together with the
+// item that holds its changes, so a failed store never skips changes. It
+// returns errBankInboxStale when the inbox key, the cursor or the seq moved
+// on while the poll was fetching.
+func (s *Store) appendBankStream(ctx context.Context, ownerID, workspaceID string, u bankStreamUpdate) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("server store: append bank stream begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var key []byte
+	err = tx.QueryRowContext(ctx, `SELECT public_key FROM bank_inbox_keys WHERE owner_user_id = ? AND workspace_id = ?`, ownerID, workspaceID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && string(key) != string(u.SealedTo)) {
+		return errBankInboxStale
+	}
+	if err != nil {
+		return fmt.Errorf("server store: read bank inbox key: %w", err)
+	}
+	seq := u.ExpectSeq
+	if u.Item != nil {
+		seq = u.Item.Seq
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE bank_enrollments SET sync_cursor = ?, inbox_seq = ?, accounts_digest = ?
+WHERE enrollment_id = ? AND owner_user_id = ? AND workspace_id = ? AND status = ? AND sync_cursor = ? AND inbox_seq = ?`,
+		u.NextCursor, seq, u.Digest, u.EnrollmentID, ownerID, workspaceID, bankStatusActive, u.ExpectCursor, u.ExpectSeq)
+	if err != nil {
+		return fmt.Errorf("server store: advance bank cursor: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return errBankInboxStale
+	}
+	if it := u.Item; it != nil {
+		if it.Full {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM bank_inbox WHERE enrollment_id = ?`, u.EnrollmentID); err != nil {
+				return fmt.Errorf("server store: drop superseded bank inbox items: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO bank_inbox(owner_user_id, workspace_id, enrollment_id, seq, is_full, encapsulated, ciphertext, created_at)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?)`, ownerID, workspaceID, u.EnrollmentID, it.Seq, it.Full, it.Encapsulated, it.Ciphertext,
+			formatBankTime(it.CreatedAt)); err != nil {
+			return fmt.Errorf("server store: put bank inbox item: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server store: append bank stream commit: %w", err)
+	}
+	return nil
+}
+
+// listBankInbox lists a workspace's waiting items, by login then seq.
 func (s *Store) listBankInbox(ctx context.Context, ownerID, workspaceID string) ([]bankInboxItem, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, enrollment_id, encapsulated, ciphertext, window_from, window_to, created_at
-FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ? ORDER BY id`, ownerID, workspaceID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, enrollment_id, seq, is_full, encapsulated, ciphertext, created_at
+FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ? ORDER BY enrollment_id, seq`, ownerID, workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("server store: list bank inbox: %w", err)
 	}
@@ -465,11 +610,11 @@ FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ? ORDER BY id`, owner
 	var out []bankInboxItem
 	for rows.Next() {
 		var it bankInboxItem
-		var from, to, created string
-		if err := rows.Scan(&it.ID, &it.EnrollmentID, &it.Encapsulated, &it.Ciphertext, &from, &to, &created); err != nil {
+		var created string
+		if err := rows.Scan(&it.ID, &it.EnrollmentID, &it.Seq, &it.Full, &it.Encapsulated, &it.Ciphertext, &created); err != nil {
 			return nil, fmt.Errorf("server store: scan bank inbox: %w", err)
 		}
-		it.WindowFrom, it.WindowTo, it.CreatedAt = parseBankTime(from), parseBankTime(to), parseBankTime(created)
+		it.CreatedAt = parseBankTime(created)
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
@@ -478,69 +623,33 @@ FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ? ORDER BY id`, owner
 	return out, nil
 }
 
-// ackBankInboxItem records that a household device imported an item: the
-// enrollment's import floor moves to the end of the item's window, so later
-// fetches start from there, and the item is deleted. Acknowledging an item
-// already replaced by a newer fetch changes nothing, because the newer one
-// covers it.
+// ackBankInboxItem deletes an item a household device imported. An id that
+// is not waiting in the workspace (already acknowledged, or superseded by a
+// Full item) changes nothing.
 func (s *Store) ackBankInboxItem(ctx context.Context, ownerID, workspaceID string, id int64) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM bank_inbox WHERE id = ? AND owner_user_id = ? AND workspace_id = ?`, id, ownerID, workspaceID)
 	if err != nil {
-		return false, fmt.Errorf("server store: ack bank inbox begin: %w", err)
+		return false, fmt.Errorf("server store: ack bank inbox item: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
-	var enrollmentID, to string
-	err = tx.QueryRowContext(ctx, `SELECT enrollment_id, window_to FROM bank_inbox WHERE id = ? AND owner_user_id = ? AND workspace_id = ?`,
-		id, ownerID, workspaceID).Scan(&enrollmentID, &to)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
+	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("server store: read bank inbox item: %w", err)
+		return false, fmt.Errorf("server store: ack bank inbox item: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE bank_enrollments SET import_floor = ? WHERE enrollment_id = ?`, to, enrollmentID); err != nil {
-		return false, fmt.Errorf("server store: move bank import floor: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM bank_inbox WHERE id = ?`, id); err != nil {
-		return false, fmt.Errorf("server store: delete bank inbox item: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("server store: ack bank inbox commit: %w", err)
-	}
-	return true, nil
+	return n == 1, nil
 }
 
-// clearBankInbox drops a workspace's waiting items, sealed to a key its
-// devices no longer hold.
-func (s *Store) clearBankInbox(ctx context.Context, ownerID, workspaceID string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ?`, ownerID, workspaceID); err != nil {
-		return fmt.Errorf("server store: clear bank inbox: %w", err)
-	}
-	return nil
-}
-
-// resetBankImportFloor makes the next fetch of an enrollment cover the bank's
-// whole history again.
-func (s *Store) resetBankImportFloor(ctx context.Context, enrollmentID string) error {
-	if _, err := s.db.ExecContext(ctx, `UPDATE bank_enrollments SET import_floor = '' WHERE enrollment_id = ?`, enrollmentID); err != nil {
-		return fmt.Errorf("server store: reset bank import floor: %w", err)
-	}
-	return nil
-}
-
-// removeBankEnrollment forgets an enrollment's token, accounts and inbox. The
-// row stays, marked removed, because Teller counts every enrollment ever
-// created against the development limit and the count must survive.
-func (s *Store) removeBankEnrollment(ctx context.Context, ownerID, workspaceID, enrollmentID string) error {
+// removeBankEnrollment forgets a login's token, cursor, accounts and inbox.
+// The row stays, marked removed, because Plaid counts every Item ever created
+// against the plan's limit and the count must survive.
+func (s *Store) removeBankEnrollment(ctx context.Context, enrollmentID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("server store: remove bank enrollment begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx, `
-UPDATE bank_enrollments SET status = ?, status_reason = '', token_ciphertext = NULL, token_nonce = NULL
-WHERE enrollment_id = ? AND owner_user_id = ? AND workspace_id = ? AND status != ?`,
-		bankStatusRemoved, enrollmentID, ownerID, workspaceID, bankStatusRemoved)
+UPDATE bank_enrollments SET status = ?, status_reason = '', token_ciphertext = NULL, token_nonce = NULL, sync_cursor = '', accounts_digest = ''
+WHERE enrollment_id = ? AND status != ?`, bankStatusRemoved, enrollmentID, bankStatusRemoved)
 	if err != nil {
 		return fmt.Errorf("server store: remove bank enrollment: %w", err)
 	}
@@ -558,8 +667,8 @@ WHERE enrollment_id = ? AND owner_user_id = ? AND workspace_id = ? AND status !=
 	return nil
 }
 
-// countBankEnrollments is how many enrollments this server has ever created,
-// removed ones included: the figure Teller's development limit counts.
+// countBankEnrollments is how many logins this server has ever created,
+// removed ones included: the figure Plaid's limit counts.
 func (s *Store) countBankEnrollments(ctx context.Context) (int, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bank_enrollments`).Scan(&n); err != nil {
@@ -569,12 +678,12 @@ func (s *Store) countBankEnrollments(ctx context.Context) (int, error) {
 }
 
 // deleteWorkspaceBankFeedTx removes a deleted workspace's bank feed inside tx.
-// Its enrollments lose their tokens but stay counted against Teller's
-// development limit.
+// Its logins lose their tokens but stay counted against Plaid's limit.
 func deleteWorkspaceBankFeedTx(ctx context.Context, tx *sql.Tx, ownerID, workspaceID string) error {
 	for _, stmt := range []string{
 		`DELETE FROM bank_accounts WHERE enrollment_id IN (SELECT enrollment_id FROM bank_enrollments WHERE owner_user_id=? AND workspace_id=?)`,
-		`UPDATE bank_enrollments SET status = 'removed', token_ciphertext = NULL, token_nonce = NULL WHERE owner_user_id=? AND workspace_id=?`,
+		`UPDATE bank_enrollments SET status = 'removed', token_ciphertext = NULL, token_nonce = NULL, sync_cursor = '', accounts_digest = ''
+WHERE owner_user_id=? AND workspace_id=?`,
 		`DELETE FROM bank_inbox WHERE owner_user_id=? AND workspace_id=?`,
 		`DELETE FROM bank_inbox_keys WHERE owner_user_id=? AND workspace_id=?`,
 		`DELETE FROM bank_link_nonces WHERE owner_user_id=? AND workspace_id=?`,
@@ -584,21 +693,4 @@ func deleteWorkspaceBankFeedTx(ctx context.Context, tx *sql.Tx, ownerID, workspa
 		}
 	}
 	return nil
-}
-
-func prefixColumns(prefix, columns string) string {
-	out := make([]byte, 0, len(columns)+64)
-	start := true
-	for i := 0; i < len(columns); i++ {
-		c := columns[i]
-		if start && c != ' ' && c != '\n' {
-			out = append(out, prefix...)
-			start = false
-		}
-		out = append(out, c)
-		if c == ',' {
-			start = true
-		}
-	}
-	return string(out)
 }

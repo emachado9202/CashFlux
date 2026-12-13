@@ -1,3 +1,78 @@
+## 2026-12-13: Bank feed on Plaid, the switch: server, inbox v2 and Teller removed
+
+The connector and the planner landed additively in the two commits before; this one builds the server part of `docs/BANK_FEED_PLAID.md`, switches the inbox over and removes Teller, so every commit builds.
+
+- **Deliberate deviations from the spec.**
+  - **`EnrollmentID` keeps its name** and now holds Plaid's `item_id`; the server tables keep theirs. The spec said "rename"; renaming would have touched every client file for no behaviour.
+  - **Teller is removed here, not in step 1**, so the two additive commits before this one still built and passed.
+  - **The full flag's column is `is_full`**: `full` is an SQL keyword.
+  - **Migration 25 is rewritten in place** (`CurrentServerSchemaVersion` stays 25). A database that ran the unreleased Teller migration 25 must be recreated; none is in production.
+- **Inbox v2 (`InboxVersion = 2`).** One item per stored poll: `{EnrollmentID, Institution, Seq, Full, FetchedAt, Accounts, Added, Modified, Removed}`. Amounts and balances stay `json.Number`; a missing balance stays missing (`*json.Number`). `PlanPayload` groups rows by account, applies `Full` only to accounts the item lists, and reports unlinked accounts stamped with their login. The closed-account notion is gone: Plaid does not report it.
+- **The server's change stream.**
+  - Each login row holds the Plaid cursor, the last seq and a keyed fingerprint (HMAC under the master key) of its accounts and balances. `appendBankStream` stores the sealed item and moves cursor and seq in one SQL transaction, by compare-and-set on the inbox key, the cursor and the seq: a key change or another fetch in between drops this fetch instead of losing changes.
+  - An item is sealed when the fetch is full, holds changes, or the fingerprint changed. A full item deletes the login's older waiting items. Acknowledging deletes. Pull orders by login, then seq.
+  - Full fetch triggers: no cursor yet, `RefreshNow{FullHistory}`, a new inbox key (which also resets every cursor and drops what waited), or a backlog of more than 200 items or older than 60 days.
+  - A full fetch while Plaid says `NOT_READY` stores nothing, cursor included, so an empty history is never sealed as one.
+  - No inbox key yet: Plaid is not asked at all, so the cursor never moves past changes nobody received.
+- **Link sessions.** `StartLink` creates the link token (update mode with the stored token for a repair, never counted) and a single-use session stored with its repair target. `CompleteLink` reads the session without consuming it; the exchange happens next, and the session is marked used in the same transaction that stores the login, so a failed exchange can be retried and a repeated call answers with the stored login. `/accounts/get` after the link is not fatal; the first fetch runs in the background. Plaid's `client_user_id` is an HMAC of owner and workspace.
+- **Webhook `POST /v1/bankfeed/plaid/webhook`.** Verified first (401 otherwise; 404 while the feed is off). `SYNC_UPDATES_AVAILABLE` fetches now; `ITEM_LOGIN_REQUIRED` marks `needs_signin`; `LOGIN_REPAIRED` reactivates and fetches; `PENDING_DISCONNECT` keeps the login active with a reason; `USER_PERMISSION_REVOKED` removes it (token wiped, still counted). An unknown item answers 200.
+- **Config fix found on the way.** `LoadConfig` set the old provider's settings after `Validate`, so they were never validated at start. The Plaid settings are read before `Validate`, which now refuses inconsistent ones.
+- **Client, mechanical only (steps 4–5 still to do).** `TellerAccount` → `BankAccountSnapshot` across appstate, bankfeedview, screens and app; `bankfeedview.TellerAccount` → `BankAccountFor`; the screen's `CreateAccount` now takes the institution, which the snapshot no longer carries; `completeBankLink` drops its own "is it listed?" retry, since the server is idempotent now. Client tests were moved to v2 payloads; none is skipped.
+- **Logging.** Ids, counts and Plaid error codes only; never tokens, amounts, names or descriptions.
+
+## 2026-12-13: Bank feed on Plaid, step 2: mapping and the change-stream planner
+
+Additive again: nothing reads it until the switch in step 3.
+
+- **Mapping, `mapping_plaid.go`.**
+  - `MapPlaidTransaction` uses `merchant_name` as the payee, falling back to `name`; the description is `name`. The category hint is `personal_finance_category.primary`. `ReplacesPending` carries `pending_transaction_id`.
+  - Signs, one table (`plaidSigns`): cash flow = −amount for every account type, then × `InflowSign()` as before.
+    - Documented by Plaid: depository transactions, credit balance owed = +current, loan balance owed = +current.
+    - To confirm in the sandbox: credit-card and loan transaction signs.
+  - A row in another currency than its account is skipped (`ErrCurrencyMismatch`) instead of being booked at the wrong scale.
+  - `parseMinor` accepts trailing zeros past the currency's decimals (`"12.340"`) and refuses any other extra digit, so nothing is rounded. The sign is applied to the parsed integer, never to the text.
+- **Planner, `PlanChanges(Changes{Account, Upserts, Removed, Full}, existing) Plan`.**
+  - It returns the same `Plan` as `Reconcile`, so `ApplyBankPayload` will not change shape.
+  - Added and modified are both upserts: "the bank holds this row now". A modified id the ledger lacks is added. A removed id the ledger never had does nothing. An id both removed and held stays.
+  - Explicit `pending_transaction_id` links are settled first, so a guess for another row can never take a pending row the bank says a posted row replaces. The posted row takes over everything the household added, as a `Replace` to `RecordID(plaid, posted id)`. A pending row someone adopted keeps its own id.
+  - **Kept from Teller:**
+    - the payee ±3-day guess, restricted to pending rows removed in the same item, for banks that leave `pending_transaction_id` empty;
+    - adoption of hand-typed and file-imported rows;
+    - `collapseDuplicates` and `survivesOver`;
+    - `workedOn`, so only a note, a split or an attachment keeps a removed row;
+    - detaching an adopted row.
+
+    Unlike Teller's planner, a removal now applies to posted rows too, because Plaid says so explicitly.
+  - **Full items, refining decision 4.** A bank row the full set lacks is removed only if it is dated on or after the oldest row in that account's full set. An empty full set (Plaid not ready) removes nothing, and neither does a full set holding only the last 30 days (`INITIAL_UPDATE_COMPLETE`). Rows that age out of Plaid's history window stay. Only accounts present in the item are planned.
+  - Tests cover: applying the same item twice changes nothing; each pending-link case; the explicit link beating a guess; adoption; removals; full-item limits; the same plan whatever the input order; duplicates.
+
+## 2026-12-13: Bank feed on Plaid, step 1: the connector
+
+Following `docs/BANK_FEED_PLAID.md`, approved by the owner.
+
+- **Wire types.** `internal/bankfeed/plaid.go` mirrors Plaid's JSON field for field: `PlaidTransaction`, `RemovedTransaction`, `BankAccountSnapshot` (an account with its balances), `SyncPage`, `AccountsResponse`.
+  - Amounts stay `json.Number`; they are parsed to minor units later and never pass through a float.
+  - Balances are `*json.Number`. A non-pointer `json.Number` decodes `null` to `""` and re-encodes it as `0`, so a missing `available` balance would reach a device as a real zero once the server reseals it. A test pins that.
+  - `BankAccountSnapshot.EnrollmentID` is ours, not Plaid's. The server stamps the login (Plaid `item_id`) on every account it seals, so a device can link an account without another lookup.
+- **Connector, `internal/plaid`.**
+  - `CreateLinkToken` sends `products: ["transactions"]` and `days_requested`, or only `access_token` in update mode.
+  - `ExchangePublicToken`, `Accounts` (`/accounts/get`, free; the billed `/accounts/balance/get` is never called) and `RemoveItem`.
+  - `Sync` pages `/transactions/sync` until `has_more` is false. On `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` it restarts the whole loop from the first cursor, at most 3 times, as Plaid requires.
+    - Its result is collapsed: an id lands in at most one of added, modified and removed, as if the pages had been applied in order. A row added and removed within one loop is dropped.
+    - Pages are capped at 400. A capped or unstable loop returns an error, never a partial result, so the cursor is never stored past changes nobody received.
+  - Errors: `APIError` keeps the status, `error_type`, `error_code` and `request_id`. It leaves out `display_message`, which is written for the person and could echo what they typed.
+  - Credentials travel only in the `PLAID-CLIENT-ID` / `PLAID-SECRET` headers; a test fails if the secret appears in a body. One retry on a timeout, a 5xx or a 429, as the Teller client did.
+- **Webhook check, `plaid.Verifier`.**
+  - `alg` must be `ES256`, and that is checked before any key is fetched.
+  - The key comes from `/webhook_verification_key/get`, cached by `kid` for 24 hours. A key with `expired_at` set, or one that is not P-256, verifies nothing.
+  - The signature is the raw JWS `r||s` pair, so it goes through `ecdsa.Verify`, not `VerifyASN1`.
+  - `iat` may be at most 5 minutes old and at most 1 minute in the future.
+  - The body's SHA-256 hex is compared with `request_body_sha256` in constant time.
+  - The route is open to anyone, so a `kid` Plaid could not supply is refused for a minute without asking Plaid again. That memory is capped at 256 entries.
+  - Stdlib only, no new module (`ecdsa.ParseUncompressedPublicKey`).
+- **Domain.** `BankProviderPlaid` is added.
+- **Deviation from the spec's build order.** The spec deletes the Teller code in step 1. `InboxPayload` and the Teller types tie `internal/teller`, the server and the client together, so deleting them now would not compile. This step only adds code. The Teller code leaves with the server switch (step 3 of this series), which rewrites the payload, the server and the client's compile edits in one commit.
+
 ## 2026-12-13: Bank feed: Check now reports its result
 
 `refreshBank` only logged a failure, so *Check now* went quiet when the server refused. That happens when it throttles `RefreshNow` to once a minute per login, or when the server can't be reached. `refreshBank` now returns the error. `BankFeedService.CheckNow` passes it to the card, which shows a short "checked" note or a plain failure. `RefreshBankNow` ignores the error as before.

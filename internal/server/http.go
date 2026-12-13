@@ -317,7 +317,7 @@ func NewMuxWithBankFeed(cfg Config, bank *BankFeedService, stores ...*Store) htt
 	mux.HandleFunc("OPTIONS /v1/auth/logout-all", handleCORSPreflight(cfg))
 	mux.Handle("POST /v1/auth/logout-all", authLimiter(handleOAuthLogoutAll(cfg, store)))
 	mux.Handle("/grpc", newGRPCBridgeHandler(cfg, store, bank))
-	mux.HandleFunc("POST /v1/bankfeed/teller/webhook", handleTellerWebhook(bank))
+	mux.HandleFunc("POST /v1/bankfeed/plaid/webhook", handlePlaidWebhook(bank))
 	mux.HandleFunc("OPTIONS /v1/blobs/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		if !writeCORS(w, r, cfg) {
 			writeErrorJSON(w, ErrorReasonPermissionDenied, "origin not allowed")
