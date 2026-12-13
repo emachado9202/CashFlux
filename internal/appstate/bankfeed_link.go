@@ -24,6 +24,11 @@ var ErrBankLinkInvalid = errors.New("the bank link is incomplete")
 // ErrBankAccountType is returned for a bank account CashFlux cannot hold yet.
 var ErrBankAccountType = errors.New("this kind of bank account is not supported yet")
 
+// ErrBankInvestmentAccount is returned for an investment account at the bank:
+// its holdings and trades are not transactions the feed can follow. It
+// matches ErrBankAccountType with errors.Is.
+var ErrBankInvestmentAccount = fmt.Errorf("investment accounts can't be followed from the bank yet: %w", ErrBankAccountType)
+
 // LinkBankAccount links an existing account to an account at the bank, so the
 // bank's transactions feed it. It refuses a bank account another account is
 // already linked to. LinkedAt is set to now when the link has none.
@@ -79,16 +84,15 @@ func (a *App) UnlinkBankAccount(accountID string) error {
 	return nil
 }
 
-// CreateAccountFromBank creates an account for a bank account and links it. A
-// checking or other bank account becomes a checking account, a savings, money
-// market or CD account a savings account, and a credit account a credit card
-// kept as a negative balance (domain.Account.WithOwedOpening). The opening
-// balance starts at zero; the first import anchors it to the bank's balance.
+// CreateAccountFromBank creates an account for a bank account and links it
+// (BankAccountType says which kind). A credit card or loan is kept as a
+// negative balance (domain.Account.WithOwedOpening). The opening balance
+// starts at zero; the first import anchors it to the bank's balance.
 func (a *App) CreateAccountFromBank(acct bankfeed.BankAccountSnapshot, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
 	if err := a.roleGuard(); err != nil {
 		return domain.Account{}, err
 	}
-	typ, err := bankAccountType(acct)
+	typ, err := BankAccountType(acct)
 	if err != nil {
 		return domain.Account{}, err
 	}
@@ -143,17 +147,42 @@ func (a *App) checkBankAccountFree(accountID, externalAccountID string) error {
 	return nil
 }
 
-func bankAccountType(acct bankfeed.BankAccountSnapshot) (domain.AccountType, error) {
+// BankAccountType is the kind of account CashFlux keeps for a bank account:
+//   - depository: savings, money market and CD accounts are savings accounts,
+//     every other one a checking account;
+//   - credit: a credit card;
+//   - loan, by Plaid's subtype: a mortgage or home equity loan is a mortgage, a
+//     line of credit (home equity, commercial or overdraft) a line of credit, a
+//     consumer loan a personal loan, and any other loan (auto, student,
+//     business, buy now pay later …) a loan.
+//
+// An investment account is refused with ErrBankInvestmentAccount and any other
+// type with ErrBankAccountType.
+func BankAccountType(acct bankfeed.BankAccountSnapshot) (domain.AccountType, error) {
+	subtype := strings.ToLower(strings.TrimSpace(acct.Subtype))
 	switch acct.Type {
 	case bankfeed.PlaidTypeCredit:
 		return domain.TypeCreditCard, nil
 	case bankfeed.PlaidTypeDepository:
-		switch acct.Subtype {
+		switch subtype {
 		case "savings", "money market", "cd":
 			return domain.TypeSavings, nil
 		default:
 			return domain.TypeChecking, nil
 		}
+	case bankfeed.PlaidTypeLoan:
+		switch subtype {
+		case "mortgage", "home equity loan":
+			return domain.TypeMortgage, nil
+		case "home equity", "line of credit", "commercial line of credit", "overdraft":
+			return domain.TypeLineOfCredit, nil
+		case "consumer":
+			return domain.TypePersonalLoan, nil
+		default:
+			return domain.TypeLoan, nil
+		}
+	case bankfeed.PlaidTypeInvestment:
+		return "", ErrBankInvestmentAccount
 	default:
 		return "", ErrBankAccountType
 	}

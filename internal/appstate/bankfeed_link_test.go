@@ -62,7 +62,13 @@ func TestCreateAccountFromBank(t *testing.T) {
 			domain.TypeSavings, domain.ClassAsset, nil},
 		{"credit card", bankfeed.BankAccountSnapshot{AccountID: "acc_3", Name: "Rewards card", Type: "credit", Subtype: "credit card", Mask: "9012", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			domain.TypeCreditCard, domain.ClassLiability, nil},
-		{"unknown kind", bankfeed.BankAccountSnapshot{AccountID: "acc_4", Name: "Brokerage", Type: "investment", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
+		{"mortgage", bankfeed.BankAccountSnapshot{AccountID: "acc_5", Name: "Home loan", Type: "loan", Subtype: "mortgage", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
+			domain.TypeMortgage, domain.ClassLiability, nil},
+		{"student loan", bankfeed.BankAccountSnapshot{AccountID: "acc_6", Name: "Student loan", Type: "loan", Subtype: "student", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
+			domain.TypeLoan, domain.ClassLiability, nil},
+		{"investment", bankfeed.BankAccountSnapshot{AccountID: "acc_4", Name: "Brokerage", Type: "investment", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
+			"", "", ErrBankInvestmentAccount},
+		{"unknown kind", bankfeed.BankAccountSnapshot{AccountID: "acc_7", Name: "Odd", Type: "other", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			"", "", ErrBankAccountType},
 		{"already linked", bankfeed.BankAccountSnapshot{AccountID: "acc_chk", Name: "Again", Type: "depository", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			"", "", ErrBankAccountLinked},
@@ -89,5 +95,46 @@ func TestCreateAccountFromBank(t *testing.T) {
 				t.Fatalf("a new debt is kept as %q, want negative_owed", stored.LiabilitySign)
 			}
 		})
+	}
+}
+
+func TestBankAccountType(t *testing.T) {
+	cases := []struct {
+		typ, subtype string
+		want         domain.AccountType
+		wantErr      error
+	}{
+		{"depository", "checking", domain.TypeChecking, nil},
+		{"depository", "money market", domain.TypeSavings, nil},
+		{"depository", "cd", domain.TypeSavings, nil},
+		{"depository", "", domain.TypeChecking, nil},
+		{"credit", "credit card", domain.TypeCreditCard, nil},
+		{"credit", "paypal", domain.TypeCreditCard, nil},
+		{"loan", "mortgage", domain.TypeMortgage, nil},
+		{"loan", "home equity loan", domain.TypeMortgage, nil},
+		{"loan", "home equity", domain.TypeLineOfCredit, nil},
+		{"loan", "line of credit", domain.TypeLineOfCredit, nil},
+		{"loan", "commercial line of credit", domain.TypeLineOfCredit, nil},
+		{"loan", "overdraft", domain.TypeLineOfCredit, nil},
+		{"loan", "consumer", domain.TypePersonalLoan, nil},
+		{"loan", "auto", domain.TypeLoan, nil},
+		{"loan", "student", domain.TypeLoan, nil},
+		{"loan", "buy now pay later", domain.TypeLoan, nil},
+		{"loan", "Business", domain.TypeLoan, nil},
+		{"loan", "", domain.TypeLoan, nil},
+		{"investment", "401k", "", ErrBankInvestmentAccount},
+		{"other", "", "", ErrBankAccountType},
+	}
+	for _, c := range cases {
+		got, err := BankAccountType(bankfeed.BankAccountSnapshot{Type: c.typ, Subtype: c.subtype})
+		if got != c.want || !errors.Is(err, c.wantErr) {
+			t.Errorf("%s/%s = %q, %v; want %q, %v", c.typ, c.subtype, got, err, c.want, c.wantErr)
+		}
+		if got.IsLiability() != (c.typ == "credit" || c.typ == "loan") {
+			t.Errorf("%s/%s: liability = %v", c.typ, c.subtype, got.IsLiability())
+		}
+	}
+	if !errors.Is(ErrBankInvestmentAccount, ErrBankAccountType) {
+		t.Fatal("an investment refusal is not a type refusal")
 	}
 }

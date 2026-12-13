@@ -11,6 +11,7 @@
 package bankfeedview
 
 import (
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -296,6 +297,21 @@ func BankAccountLabel(acct bankfeed.BankAccountSnapshot) Phrase {
 		return phrase("bankfeed.accountWithDigits", name, digits)
 	}
 	return phrase("bankfeed.account", name)
+}
+
+// Unsupported says why a bank account can't be added or linked, and false
+// when it can: an investment account's holdings are not transactions the feed
+// can follow, and CashFlux has no account kind for some other types.
+func Unsupported(acct bankfeed.BankAccountSnapshot) (Phrase, bool) {
+	_, err := appstate.BankAccountType(acct)
+	switch {
+	case err == nil:
+		return Phrase{}, false
+	case errors.Is(err, appstate.ErrBankInvestmentAccount):
+		return phrase("bankfeed.investmentUnsupported"), true
+	default:
+		return phrase("bankfeed.unsupportedType"), true
+	}
 }
 
 // LinkedLabel is the account form's "Linked to Chase ··1234" line for a linked

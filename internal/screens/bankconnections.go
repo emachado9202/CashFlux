@@ -374,6 +374,8 @@ func bankLinkError(err error) string {
 	switch {
 	case errors.Is(err, appstate.ErrBankAccountLinked):
 		return uistate.T("bankfeed.alreadyLinked")
+	case errors.Is(err, appstate.ErrBankInvestmentAccount):
+		return uistate.T("bankfeed.investmentUnsupported")
 	case errors.Is(err, appstate.ErrBankAccountType):
 		return uistate.T("bankfeed.unsupportedType")
 	default:
@@ -466,6 +468,12 @@ func bankUnlinkedRow(p bankUnlinkedRowProps) ui.Node {
 		)
 	} else {
 		linkControls = Span(css.Class(tw.FontXS, tw.TextDim), uistate.T("bankfeed.noCandidates", strings.ToUpper(p.Item.Account.Currency())))
+	}
+	if reason, unsupported := bankfeedview.Unsupported(p.Item.Account); unsupported {
+		return Div(css.Class("bank-unlinked-row", tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked-"+p.Item.Account.AccountID),
+			Div(css.Class(tw.FontMD, tw.FontSemibold), title),
+			Span(css.Class(tw.FontSM, tw.TextDim), Attr("data-testid", "bank-unsupported-"+p.Item.Account.AccountID), phraseText(reason)),
+		)
 	}
 	return Div(css.Class("bank-unlinked-row", tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked-"+p.Item.Account.AccountID),
 		Div(css.Class(tw.FontMD, tw.FontSemibold), title),

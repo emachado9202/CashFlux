@@ -1,3 +1,19 @@
+## 2026-12-13: Bank feed on Plaid: loan accounts
+
+- **Types.** `appstate.BankAccountType` (exported, was `bankAccountType`) maps Plaid's `loan` subtypes, from Plaid's accounts reference, to the domain's liability types:
+  - `mortgage` and `home equity loan` → mortgage;
+  - `home equity`, `line of credit`, `commercial line of credit` and `overdraft` → line of credit. Plaid's bare "home equity" is usually a HELOC, which is revolving;
+  - `consumer` → personal loan;
+  - everything else (auto, student, business, commercial, construction, buy now pay later, loan, other) → loan.
+
+  Each gets `WithOwedOpening`, so it is negative-owed like credit cards. `PlaidBalanceMinor` already reads a loan's positive `current` as the amount owed (documented by Plaid: the principal remaining).
+- **Investments.** Refused with `ErrBankInvestmentAccount`, which wraps `ErrBankAccountType`. `bankfeedview.Unsupported` says why, and the unlinked-account row shows that reason instead of its link and add controls. `LinkBankAccount` takes only a `BankLink`, so the row is the only place an investment account could otherwise have been linked.
+- **Balance-only accounts (a decision beyond the brief).** `anchorBankAccount` used to anchor only when the first bank *rows* arrived. Plaid often sends a mortgage or auto loan with a balance and no transactions, which would have left it at 0 owed with a drift note forever.
+  - **New rule:** an account with no bank rows yet is anchored on every item that brings its balance, so it follows the bank's. Once rows arrive, the earlier rule applies: anchor once, then only measure drift.
+  - **Cost:** while an account has no bank rows, an opening a person corrects is moved back to the bank's figure on the next update. For a balance-only account the bank is the only source of truth, so that is intended.
+- **Reading rows for an account the item doesn't describe.** `bankfeed.typeForAccount` now reads a loan or mortgage as `loan` instead of `credit`. Both read transaction signs the same way today, but this keeps the sign table honest.
+- **Sandbox check.** A loan payment is expected to arrive as a negative Plaid amount (money into the loan). `plaidSigns.LoanTxn` is still marked "to confirm in the sandbox".
+
 ## 2026-12-13: Bank feed on Plaid: Plaid's categories to the household's
 
 - **Taxonomy.** `bankfeed/category.go` covers the 16 primary codes of Plaid's personal_finance_category taxonomy (v1), taken from Plaid's taxonomy CSV. Each code has a plain-English name (`PlaidCategoryName`), a category kind, and the household category names that mean the *whole* code, after normalization: lower case, "&" read as "and", punctuation folded.

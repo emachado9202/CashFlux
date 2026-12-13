@@ -222,6 +222,10 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 // anchorBankAccount sets the opening balance of an account receiving its first
 // bank rows so its balance equals the bank's ledger balance; later imports only
 // measure the drift, so an opening a person corrected is never moved again.
+//
+// An account the bank has sent no rows for yet is anchored on every item that
+// brings its balance. Plaid often sends a loan or mortgage with a balance and
+// no transactions; its balance then follows the bank's.
 func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankAccountImport, hadBankRows bool, post map[string]domain.Transaction) error {
 	if !ap.HasBalance {
 		return nil
@@ -232,7 +236,7 @@ func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankA
 		rows = append(rows, t)
 		hasBankRows = hasBankRows || t.ExternalID != ""
 	}
-	if !hadBankRows && hasBankRows {
+	if !hadBankRows {
 		opening, err := bankfeed.AnchorOpening(ap.Account, ap.BankBalance, rows)
 		if err != nil {
 			return fmt.Errorf("appstate: bank import: anchor %q: %w", ap.Account.ID, err)

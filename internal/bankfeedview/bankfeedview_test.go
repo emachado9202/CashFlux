@@ -322,3 +322,23 @@ func TestMergeUnlinked(t *testing.T) {
 		t.Fatalf("MergeUnlinked = %v, want %v", ids, want)
 	}
 }
+
+func TestUnsupportedBankAccounts(t *testing.T) {
+	cases := []struct {
+		typ, subtype string
+		want         string
+	}{
+		{"depository", "checking", ""},
+		{"credit", "credit card", ""},
+		{"loan", "mortgage", ""},
+		{"loan", "student", ""},
+		{"investment", "brokerage", "bankfeed.investmentUnsupported"},
+		{"other", "", "bankfeed.unsupportedType"},
+	}
+	for _, c := range cases {
+		got, unsupported := Unsupported(bankfeed.BankAccountSnapshot{AccountID: "a", Type: c.typ, Subtype: c.subtype})
+		if got.Key != c.want || unsupported != (c.want != "") {
+			t.Errorf("%s/%s: %+v %v, want %q", c.typ, c.subtype, got, unsupported, c.want)
+		}
+	}
+}
