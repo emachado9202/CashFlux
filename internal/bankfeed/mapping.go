@@ -58,8 +58,9 @@ func RecordID(provider domain.BankProvider, externalID string) string {
 // suggests about it.
 type Mapped struct {
 	Transaction domain.Transaction
-	// CategoryHint is the bank's own category ("groceries", "dining"), used only
-	// when none of the household's rules categorize the row. Empty when unknown.
+	// CategoryHint is Plaid's primary category code ("FOOD_AND_DRINK"), used
+	// only when none of the household's rules categorize the row
+	// (CategoryForPlaidHint). Empty when unknown.
 	CategoryHint string
 	// ReplacesPending, on a posted row, is the bank's id of the pending row it
 	// replaces (Plaid's pending_transaction_id). Empty otherwise.

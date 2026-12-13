@@ -3140,3 +3140,64 @@ func TestStripeWebhookDedupesReplay(t *testing.T) {
 		t.Fatalf("replay overwrote state: status = %q, want active (replay ignored)", got.Status)
 	}
 }
+
+func TestBankConnectPageHostsPlaidLinkOutsideCrossOriginIsolation(t *testing.T) {
+	h := securityHeadersMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	get := func(path string) http.Header {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		return rr.Header()
+	}
+	for _, path := range []string{"/bank-connect.html", "/bank-connect.js"} {
+		t.Run(path, func(t *testing.T) {
+			hdr := get(path)
+			if v := hdr.Get("Cross-Origin-Embedder-Policy"); v != "" {
+				t.Fatalf("COEP = %q, want none", v)
+			}
+			if v := hdr.Get("Cross-Origin-Opener-Policy"); v != "same-origin-allow-popups" {
+				t.Fatalf("COOP = %q, want same-origin-allow-popups", v)
+			}
+			csp := hdr.Get("Content-Security-Policy")
+			for _, want := range []string{
+				"default-src 'none'",
+				"script-src 'self' https://cdn.plaid.com;",
+				"frame-src https://cdn.plaid.com https://*.plaid.com;",
+				"connect-src 'self' https://cdn.plaid.com https://*.plaid.com;",
+				"frame-ancestors 'none'",
+				"form-action 'none'",
+				"object-src 'none'",
+				"base-uri 'none'",
+			} {
+				if !strings.Contains(csp, want) {
+					t.Fatalf("CSP %q lacks %q", csp, want)
+				}
+			}
+			scriptSrc := csp[strings.Index(csp, "script-src"):]
+			scriptSrc = scriptSrc[:strings.Index(scriptSrc, ";")]
+			if strings.Contains(csp, "unsafe-eval") || strings.Contains(scriptSrc, "unsafe-inline") || strings.Contains(csp, " *;") {
+				t.Fatalf("CSP %q is looser than intended", csp)
+			}
+			if hdr.Get("X-Content-Type-Options") != "nosniff" || hdr.Get("Strict-Transport-Security") == "" {
+				t.Fatal("the page lost the other security headers")
+			}
+			if hdr.Get("Referrer-Policy") != "strict-origin" {
+				t.Fatalf("Referrer-Policy = %q", hdr.Get("Referrer-Policy"))
+			}
+		})
+	}
+	// Every other path stays cross-origin isolated, near misses included.
+	for _, path := range []string{"/", "/index.html", "/settings/cloud", "/x/bank-connect.html", "/bank-connect.html/",
+		"/bank-connect.htm", "/bank-connect.json", "/v1/bank-connect.html", "/Bank-Connect.html"} {
+		t.Run("isolated "+path, func(t *testing.T) {
+			hdr := get(path)
+			if hdr.Get("Cross-Origin-Embedder-Policy") != "require-corp" || hdr.Get("Cross-Origin-Opener-Policy") != "same-origin" {
+				t.Fatalf("%s lost cross-origin isolation: %v", path, hdr)
+			}
+			if hdr.Get("Content-Security-Policy") != "frame-ancestors 'none'" || hdr.Get("Referrer-Policy") != "no-referrer" {
+				t.Fatalf("%s got the bank page's policy: %v", path, hdr)
+			}
+		})
+	}
+}

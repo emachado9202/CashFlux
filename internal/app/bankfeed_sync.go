@@ -36,7 +36,10 @@ const (
 var (
 	// bankFeedBackfills are bank logins waiting for their whole history to be
 	// fetched again; they are retried on every pass until the server confirms.
-	bankFeedBackfills   bankBackfills
+	bankFeedBackfills bankBackfills
+	// bankFeedGaps are bank logins whose stream had a gap and whose whole
+	// history was asked for.
+	bankFeedGaps        bankGapRequests
 	bankFeedLoopStarted atomic.Bool
 	bankFeedRunning     atomic.Bool
 	bankFeedAgain       atomic.Bool
@@ -190,13 +193,6 @@ func runBankFeedPass() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
 	defer cancel()
-	// Sync first: it brings the household's inbox key if another device made
-	// it, and the bank rows other devices already imported. A device that has
-	// not synced must never make a key of its own.
-	if err := eng.SyncOnce(ctx); err != nil {
-		app.Log().Info("bank feed waits for sync", "err", err)
-		return
-	}
 	owner, workspace := v2RemoteAddress(scope.WorkspaceID)
 	sealOwner := owner
 	if sealOwner == "" {
@@ -205,11 +201,13 @@ func runBankFeedPass() {
 	run := bankFeedRun{
 		server:    bankFeedRPC{},
 		ledger:    app,
+		synced:    func(ctx context.Context) error { return syncedForBankFeed(ctx, eng) },
 		workspace: backendrpc.BankWorkspace{Owner: owner, Workspace: workspace},
 		sealOwner: sealOwner,
 		saved:     saveDatasetNow,
 		pushed:    func(ctx context.Context) error { return pushLocalChanges(ctx, eng) },
 		backfills: &bankFeedBackfills,
+		gaps:      &bankFeedGaps,
 		log:       app.Log(),
 	}
 	out, err := run.run(ctx)
@@ -220,11 +218,32 @@ func runBankFeedPass() {
 	}
 	switch {
 	case err == nil:
+	case errors.Is(err, errBankFeedSyncUnhealthy):
+		app.Log().Info("bank feed waits for sync", "err", err)
 	case rpcprotocol.IsCode(err, "Unimplemented"):
 		// An older server without the bank feed.
 	default:
 		app.Log().Warn("bank feed pass failed", "err", err)
 	}
+}
+
+// errBankFeedSyncUnhealthy means the sync cycle before a bank feed pass did
+// not finish cleanly, so no bank item is applied.
+var errBankFeedSyncUnhealthy = errors.New("sync did not finish cleanly")
+
+// syncedForBankFeed runs a sync cycle before bank items are applied. It
+// brings the household's inbox key if another device made it, the bank rows
+// other devices already imported and how far they applied each bank login.
+// A device that has not synced must never make a key of its own, nor apply
+// an item another device may have applied already.
+func syncedForBankFeed(ctx context.Context, eng *syncengine.Engine) error {
+	if err := eng.SyncOnce(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errBankFeedSyncUnhealthy, err)
+	}
+	if st := eng.Status(); st.Phase != syncstate.PhaseSynced {
+		return fmt.Errorf("%w: %s", errBankFeedSyncUnhealthy, st.Phase)
+	}
+	return nil
 }
 
 // saveDatasetNow waits until the local dataset is saved, which also queues its

@@ -84,7 +84,7 @@ func (r BankImportResult) Categorized() int {
 // It plans the item with bankfeed.PlanPayload against the accounts and
 // transactions in the dataset and writes every change in one commit of ordinary
 // record changes, so it syncs like any edit and undoes as one step. New rows are
-// filed by the household's rules, then by the bank's own category when it names
+// filed by the household's rules, then by the bank's own category when it means
 // exactly one existing category, then by row-level workflows.
 //
 // Everything written to a bank row is derived from the item and the synced
@@ -222,6 +222,10 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 // anchorBankAccount sets the opening balance of an account receiving its first
 // bank rows so its balance equals the bank's ledger balance; later imports only
 // measure the drift, so an opening a person corrected is never moved again.
+//
+// An account the bank has sent no rows for yet is anchored on every item that
+// brings its balance. Plaid often sends a loan or mortgage with a balance and
+// no transactions; its balance then follows the bank's.
 func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankAccountImport, hadBankRows bool, post map[string]domain.Transaction) error {
 	if !ap.HasBalance {
 		return nil
@@ -232,7 +236,7 @@ func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankA
 		rows = append(rows, t)
 		hasBankRows = hasBankRows || t.ExternalID != ""
 	}
-	if !hadBankRows && hasBankRows {
+	if !hadBankRows {
 		opening, err := bankfeed.AnchorOpening(ap.Account, ap.BankBalance, rows)
 		if err != nil {
 			return fmt.Errorf("appstate: bank import: anchor %q: %w", ap.Account.ID, err)
@@ -254,40 +258,20 @@ func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankA
 }
 
 // categorizeBankRow files a new bank row the way other imports are filed: by
-// the household's rules, then by the bank's category when it names exactly one
-// existing category. The description stays the bank's, because the next fetch
-// rewrites it from the bank; a renaming rule would otherwise flip it back and
-// forth on every import.
+// the household's rules, then by Plaid's own category when it means exactly one
+// existing category (bankfeed.CategoryForPlaidHint). The description stays the
+// bank's, because the next fetch rewrites it from the bank; a renaming rule
+// would otherwise flip it back and forth on every import.
 func (a *App) categorizeBankRow(t domain.Transaction, hint string, categories []domain.Category) domain.Transaction {
 	desc := t.Desc
 	t = a.AutoCategorizeTransaction(t)
 	t.Desc = desc
 	if strings.TrimSpace(t.CategoryID) == "" {
-		if id, ok := categoryForBankHint(hint, categories); ok {
+		if id, ok := bankfeed.CategoryForPlaidHint(hint, categories); ok {
 			t.CategoryID = id
 		}
 	}
 	return t
-}
-
-// categoryForBankHint returns the one category whose name is the bank's
-// category ("groceries" names "Groceries"). Any doubt leaves the row unfiled.
-func categoryForBankHint(hint string, categories []domain.Category) (string, bool) {
-	hint = strings.TrimSpace(strings.ReplaceAll(hint, "_", " "))
-	if hint == "" {
-		return "", false
-	}
-	found := ""
-	for _, c := range categories {
-		if !strings.EqualFold(strings.TrimSpace(c.Name), hint) {
-			continue
-		}
-		if found != "" {
-			return "", false
-		}
-		found = c.ID
-	}
-	return found, found != ""
 }
 
 // bankRowWorkflows keeps the "transaction added" workflows that need only the

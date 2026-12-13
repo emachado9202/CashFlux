@@ -440,12 +440,54 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		}
 		header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		header.Set("X-Content-Type-Options", "nosniff")
+		if bankConnectPath(r.URL.Path) {
+			// Plaid Link is a cross-origin script and iframe, and opens OAuth
+			// banks in a popup. Cross-origin isolation would block the script
+			// and frame, so this one page goes without COEP, keeps popups it
+			// opens reachable, and is held to a CSP that allows only itself
+			// and Plaid instead.
+			header.Set("Referrer-Policy", "strict-origin")
+			header.Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+			header.Set("Content-Security-Policy", bankConnectCSP)
+			next.ServeHTTP(w, r)
+			return
+		}
 		header.Set("Referrer-Policy", "no-referrer")
 		header.Set("Cross-Origin-Opener-Policy", "same-origin")
 		header.Set("Cross-Origin-Embedder-Policy", "require-corp")
 		header.Set("Content-Security-Policy", "frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Plaid's origins for the bank connection page. Plaid documents script-src for
+// its Link script on cdn.plaid.com, frame-src https://cdn.plaid.com/ and
+// connect-src for the API host of the environment in use (production.plaid.com
+// or sandbox.plaid.com); https://*.plaid.com covers both API hosts and any
+// other Plaid frame or image host, which Plaid does not list.
+const (
+	plaidScriptOrigin = "https://cdn.plaid.com"
+	plaidOrigins      = "https://cdn.plaid.com https://*.plaid.com"
+)
+
+// bankConnectCSP is the policy of the bank connection page
+// (web/bank-connect.html): its own script and styles, Plaid's Link script and
+// Plaid's frames. Plaid's guide also lists 'unsafe-inline' for scripts, for
+// pages with inline scripts; this page has none, so it is left out. The page
+// can never be framed, submit a form or load plugins.
+const bankConnectCSP = "default-src 'none'; " +
+	"script-src 'self' " + plaidScriptOrigin + "; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: " + plaidOrigins + "; " +
+	"font-src 'self'; " +
+	"connect-src 'self' " + plaidOrigins + "; " +
+	"frame-src " + plaidOrigins + "; " +
+	"base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
+
+// bankConnectPath reports the bank connection page and its script, the only
+// paths served without cross-origin isolation.
+func bankConnectPath(p string) bool {
+	return p == "/bank-connect.html" || p == "/bank-connect.js"
 }
 
 func maxInFlightMiddleware(limit int, next http.Handler) http.Handler {

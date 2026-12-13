@@ -104,10 +104,15 @@ func PlanPayload(p InboxPayload, accounts []domain.Account, existing []domain.Tr
 }
 
 // typeForAccount is the Plaid account type to read a linked account's rows
-// as when the item does not describe the bank account.
+// as when the item does not describe the bank account: a loan or mortgage as a
+// loan, any other debt as credit.
 func typeForAccount(acc domain.Account) string {
-	if acc.Class == domain.ClassLiability {
+	switch {
+	case acc.IsInstallment():
+		return PlaidTypeLoan
+	case acc.Class == domain.ClassLiability:
 		return PlaidTypeCredit
+	default:
+		return PlaidTypeDepository
 	}
-	return PlaidTypeDepository
 }

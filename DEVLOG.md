@@ -1,3 +1,140 @@
+## 2026-12-13: Bank feed: a refused sign-in closes its window
+
+Review finding on step 5.
+
+- **The bug.** `bankConnectWindow.close` posted `close` and dropped the channel at once. The page starts listening only after Plaid's blocking CDN script has loaded, so when `StartLink` was refused quickly (at the limit, needing confirmation, or offline) nobody received the message, and the window sat on its first message.
+- **The fix.** `close` now waits for the page's `ready`, up to 30 s and without blocking the caller, then posts `close` and releases the listener.
+- **Stop waiting.** A `StartLink` error while the context is already done (Stop waiting, or the 15-minute limit) now reports Cancelled instead of Failed.
+- **Not tested here.** These are wasm-only paths, and no browser could run them here.
+
+## 2026-12-13: Bank feed: a Full item already applied is skipped
+
+Review finding on step 4. `NextStreamAction` applied every Full item, even one at or below the recorded position.
+
+- **The failure.** Full 1 and change 2 were applied, then the acknowledgement was lost. The next pass replayed Full 1 over change 2. The planner treats a Full item as the whole history, so it removed change 2's row (dated after Full 1's oldest row), and change 2 then added it back fresh. A category set on that row in between was lost, and the import notice fired again.
+- **The fix.** With a known position, a Full item at or below it is `StreamSkip`, like any other item. Server seqs only grow, so such an item is either already applied or superseded.
+- **Test.** `TestBankStreamNeverReplaysAFullItemAlreadyApplied` failed before the fix (2 imports). It now passes: both items are acknowledged and the transaction records are byte-identical.
+
+## 2026-12-13: Bank feed on Plaid, step 5: the Plaid Link page
+
+Restores the 6b design (see the Teller Connect entry below) with Plaid in place of Teller.
+
+- **Page.** `web/bank-connect.html` + `web/bank-connect.js`, with no inline script. It loads `https://cdn.plaid.com/link/v2/stable/link-initialize.js` from the CDN, unbundled, as Plaid requires.
+  - **Channel.** The app opens the page with `#s=<24 random bytes, base64url>`. Both sides talk on `BroadcastChannel("cashflux-bank-connect-<id>")`, and every message also carries the session.
+  - **Messages:**
+    1. the page posts `ready`;
+    2. the app answers `config{linkToken}`, or later `close`;
+    3. the page runs `Plaid.create({token, onLoad, onSuccess, onExit})`, then `open()`, and posts one of:
+       - `success{publicToken, institution, institutionId, accounts:[{id,name,mask,type,subtype}]}`;
+       - `cancel` (onExit with no error, the Cancel button, which calls `handler.exit`, or `pagehide`);
+       - `failure{reason, errorCode}`. Only Plaid's `error_code` is passed: `error_message` and `display_message` can echo what was typed.
+  - Nothing is stored or logged.
+- **App (`app/bankfeed_connect.go`, wasm).** `Connect` opens the window and channel synchronously in the click handler, then runs `connectBank` in a goroutine:
+  - `StartLink`; every refusal closes the window before it returns `NeedsConfirm`, `AtLimit` or `Failed`;
+  - `openBankConnect` waits for `ready`, posts the token and waits for the reply;
+  - `completeBankLink`, with its retries, unchanged;
+  - `RefreshBankNow`.
+
+  The confirm dialog for the last connections starts a fresh `Connect` from its own click.
+- **Pure answer handling (`bankConnectAnswerFor`, native-tested).**
+  - A repair never sends a public token, even if Link returns one. Plaid's update-mode guide says the token needs no exchange and the access token does not change, and the server's `CompleteLink` repair branch marks the login active without one.
+  - A new connection with no public token fails.
+- **Closed window.** **Deviation from the brief, which suggested polling `closed`.** The app is COOP `same-origin` and the page is not, so they sit in different browsing context groups and the opener's handle reads `closed` at once. Polling it would cancel every attempt. Instead:
+  - the page posts `cancel` on `pagehide`;
+  - the attempt gives up after 15 minutes;
+  - "Stop waiting" still cancels.
+
+  A window killed without `pagehide` (a crash) waits out the 15 minutes.
+- **Headers (`securityHeadersMiddleware`).** Exactly `/bank-connect.html` and `/bank-connect.js` get:
+  - no COEP;
+  - `Cross-Origin-Opener-Policy: same-origin-allow-popups`, so the Link iframe's OAuth bank popup keeps its opener;
+  - `Referrer-Policy: strict-origin`;
+  - CSP `default-src 'none'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.plaid.com https://*.plaid.com; font-src 'self'; connect-src 'self' https://cdn.plaid.com https://*.plaid.com; frame-src https://cdn.plaid.com https://*.plaid.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'`.
+
+  Every other path keeps COOP `same-origin`, COEP `require-corp` and `frame-ancestors 'none'`. The test covers both sets of headers and near misses.
+- **What is verified and what is assumed about Plaid.**
+  - **Verified** against plaid.com/docs/link/web: `script-src` for the CDN script, `frame-src https://cdn.plaid.com/`, and `connect-src` for `production.plaid.com` (sandbox: `sandbox.plaid.com`).
+  - **Left out:** Plaid's guide also lists `'unsafe-inline'` for scripts. The page has no inline script, so it is left out. If Link breaks in the sandbox with an inline-script CSP violation, add it.
+  - **Assumed:**
+    - that `https://*.plaid.com` covers every frame and image host Link uses;
+    - that Link's parent document needs no fonts from Plaid;
+    - that COOP `same-origin-allow-popups` is enough for Plaid's OAuth popup. Plaid's docs say nothing about COOP; `unsafe-none` is the fallback if the OAuth popup can't report back.
+- **Delivery.** `Dockerfile.server` copies all of `web/`, `.dockerignore` excludes neither file, and `appHandler` serves existing files directly, with no SPA fallback for them. `sw.js` skips both paths (`isBankConnectPath`), so the stamped worker never answers the page with its cached shell. `sw-cache.test.mjs` checks this.
+- **Phones.** OAuth banks on mobile web need a `redirect_uri` registered with Plaid and `receivedRedirectUri` handling, which is not built. The server sends no redirect URI. Desktop OAuth works without one, as Plaid's OAuth guide says.
+- **Tests.**
+  - `e2e/unit/bank-connect.test.mjs` (node), with a fake channel and fake `Plaid`: the token is passed, success shape, update mode with a null token, cancel, error code only, pagehide, the Cancel button, other sessions and other channels, close tears Link down, missing script, bad token, empty token, invalid session.
+  - The server test for both sets of headers; `sw-cache.test.mjs`; `bankConnectAnswerFor`.
+  - No browser ran this flow: the gwc MCP server is unavailable.
+
+## 2026-12-13: Bank feed on Plaid: loan accounts
+
+- **Types.** `appstate.BankAccountType` (exported, was `bankAccountType`) maps Plaid's `loan` subtypes, from Plaid's accounts reference, to the domain's liability types:
+  - `mortgage` and `home equity loan` → mortgage;
+  - `home equity`, `line of credit`, `commercial line of credit` and `overdraft` → line of credit. Plaid's bare "home equity" is usually a HELOC, which is revolving;
+  - `consumer` → personal loan;
+  - everything else (auto, student, business, commercial, construction, buy now pay later, loan, other) → loan.
+
+  Each gets `WithOwedOpening`, so it is negative-owed like credit cards. `PlaidBalanceMinor` already reads a loan's positive `current` as the amount owed (documented by Plaid: the principal remaining).
+- **Investments.** Refused with `ErrBankInvestmentAccount`, which wraps `ErrBankAccountType`. `bankfeedview.Unsupported` says why, and the unlinked-account row shows that reason instead of its link and add controls. `LinkBankAccount` takes only a `BankLink`, so the row is the only place an investment account could otherwise have been linked.
+- **Balance-only accounts (a decision beyond the brief).** `anchorBankAccount` used to anchor only when the first bank *rows* arrived. Plaid often sends a mortgage or auto loan with a balance and no transactions, which would have left it at 0 owed with a drift note forever.
+  - **New rule:** an account with no bank rows yet is anchored on every item that brings its balance, so it follows the bank's. Once rows arrive, the earlier rule applies: anchor once, then only measure drift.
+  - **Cost:** while an account has no bank rows, an opening a person corrects is moved back to the bank's figure on the next update. For a balance-only account the bank is the only source of truth, so that is intended.
+- **Reading rows for an account the item doesn't describe.** `bankfeed.typeForAccount` now reads a loan or mortgage as `loan` instead of `credit`. Both read transaction signs the same way today, but this keeps the sign table honest.
+- **Sandbox check.** A loan payment is expected to arrive as a negative Plaid amount (money into the loan). `plaidSigns.LoanTxn` is still marked "to confirm in the sandbox".
+
+## 2026-12-13: Bank feed on Plaid: Plaid's categories to the household's
+
+- **Taxonomy.** `bankfeed/category.go` covers the 16 primary codes of Plaid's personal_finance_category taxonomy (v1), taken from Plaid's taxonomy CSV. Each code has a plain-English name (`PlaidCategoryName`), a category kind, and the household category names that mean the *whole* code, after normalization: lower case, "&" read as "and", punctuation folded.
+- **Matching.** `CategoryForPlaidHint(code, categories)` files into the one category of the code's kind whose normalized name is listed for it.
+  - Two matches, an unknown code, or a code with no names file nothing.
+  - `INCOME` files only into income categories; every other code only into expense categories.
+  - Transfers and loan payments list no names, since they move money between the household's own accounts.
+- **What is deliberately not done.**
+  - **No narrower names.** "Groceries" is never listed for `FOOD_AND_DRINK`, which would misfile restaurants, and "Rent" or "Utilities" is never listed for `RENT_AND_UTILITIES`.
+  - **No detailed codes** (`FOOD_AND_DRINK_GROCERIES`). `PlaidTransaction.CategoryHint` still returns only the primary code. Matching on detailed codes would sort far more rows correctly, and is the natural next step.
+- **Wiring.** `appstate.categorizeBankRow` calls it only after the household's rules found nothing; this replaces the old exact-name match. It never creates a category. The apply tests now use Plaid codes.
+
+## 2026-12-13: Bank feed on Plaid, step 4: applying the change stream in order
+
+Follows `docs/BANK_FEED_PLAID.md` step 4.
+
+- **Sync before applying.** `bankFeedRun` gains a `synced` seam, called after `Status` and before the inbox key is made or anything is pulled. In the app it is `syncedForBankFeed`: `SyncOnce` must succeed and the engine must then report `PhaseSynced`, or the pass stops (`errBankFeedSyncUnhealthy`, logged at Info). This replaces the bare `SyncOnce` that ran before the pass.
+- **Ordering, pure (`bankfeed/stream.go`).** `NextStreamAction(pos, seq, full)`:
+  - a Full item always applies;
+  - with no position yet, a change item is a gap (the first item ever must be Full);
+  - `seq <= pos` is skipped (acknowledged, not applied);
+  - `pos+1` applies;
+  - anything else is a gap.
+
+  `PlanStream` runs it over one login's items in Seq order. After a gap only a Full item applies again; the change items in between wait for it.
+- **The position is synced data (`appstate/bankfeed_seq.go`).** Each position is its own appkv record, `cashflux:bankfeed:seq:<login>:<seq>`, valued with the seq. A login's position is the largest record.
+  - **Deviation from the brief** (one record per login). Two devices writing *different* values to one record would raise a sync conflict held for a person, since appkv clashes wait unless `sharedws.AppBookkeeping` lists the key, and that file is outside this task. With one record per value, records are only created or removed, so two devices can never write two values of one record. Server seqs never go down (`inbox_seq` is never reset, a key change resets only the cursor), so the largest record is always right.
+  - `RecordBankStreamPosition` writes the new record before it removes smaller ones, and never moves a position back.
+- **The pass (`app/bankfeed_run.go`).**
+  1. Items are opened and grouped by login, using the sealed `EnrollmentID`/`Seq`/`Full`. An envelope naming another login is dropped, and an unreadable item drops out, so the next item reads as a gap.
+  2. Each login applies its items in Seq order from its recorded position.
+     - Skipped items join the acknowledgement list, so they too wait for the push.
+     - An item that fed no linked account is neither recorded nor acknowledged, as before, because an account linked later still needs its history.
+     - A failed apply stops that login only.
+  3. On a gap, the pass calls `RefreshNow{EnrollmentID, FullHistory}` once. `bankGapRequests` remembers the request until a Full item of the login applies; if nothing arrives, it asks again after an hour, since a `NOT_READY` full fetch stores nothing. A refused call is retried next pass.
+  4. The import is saved (`saved`) **before** the positions are written. Positions are then written, pushed, and acknowledged. Saving first makes the import its own undo step. The position-only save that follows is then dropped by `filterCapturedChanges`, because `derivedKVKey` now covers `BankSeqPrefix`.
+     - Cut short after the import's save, the items stay unacknowledged and apply again idempotently.
+     - If a person's edit lands between the two saves, undoing that edit can move a position back. The next change item then reads as a gap and fetches the whole history, which re-imports harmlessly.
+- **Tests (native).**
+  - `bankfeed`: the decision table and `PlanStream`.
+  - `appstate`: positions (largest wins, never back, per login, records merge without a clash).
+  - `app` (`bankfeed_stream_test.go`):
+    - in-order apply;
+    - skip and acknowledge items already applied;
+    - a gap asks for the whole history once, applies nothing, retries after an hour, and the Full item resets the stream;
+    - the first item must be Full;
+    - a Full item resets a position that is ahead;
+    - no healthy sync means nothing is applied;
+    - an unlinked-only item is not recorded;
+    - two devices: A applies item 1 and acknowledges it after the push; B syncs, then applies item 2, which removes a row and posts a pending one. After the merge both devices hold the same rows with no ghost, the posted row keeps A's category, and A applies nothing again;
+    - adopting a typed row.
+- **Not verified here.** That `RequestDurable` really captures the import as an undo step before the position write. The capture runs only in wasm, and the gwc MCP server is unavailable.
+
 ## 2026-12-13: Bank feed on Plaid, the switch: server, inbox v2 and Teller removed
 
 The connector and the planner landed additively in the two commits before; this one builds the server part of `docs/BANK_FEED_PLAID.md`, switches the inbox over and removes Teller, so every commit builds.

@@ -469,11 +469,21 @@ function isServerPagePath(url) {
     || path === "/portal" || path.startsWith("/portal/");
 }
 
+// isBankConnectPath: the bank connection page hosts Plaid Link and needs the
+// network anyway. It must come from the server with its own headers (no
+// cross-origin isolation, a CSP that allows Plaid), never as this app's cached
+// shell, so neither the page nor its script is intercepted or cached.
+function isBankConnectPath(url) {
+  const path = new URL(url).pathname;
+  return path === "/bank-connect.html" || path === "/bank-connect.js";
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   if (isBackendPath(req.url)) return;
   if (isServerPagePath(req.url)) return;
+  if (isBankConnectPath(req.url)) return;
   if (isBuildJSON(req.url)) return;
   if (req.mode === "navigate") {
     event.respondWith(handleNavigate(req));

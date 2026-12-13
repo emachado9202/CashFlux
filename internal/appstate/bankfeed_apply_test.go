@@ -126,10 +126,13 @@ func bankTxn(t *testing.T, a *App, id string) (domain.Transaction, bool) {
 
 func TestApplyBankPayloadFilesNewRowsAndIsIdempotent(t *testing.T) {
 	a := bankApp(t)
+	if err := a.PutCategory(domain.Category{ID: "cat-food", Name: "Food & Drink", Kind: domain.KindExpense}); err != nil {
+		t.Fatal(err)
+	}
 	p := bankPayload("",
-		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", "dining"),
-		bankRow("txn_2", "-30.00", 6, "posted", "WHOLE FOODS", "groceries"),
-		bankRow("txn_3", "-12.00", 7, "posted", "MYSTERY SHOP", "general"),
+		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", "FOOD_AND_DRINK"),
+		bankRow("txn_2", "-30.00", 6, "posted", "WHOLE FOODS", "FOOD_AND_DRINK"),
+		bankRow("txn_3", "-12.00", 7, "posted", "MYSTERY SHOP", "GENERAL_MERCHANDISE"),
 	)
 	res := mustApply(t, a, p)
 	if res.Added() != 3 || res.Categorized() != 2 || len(res.Accounts) != 1 {
@@ -137,7 +140,7 @@ func TestApplyBankPayloadFilesNewRowsAndIsIdempotent(t *testing.T) {
 	}
 	cases := []struct{ id, category, desc string }{
 		{"bank-plaid-txn_1", "cat-coffee", "BEANERY 42"}, // rule files it; the bank keeps the description
-		{"bank-plaid-txn_2", "cat-groc", "WHOLE FOODS"},  // the bank's category names one category
+		{"bank-plaid-txn_2", "cat-food", "WHOLE FOODS"},  // Plaid's category means one category
 		{"bank-plaid-txn_3", "", "MYSTERY SHOP"},         // no rule, no matching category
 	}
 	for _, c := range cases {
@@ -164,8 +167,8 @@ func TestTwoDevicesApplyingTheSameItemWriteIdenticalRecords(t *testing.T) {
 	}
 	p := bankPayload("500.00",
 		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", ""),
-		bankRow("txn_2", "-30.00", 6, "pending", "WHOLE FOODS", "groceries"),
-		bankRow("txn_3", "1200.00", 7, "posted", "PAYROLL", "income"),
+		bankRow("txn_2", "-30.00", 6, "pending", "WHOLE FOODS", "FOOD_AND_DRINK"),
+		bankRow("txn_3", "1200.00", 7, "posted", "PAYROLL", "INCOME"),
 	)
 	var devices []*App
 	for range 2 {
@@ -339,6 +342,57 @@ func TestACreditCardFromTheBankAnchorsToTheAmountOwed(t *testing.T) {
 	// A purchase is more debt and the card owes 500: opening + rows = -500.00.
 	if gas.Amount != money.New(-2500, "USD") || stored.OpeningBalance.Amount+gas.Amount.Amount != -50000 {
 		t.Fatalf("opening %v, purchase %v", stored.OpeningBalance, gas.Amount)
+	}
+}
+
+func TestALoanFromTheBankFollowsTheAmountOwedWithoutTransactions(t *testing.T) {
+	a := bankApp(t)
+	loanAcct := bankfeed.BankAccountSnapshot{AccountID: "acc_loan", Name: "Mortgage", Type: "loan", Subtype: "mortgage",
+		Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}}
+	loan, err := a.CreateAccountFromBank(loanAcct, "enr_1", "Bank", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loan.Type != domain.TypeMortgage || loan.LiabilitySign != domain.LiabilityNegativeOwed {
+		t.Fatalf("loan = %+v", loan)
+	}
+	item := func(seq int64, owed string) bankfeed.InboxPayload {
+		n := json.Number(owed)
+		acct := loanAcct
+		acct.Balances.Current = &n
+		return bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", Seq: seq, Full: seq == 1,
+			Accounts: []bankfeed.BankAccountSnapshot{acct}}
+	}
+	// Plaid sends a mortgage with its principal owed and no transactions.
+	for _, step := range []struct {
+		seq   int64
+		owed  string
+		minor int64
+	}{{1, "250000.00", -25000000}, {2, "249100.50", -24910050}} {
+		res := mustApply(t, a, item(step.seq, step.owed))
+		if len(res.Accounts) != 1 || !res.Accounts[0].Anchored {
+			t.Fatalf("seq %d: result = %+v", step.seq, res)
+		}
+		stored, _, _ := a.Store().GetAccount(loan.ID)
+		if stored.OpeningBalance != money.New(step.minor, "USD") {
+			t.Fatalf("seq %d: opening %v, want %d owed as a negative balance", step.seq, stored.OpeningBalance, step.minor)
+		}
+	}
+	// Once the bank sends rows, the opening stays where it was anchored.
+	n := json.Number("249000.00")
+	acct := loanAcct
+	acct.Balances.Current = &n
+	withRow := bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", Seq: 3, Accounts: []bankfeed.BankAccountSnapshot{acct},
+		Added: []bankfeed.PlaidTransaction{{TransactionID: "txn_pay", AccountID: "acc_loan", Amount: "-100.50", ISOCurrencyCode: "USD", Date: "2026-12-10", Name: "PAYMENT"}}}
+	mustApply(t, a, withRow)
+	n = json.Number("248000.00")
+	later := withRow
+	later.Seq, later.Added = 4, nil
+	res := mustApply(t, a, later)
+	stored, _, _ := a.Store().GetAccount(loan.ID)
+	pay, _ := bankTxn(t, a, "bank-plaid-txn_pay")
+	if res.Accounts[0].Anchored || pay.Amount != money.New(10050, "USD") || stored.OpeningBalance.Amount+pay.Amount.Amount != -24900000 {
+		t.Fatalf("after rows: opening %v, payment %v, result %+v", stored.OpeningBalance, pay.Amount, res.Accounts[0])
 	}
 }
 

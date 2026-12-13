@@ -164,3 +164,23 @@ func TestRecordIDIsTheSameOnEveryDevice(t *testing.T) {
 		t.Fatal("RecordID is not a function of the bank's id")
 	}
 }
+
+func TestTypeForAccountReadsALinkedAccountTheBankDidNotDescribe(t *testing.T) {
+	cases := []struct {
+		typ  domain.AccountType
+		want string
+	}{
+		{domain.TypeChecking, PlaidTypeDepository},
+		{domain.TypeSavings, PlaidTypeDepository},
+		{domain.TypeCreditCard, PlaidTypeCredit},
+		{domain.TypeLineOfCredit, PlaidTypeCredit},
+		{domain.TypeMortgage, PlaidTypeLoan},
+		{domain.TypeLoan, PlaidTypeLoan},
+		{domain.TypePersonalLoan, PlaidTypeLoan},
+	}
+	for _, c := range cases {
+		if got := typeForAccount(domain.Account{Type: c.typ, Class: c.typ.Class()}); got != c.want {
+			t.Errorf("%s = %q, want %q", c.typ, got, c.want)
+		}
+	}
+}
