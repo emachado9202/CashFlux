@@ -191,9 +191,11 @@ func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBan
 		if err := s.store.clearBankInbox(ctx, owner, workspace); err != nil {
 			return backendrpc.SetBankInboxKeyResponse{}, status.Error(codes.Internal, "bank inbox could not be cleared")
 		}
-		bg := context.WithoutCancel(ctx)
-		s.async(func() { s.refreshWorkspace(bg, owner, workspace, "", false) })
 	}
+	// A first key, or a new one, means nothing waiting can be opened yet:
+	// fetch again for it, from each login's import floor.
+	bg := context.WithoutCancel(ctx)
+	s.async(func() { s.refreshWorkspace(bg, owner, workspace, "", refreshForNewKey) })
 	return backendrpc.SetBankInboxKeyResponse{}, nil
 }
 
@@ -354,10 +356,32 @@ func (s *BankFeedService) RefreshNow(ctx context.Context, req backendrpc.Refresh
 			return backendrpc.RefreshBankNowResponse{}, status.Error(codes.NotFound, "bank connection not found")
 		}
 	}
-	return backendrpc.RefreshBankNowResponse{Fetched: s.refreshWorkspace(ctx, owner, workspace, req.EnrollmentID, req.FullHistory)}, nil
+	return backendrpc.RefreshBankNowResponse{Fetched: s.refreshWorkspace(ctx, owner, workspace, req.EnrollmentID, refreshMode(req.FullHistory))}, nil
 }
 
-func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace, enrollmentID string, fullHistory bool) int {
+// bankRefresh says why a workspace's logins are fetched outside the schedule.
+type bankRefresh int
+
+const (
+	// refreshAsked is a person asking; it is skipped within bankRefreshMinGap
+	// of the last fetch.
+	refreshAsked bankRefresh = iota
+	// refreshFullHistory is a person asking for the whole history again, for
+	// an account linked after its login's first import.
+	refreshFullHistory
+	// refreshForNewKey follows a new inbox key: nothing waiting can be opened,
+	// so it is never skipped.
+	refreshForNewKey
+)
+
+func refreshMode(fullHistory bool) bankRefresh {
+	if fullHistory {
+		return refreshFullHistory
+	}
+	return refreshAsked
+}
+
+func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace, enrollmentID string, mode bankRefresh) int {
 	enrollments, err := s.store.listBankEnrollments(ctx, owner, workspace)
 	if err != nil {
 		s.log.Error("list bank enrollments failed", "err", err)
@@ -368,13 +392,13 @@ func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace
 		if (enrollmentID != "" && e.EnrollmentID != enrollmentID) || e.Status != bankStatusActive {
 			continue
 		}
-		if fullHistory {
+		if mode == refreshFullHistory {
 			if err := s.store.resetBankImportFloor(ctx, e.EnrollmentID); err != nil {
 				s.log.Error("reset bank import floor failed", "enrollment_id", e.EnrollmentID, "err", err)
 				continue
 			}
 			e.ImportFloor = time.Time{}
-		} else if !e.LastPolledAt.IsZero() && s.now().Sub(e.LastPolledAt) < bankRefreshMinGap {
+		} else if mode == refreshAsked && !e.LastPolledAt.IsZero() && s.now().Sub(e.LastPolledAt) < bankRefreshMinGap {
 			continue
 		}
 		if s.poll(ctx, e) {

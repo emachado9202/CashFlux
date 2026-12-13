@@ -475,3 +475,24 @@ func TestBankFeedNewInboxKeyRefetchesAndFullHistoryResets(t *testing.T) {
 		t.Fatalf("full-history item = %+v", items)
 	}
 }
+
+func TestBankFeedFirstInboxKeyFetchesWhatWasLinkedBefore(t *testing.T) {
+	f := newBankFixture(t)
+	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, Nonce: start.Nonce,
+		AccessToken: "token_1", TellerUserID: "usr_1", EnrollmentID: "enr_1", Institution: "Chase", Signatures: []string{"sig"}}); err != nil {
+		t.Fatal(err)
+	}
+	if items := f.inbox(); len(items) != 0 {
+		t.Fatalf("sealed with no inbox key: %+v", items)
+	}
+	if _, err := f.svc.SetInboxKey(f.ctx(), backendrpc.SetBankInboxKeyRequest{BankWorkspace: f.ws, PublicKey: f.keys.Public}); err != nil {
+		t.Fatal(err)
+	}
+	if items := f.inbox(); len(items) != 1 || !items[0].From.IsZero() {
+		t.Fatalf("after the first key = %+v, want the full history", items)
+	}
+}

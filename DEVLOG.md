@@ -1,3 +1,9 @@
+## 2026-12-13: Bank feed: fetch when the first inbox key arrives
+
+`SetInboxKey` only refetched when a key *changed*. A login linked before any key existed was polled with nothing to seal to, and then waited up to 4 h for the scheduler. The 1-minute `RefreshNow` throttle would have swallowed a refresh at that moment too.
+
+Now any new key triggers a refresh, and that refresh is never throttled: `refreshWorkspace` takes a `bankRefresh` mode (asked, full history, new key) instead of a bool. The client's own `RefreshNow` after registering stays harmless.
+
 ## 2026-12-13: Bank feed: what counts as "worked on"
 
 The client-state agent found the problem. `workedOn` counted tags and `Reviewed` as a person's edit, but rules and workflows set both on new bank rows. As a result:
