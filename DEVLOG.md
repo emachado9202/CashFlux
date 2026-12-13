@@ -1,3 +1,15 @@
+## 2026-12-13: Bank feed on Plaid: Plaid's categories to the household's
+
+- **Taxonomy.** `bankfeed/category.go` covers the 16 primary codes of Plaid's personal_finance_category taxonomy (v1), taken from Plaid's taxonomy CSV. Each code has a plain-English name (`PlaidCategoryName`), a category kind, and the household category names that mean the *whole* code, after normalization: lower case, "&" read as "and", punctuation folded.
+- **Matching.** `CategoryForPlaidHint(code, categories)` files into the one category of the code's kind whose normalized name is listed for it.
+  - Two matches, an unknown code, or a code with no names file nothing.
+  - `INCOME` files only into income categories; every other code only into expense categories.
+  - Transfers and loan payments list no names, since they move money between the household's own accounts.
+- **What is deliberately not done.**
+  - **No narrower names.** "Groceries" is never listed for `FOOD_AND_DRINK`, which would misfile restaurants, and "Rent" or "Utilities" is never listed for `RENT_AND_UTILITIES`.
+  - **No detailed codes** (`FOOD_AND_DRINK_GROCERIES`). `PlaidTransaction.CategoryHint` still returns only the primary code. Matching on detailed codes would sort far more rows correctly, and is the natural next step.
+- **Wiring.** `appstate.categorizeBankRow` calls it only after the household's rules found nothing; this replaces the old exact-name match. It never creates a category. The apply tests now use Plaid codes.
+
 ## 2026-12-13: Bank feed on Plaid, step 4: applying the change stream in order
 
 Follows `docs/BANK_FEED_PLAID.md` step 4.

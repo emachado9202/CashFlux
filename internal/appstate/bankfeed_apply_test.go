@@ -126,10 +126,13 @@ func bankTxn(t *testing.T, a *App, id string) (domain.Transaction, bool) {
 
 func TestApplyBankPayloadFilesNewRowsAndIsIdempotent(t *testing.T) {
 	a := bankApp(t)
+	if err := a.PutCategory(domain.Category{ID: "cat-food", Name: "Food & Drink", Kind: domain.KindExpense}); err != nil {
+		t.Fatal(err)
+	}
 	p := bankPayload("",
-		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", "dining"),
-		bankRow("txn_2", "-30.00", 6, "posted", "WHOLE FOODS", "groceries"),
-		bankRow("txn_3", "-12.00", 7, "posted", "MYSTERY SHOP", "general"),
+		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", "FOOD_AND_DRINK"),
+		bankRow("txn_2", "-30.00", 6, "posted", "WHOLE FOODS", "FOOD_AND_DRINK"),
+		bankRow("txn_3", "-12.00", 7, "posted", "MYSTERY SHOP", "GENERAL_MERCHANDISE"),
 	)
 	res := mustApply(t, a, p)
 	if res.Added() != 3 || res.Categorized() != 2 || len(res.Accounts) != 1 {
@@ -137,7 +140,7 @@ func TestApplyBankPayloadFilesNewRowsAndIsIdempotent(t *testing.T) {
 	}
 	cases := []struct{ id, category, desc string }{
 		{"bank-plaid-txn_1", "cat-coffee", "BEANERY 42"}, // rule files it; the bank keeps the description
-		{"bank-plaid-txn_2", "cat-groc", "WHOLE FOODS"},  // the bank's category names one category
+		{"bank-plaid-txn_2", "cat-food", "WHOLE FOODS"},  // Plaid's category means one category
 		{"bank-plaid-txn_3", "", "MYSTERY SHOP"},         // no rule, no matching category
 	}
 	for _, c := range cases {
@@ -164,8 +167,8 @@ func TestTwoDevicesApplyingTheSameItemWriteIdenticalRecords(t *testing.T) {
 	}
 	p := bankPayload("500.00",
 		bankRow("txn_1", "-4.50", 5, "posted", "BEANERY 42", ""),
-		bankRow("txn_2", "-30.00", 6, "pending", "WHOLE FOODS", "groceries"),
-		bankRow("txn_3", "1200.00", 7, "posted", "PAYROLL", "income"),
+		bankRow("txn_2", "-30.00", 6, "pending", "WHOLE FOODS", "FOOD_AND_DRINK"),
+		bankRow("txn_3", "1200.00", 7, "posted", "PAYROLL", "INCOME"),
 	)
 	var devices []*App
 	for range 2 {
