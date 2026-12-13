@@ -1,3 +1,26 @@
+## 2026-12-13: Bank feed, step 6c: Settings → Bank connections
+
+**Where:** a card in Settings → Cloud right after Sharing (`CloudConnectionPane`), shown only while signed in. The card lives in `internal/screens/bankconnections.go`. The app injects `screens.BankFeed` (`internal/app/bankfeed_ui.go`) because the RPC session, the sync scope and the link wrappers with history backfill (`app.LinkBankAccount` / `app.CreateAccountFromBank`) are app-private, and `app` imports `screens`. It follows the `SettingsView`/`SyncView` seams. The card renders nothing until `Status` answers `Enabled`, and nothing when the workspace has no v2 scope (`currentV2Scope`) or the server answers `Unimplemented`.
+
+**Rows:** each connection, each unlinked bank account and each drift note is its own component or a hook-free node. The buttons are `uiw.ActionButton`, which owns its click hook, and the selects are `uiw.SelectInput`, which is a component too. No `On*` sits in a loop.
+
+**Connect flow** (`bankConnectSession`):
+1. The click opens the popup synchronously, then `StartLink` runs in a goroutine. The channel listener is registered before `window.open`.
+2. The page's `ready` and the nonce can arrive in either order; the config is sent once both are there.
+3. On `success`, `CompleteLink` runs with the captured workspace, then `RefreshBankNow`.
+4. `CompleteLink` is retried up to 3 times on transport errors with the same Teller answer. That answer is the only copy of a counted enrollment. A retry that hits `PermissionDenied` (the nonce was already used by a call whose reply was lost) counts as success when `Status` lists the login.
+5. `FailedPrecondition` re-asks with the confirm dialog, and `ResourceExhausted` shows the limit message.
+6. The card's budget decides before the click: `Low` confirms first and `Full` refuses, so the popup still opens inside a gesture. The popup opened from a dialog callback should still count as user-activated. If a browser blocks it, the person gets the "allow pop-ups" message.
+7. The session gives up after 15 minutes, and "Stop waiting" closes the page through the channel.
+
+Browser callbacks never block. The session mutex is never held across a blocking call, so a callback can't wait on a goroutine.
+
+**Unlinked accounts:** `bankfeedview.Unlinked(Status.Connections, recent imports' Unlinked, accounts)`. Recent imports and drift notes are kept in memory (`recordBankImports`, called right after each pass, merged per login and account). The server list makes the section survive a reload.
+
+**Owner** of a new account defaults to the household (`GroupOwnerID`), with a select per row.
+
+Not run in a browser (gwc MCP unavailable); `GOOS=js GOARCH=wasm go vet` and the wasm build are clean.
+
 ## 2026-12-13: Bank feed, step 6b: the Teller Connect page
 
 The app page is served with `Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Opener-Policy: same-origin`. COEP blocks `https://cdn.teller.io/connect/connect.js` and Teller's iframe unless Teller sends CORP/CORS headers, which we cannot rely on. Relaxing isolation for the whole app was not an option, so Teller Connect runs on its own page.

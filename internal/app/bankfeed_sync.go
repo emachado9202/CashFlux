@@ -210,6 +210,7 @@ func runBankFeedPass() {
 	}
 	out, err := run.run(ctx)
 	if len(out.Imports) > 0 {
+		recordBankImports(app, out.Imports)
 		uistate.BumpDataRevision()
 	}
 	switch {

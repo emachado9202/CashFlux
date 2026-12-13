@@ -290,3 +290,33 @@ func TestDriftNotes(t *testing.T) {
 		t.Fatal("a debt uses the owed wording")
 	}
 }
+
+func TestMergeDrift(t *testing.T) {
+	prev := []DriftNote{{AccountID: "a", AccountName: "A"}, {AccountID: "b", AccountName: "B"}}
+	fresh := []DriftNote{{AccountID: "c", AccountName: "C"}}
+	results := []appstate.BankImportResult{{Accounts: []appstate.BankAccountImport{{AccountID: "b"}, {AccountID: "c"}}}}
+	got := MergeDrift(prev, fresh, results)
+	var ids []string
+	for _, n := range got {
+		ids = append(ids, n.AccountID)
+	}
+	if want := []string{"a", "c"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("MergeDrift = %v, want %v (b now agrees with the bank)", ids, want)
+	}
+}
+
+func TestMergeUnlinked(t *testing.T) {
+	prev := []bankfeed.TellerAccount{{ID: "x", EnrollmentID: "enr_1"}, {ID: "y", EnrollmentID: "enr_2"}}
+	results := []appstate.BankImportResult{
+		{EnrollmentID: "enr_1", Unlinked: []bankfeed.TellerAccount{{ID: "z"}}},
+		{EnrollmentID: "enr_3", Unlinked: []bankfeed.TellerAccount{{ID: "y", EnrollmentID: "enr_2"}}},
+	}
+	got := MergeUnlinked(prev, results)
+	var ids []string
+	for _, a := range got {
+		ids = append(ids, a.ID+"/"+a.EnrollmentID)
+	}
+	if want := []string{"y/enr_2", "z/enr_1"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("MergeUnlinked = %v, want %v", ids, want)
+	}
+}

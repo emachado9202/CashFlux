@@ -201,6 +201,7 @@ func Register() {
 	registerSidebarPolish()
 	registerDashPolish()
 	registerSyncConflicts()
+	registerBankFeed()
 	registerRulesLedgerPhone()
 	registerRulesDateFields()
 	// Last, so no later field size can bring back iOS focus zoom.

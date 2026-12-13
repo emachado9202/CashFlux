@@ -461,3 +461,57 @@ func DriftNotes(results []appstate.BankImportResult, accounts []domain.Account, 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].AccountName < out[j].AccountName })
 	return out
 }
+
+// MergeDrift keeps the balance notes up to date across passes: the accounts a
+// pass covered take that pass's notes (none when they now agree), and every
+// other account keeps its earlier note.
+func MergeDrift(prev, fresh []DriftNote, results []appstate.BankImportResult) []DriftNote {
+	covered := map[string]bool{}
+	for _, r := range results {
+		for _, ai := range r.Accounts {
+			covered[ai.AccountID] = true
+		}
+	}
+	var out []DriftNote
+	for _, n := range prev {
+		if !covered[n.AccountID] {
+			out = append(out, n)
+		}
+	}
+	out = append(out, fresh...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].AccountName < out[j].AccountName })
+	return out
+}
+
+// MergeUnlinked keeps the bank accounts the imports reported as unlinked: the
+// bank logins a pass covered take that pass's list, and every other login
+// keeps its earlier one. Duplicates are dropped.
+func MergeUnlinked(prev []bankfeed.TellerAccount, results []appstate.BankImportResult) []bankfeed.TellerAccount {
+	covered := map[string]bool{}
+	for _, r := range results {
+		covered[r.EnrollmentID] = true
+	}
+	seen := map[string]bool{}
+	var out []bankfeed.TellerAccount
+	keep := func(a bankfeed.TellerAccount) {
+		if a.ID == "" || seen[a.ID] {
+			return
+		}
+		seen[a.ID] = true
+		out = append(out, a)
+	}
+	for _, a := range prev {
+		if !covered[a.EnrollmentID] {
+			keep(a)
+		}
+	}
+	for _, r := range results {
+		for _, a := range r.Unlinked {
+			if a.EnrollmentID == "" {
+				a.EnrollmentID = r.EnrollmentID
+			}
+			keep(a)
+		}
+	}
+	return out
+}
