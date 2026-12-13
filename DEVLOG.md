@@ -1,3 +1,7 @@
+## 2026-12-13: Bank feed: the card stays hidden while the server can't be reached
+
+Review finding: a failed `Status` (offline, any error except `Unimplemented`) replaced the card's state with an empty status. The card then showed "No banks connected yet" and an enabled *Connect a bank* even on a server with the feed off, which breaks "hidden when the feed is off". The state now keeps the last good answer and marks it `Stale`. The card shows only after a successful answer with `Enabled`, and a stale answer carries a short note.
+
 ## 2026-12-13: Bank feed, step 6e: the notice after an import
 
 - **Text.** `runBankFeedPass` now calls `postBankImportNotice` after recording the pass. It builds a single toast from `bankfeedview.Summarize(out.Imports).Notice()`, summed over every item in the pass, and only when rows were added. A pass every 15 minutes that brings nothing stays silent.

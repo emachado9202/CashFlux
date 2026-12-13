@@ -95,12 +95,15 @@ type bankStatusPhase int
 const (
 	bankStatusLoading bankStatusPhase = iota
 	bankStatusLoaded
-	bankStatusFailed
 )
 
+// bankStatusState is the last status the server gave. Stale is set when a
+// later read failed: the card keeps showing the last good answer with a note,
+// and stays hidden when no read ever succeeded.
 type bankStatusState struct {
 	Phase  bankStatusPhase
 	Status backendrpc.BankFeedStatusResponse
+	Stale  bool
 }
 
 // phraseText translates a bankfeedview phrase.
@@ -146,7 +149,10 @@ func BankConnectionsCard() ui.Node {
 				return
 			}
 			if err != nil {
-				state.Set(bankStatusState{Phase: bankStatusFailed})
+				state.Update(func(prev bankStatusState) bankStatusState {
+					prev.Stale = prev.Phase == bankStatusLoaded
+					return prev
+				})
 				return
 			}
 			state.Set(bankStatusState{Phase: bankStatusLoaded, Status: st})
@@ -163,7 +169,7 @@ func BankConnectionsCard() ui.Node {
 	}, "bank-connect-cleanup")
 
 	cur := state.Get()
-	if !ready || cur.Phase == bankStatusLoading || (cur.Phase == bankStatusLoaded && !cur.Status.Enabled) {
+	if !ready || cur.Phase != bankStatusLoaded || !cur.Status.Enabled {
 		return Fragment()
 	}
 
@@ -317,7 +323,7 @@ func BankConnectionsCard() ui.Node {
 		),
 		Body: Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap3),
 			P(css.Class(tw.FontMD), uistate.T("bankfeed.intro")),
-			If(cur.Phase == bankStatusFailed, uiw.Callout(uiw.CalloutProps{Tone: uiw.CalloutWarn, Live: uiw.CalloutLiveStatus, Body: Span(uistate.T("bankfeed.loadFailed"))})),
+			If(cur.Stale, uiw.Callout(uiw.CalloutProps{Tone: uiw.CalloutWarn, Live: uiw.CalloutLiveStatus, Body: Span(uistate.T("bankfeed.loadFailed"))})),
 			If(working != "", Div(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, "flex-wrap"),
 				P(css.Class(tw.FontSM, tw.TextDim), Attr("role", "status"), Attr("data-testid", "bank-connections-busy"), working),
 				If(canStop.Get(), uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.stopWaiting"), Class: "btn-sm", TestID: "bank-connect-stop", OnClick: onStopWaiting})),

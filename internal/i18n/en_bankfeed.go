@@ -53,7 +53,7 @@ var bankfeedKeys = Catalog{
 	"bankfeed.title":             "Bank connections",
 	"bankfeed.intro":             "Connect a bank and its transactions arrive by themselves, sorted by your rules. Your bank sign-in is handled by Teller; CashFlux never sees your bank password.",
 	"bankfeed.noConnections":     "No banks connected yet.",
-	"bankfeed.loadFailed":        "Bank connections couldn't be loaded right now. They'll show again when the server answers.",
+	"bankfeed.loadFailed":        "Bank connections couldn't be refreshed right now. This is what the server said last time.",
 	"bankfeed.readOnly":          "Only people who can edit this household can change its bank connections.",
 	"bankfeed.connect":           "Connect a bank",
 	"bankfeed.checkNow":          "Check now",
