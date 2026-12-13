@@ -1,3 +1,18 @@
+## 2026-12-13 — Bank feed, step 1: the data model
+
+The owner approved `docs/TELLER_BANK_FEED.md`: Teller (development tier) feeds both spouses' banks, the server polls in the background and seals what it fetches to the household's keys, pending rows show as pending, new rows go straight in.
+
+This commit adds only the typed fields, as the build order requires:
+- `Account.BankLink` (provider, enrollment id, Teller account id, linked-at).
+- `Transaction.ExternalID` and `Transaction.Pending`, kept apart from `Cleared`, which stays the user's reconciliation mark.
+- `TxnSourceBankFeed` ("From the bank").
+
+Records are JSON blobs (`id, data`), so the fields round-trip with no store migration.
+
+**Decision: `BankLink` holds only facts fixed at linking.** The spec first put `LastImportedAt` and a connection status on the account. Every device would rewrite those on each import, and the field-level merge in `internal/syncmerge` compares nested objects as whole values, so two devices importing would raise a conflict on the account every time. Status and freshness come from the server, which owns the connection; the spec now says so.
+
+`liabconvert` books bank-feed rows in the account's own sign, as it does statement rows, so they flip with the rest when an old card is converted and never hold it.
+
 ## 2026-12-12 — Release v2.4.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.3.2 to 2.4.0, and the CHANGELOG's Unreleased section becomes [2.4.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

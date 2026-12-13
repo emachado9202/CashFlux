@@ -65,6 +65,9 @@ func TestConvertSortsEachRowByHowItWasWritten(t *testing.T) {
 		{"a statement import row flips", row("stmt", 4000, func(t *domain.Transaction) {
 			t.Source, t.SourceDocID = domain.TxnSourceScanned, "doc-1"
 		}), true, ""},
+		{"a bank-feed row flips", row("bank", 4000, func(t *domain.Transaction) {
+			t.Source, t.ExternalID = domain.TxnSourceBankFeed, "txn_1"
+		}), true, ""},
 		{"a CSV row from Documents holds", row("csvdoc", -1200, func(t *domain.Transaction) {
 			t.Source, t.SourceDocID = domain.TxnSourceImported, "doc-2"
 		}), false, HoldImported},

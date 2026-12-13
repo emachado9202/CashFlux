@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- Accounts and transactions can now record that they come from the bank: an account remembers which bank account it is linked to, and a transaction keeps the bank's own id and whether the bank still shows it as pending. "From the bank" is a new choice in the transactions Source filter. Nothing links to a bank yet; this prepares the bank feed (docs/TELLER_BANK_FEED.md).
+
 ## [2.4.0] - 2026-12-12
 
 ### Changed

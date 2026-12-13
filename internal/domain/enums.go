@@ -586,11 +586,15 @@ const (
 	TxnSourceRecurring TxnSource = "recurring"
 	// TxnSourceAssistant is a row created by the in-app AI assistant (chat agent).
 	TxnSourceAssistant TxnSource = "assistant"
+	// TxnSourceBankFeed is a row fetched from the bank through a bank feed
+	// (docs/TELLER_BANK_FEED.md). It is booked in the account's own sign.
+	TxnSourceBankFeed TxnSource = "bank_feed"
 )
 
 // AllTxnSources lists every known transaction source, in display order.
 var AllTxnSources = []TxnSource{
 	TxnSourceManual, TxnSourceImported, TxnSourceScanned, TxnSourceRecurring, TxnSourceAssistant,
+	TxnSourceBankFeed,
 }
 
 func (s TxnSource) String() string { return string(s) }
@@ -598,7 +602,8 @@ func (s TxnSource) String() string { return string(s) }
 // Valid reports whether s is a known, non-empty transaction source.
 func (s TxnSource) Valid() bool {
 	switch s {
-	case TxnSourceManual, TxnSourceImported, TxnSourceScanned, TxnSourceRecurring, TxnSourceAssistant:
+	case TxnSourceManual, TxnSourceImported, TxnSourceScanned, TxnSourceRecurring, TxnSourceAssistant,
+		TxnSourceBankFeed:
 		return true
 	default:
 		return false
@@ -620,6 +625,8 @@ func (s TxnSource) Label() string {
 		return "Recurring"
 	case TxnSourceAssistant:
 		return "Assistant"
+	case TxnSourceBankFeed:
+		return "From the bank"
 	default:
 		return "—"
 	}

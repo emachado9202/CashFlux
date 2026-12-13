@@ -107,6 +107,10 @@ type Account struct {
 	// Optional; empty means transfers to this account cannot be matched by
 	// descriptor. Additive: existing rows round-trip to "" with no migration.
 	Mask string `json:"mask,omitempty"`
+	// BankLink ties this account to its account at the bank, when the household
+	// feeds it from the bank (docs/TELLER_BANK_FEED.md). Nil means not linked.
+	// Additive: existing rows round-trip to nil with no migration.
+	BankLink *BankLink `json:"bankLink,omitempty"`
 	// InstitutionID references a domain.Institution entity (AC10) — the structured
 	// institution directory that grounds Multi-Institution Analytics with a real
 	// entity instead of the free-text Institution string. Optional; empty means the
@@ -479,7 +483,16 @@ type Transaction struct {
 	// Source records how this transaction entered the ledger (manual entry, CSV
 	// import, document scan, recurring rule, AI assistant). Empty = not recorded
 	// (e.g. created before provenance tracking); reads as "—". See domain.TxnSource.
-	Source      TxnSource       `json:"source,omitempty"`
+	Source TxnSource `json:"source,omitempty"`
+	// ExternalID is the bank feed's own id for this transaction (Teller's
+	// "txn_…"), so a later fetch updates the row instead of adding it again.
+	// Empty for rows that did not come from a bank feed.
+	ExternalID string `json:"externalId,omitempty"`
+	// Pending marks a row the bank has not posted yet. It is the bank's state,
+	// kept apart from Cleared, which is the user's own reconciliation mark.
+	// A pending row's amount and date can still change, and it disappears if
+	// the bank drops it.
+	Pending     bool            `json:"pending,omitempty"`
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
 	Custom      map[string]any  `json:"custom,omitempty"`
 	// Reviewed marks an entry the user has explicitly confirmed on entry, so

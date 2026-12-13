@@ -77,8 +77,10 @@ device opens and unlocks.
   - `EnrollmentID`
   - `ExternalAccountID` (`acc_…`)
   - `LinkedAt`
-  - `LastImportedAt`
-  - `Status` (`ok` | `needs_signin` | `closed`)
+
+  It holds only facts fixed at linking. A last-import time or connection status on the synced
+  account would be rewritten by every device on every import and raise a sync conflict each time,
+  so the server reports those (`ListConnections`).
 - `Transaction.ExternalID`: the provider's transaction ID (`txn_…`).
 - `Transaction.Pending` (bool): kept apart from `Cleared`, which stays the user's reconciliation mark.
 - `TxnSource`: new value `bank_feed`.
@@ -159,7 +161,7 @@ device opens and unlocks.
 - **Notice after import:** "12 new bank transactions, 9 categorized automatically." Links to the
   filtered list.
 - **Dashboard:** gets nothing new. The existing widgets reflect the fresh data. The freshness label
-  of a linked account comes from `LastImportedAt`.
+  of a linked account comes from the server's last successful fetch.
 
 ## Build order (one feature per commit)
 

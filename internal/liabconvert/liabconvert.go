@@ -173,6 +173,9 @@ func classify(t domain.Transaction) (rowKind, Hold) {
 		return checkpoint, ""
 	case strings.HasPrefix(t.ID, "reconcile-adjust-"):
 		return held, HoldReconcileAdjustment
+	case t.Source == domain.TxnSourceBankFeed:
+		// A bank feed books each row in the account's own sign.
+		return booked, ""
 	case t.Source == domain.TxnSourceImported:
 		// A CSV import carries the file's sign (and a document id, so this comes first).
 		return held, HoldImported
