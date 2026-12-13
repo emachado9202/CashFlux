@@ -1,3 +1,27 @@
+## 2026-12-13: Bank feed, step 6b: the Teller Connect page
+
+The app page is served with `Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Opener-Policy: same-origin`. COEP blocks `https://cdn.teller.io/connect/connect.js` and Teller's iframe unless Teller sends CORP/CORS headers, which we cannot rely on. Relaxing isolation for the whole app was not an option, so Teller Connect runs on its own page.
+
+**Page** (`web/bank-connect.html` + `web/bank-connect.js`, no inline script):
+- The app opens it in a popup **synchronously from the click** with a random session id in the fragment (`#s=<id>`), then calls `StartLink`. Waiting for the RPC before `window.open` would lose the click's user activation, and Safari and Chrome would block the popup. This departs from the brief, which put appId, environment and nonce in the fragment: the page asks for them instead.
+- The app's COOP cuts `window.opener` (the popup lands in another browsing context group), so the two talk over a same-origin `BroadcastChannel("cashflux-bank-connect")`:
+  1. the page posts `ready`;
+  2. the app answers with `config` (applicationId, environment, nonce, enrollmentId for a repair) or `close`;
+  3. the page posts `success` (accessToken, user id, enrollment id, institution name, signatures, nonce), `cancel` (`onExit`, the Cancel button, or `pagehide` before success) or `failure`.
+- Every message carries the session id, and both sides ignore other sessions, so a second tab never redeems this tab's single-use nonce.
+- Nothing is stored or logged. `connect.js` is a plain `<script>` (Teller advises against async/defer), followed by our script. If `TellerConnect` is missing, the page reports `failure`.
+- Teller options used: `applicationId`, `environment`, `nonce`, `enrollmentId` (repair), `products: ["transactions","balance"]`, `selectAccount: "disabled"`, `onInit` (calls `open()`; the page also shows an "Open bank sign-in" button in case the browser wants a click), `onSuccess`, `onExit`, `onFailure`. These match Teller's Connect guide.
+
+**Server** (`securityHeadersMiddleware`):
+- Exactly `/bank-connect.html` and `/bank-connect.js` skip COOP/COEP.
+- They get `Referrer-Policy: strict-origin` (in case Teller checks the embedding origin) and a CSP: `default-src 'none'`, `script-src 'self' https://cdn.teller.io`, `style-src 'self' 'unsafe-inline'`, and `img-src`/`font-src`/`connect-src`/`frame-src` for `https://teller.io https://*.teller.io`, plus `base-uri`/`form-action`/`object-src 'none'` and `frame-ancestors 'none'`.
+- Teller's guide documents only `cdn.teller.io`. The frame and API origins under `teller.io` are an assumption, and so is whether Connect needs inline styles. `cdn.teller.io` did not resolve from this machine, so the script could not be read. If the browser console shows CSP violations, widen `tellerOrigins` in `http.go`.
+- The test covers both paths and near misses (`/x/bank-connect.html`, `/bank-connect.htm`, `/bank-connect.html/`, `/v1/bank-connect.html`). Those keep isolation.
+
+**Delivery:** `Dockerfile.server` copies all of `web/` into the image, so the page ships. A stamped service worker answers every navigation with its cached shell (only `erase-device.html` is spared), so `sw.js` now leaves both paths alone (`isBankConnectPath`), like the console and portal. The page is not precached because Teller needs the network anyway.
+
+**Tests:** `e2e/unit/bank-connect.test.mjs` (node) drives the page with a fake channel and a fake `TellerConnect`: config to setup options, success payload shape, cancel, failure, pagehide, other sessions, a missing script, an invalid session. `sw-cache.test.mjs` checks the bypass. No browser ran this flow.
+
 ## 2026-12-13: Bank feed, step 6a: what the bank screens say (`internal/bankfeedview`)
 
 Step 6 starts bottom-up: every decision the bank screens make lives in a pure package with table tests, so the screens only render.
