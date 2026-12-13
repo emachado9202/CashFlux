@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"sync"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 )
 
 // bankFeedServer is the part of the cashflux.v2.BankFeed service the import
@@ -21,6 +24,45 @@ type bankFeedServer interface {
 	SetInboxKey(ctx context.Context, req backendrpc.SetBankInboxKeyRequest) (backendrpc.SetBankInboxKeyResponse, error)
 	PullInbox(ctx context.Context, req backendrpc.PullBankInboxRequest) (backendrpc.PullBankInboxResponse, error)
 	AckInbox(ctx context.Context, req backendrpc.AckBankInboxRequest) (backendrpc.AckBankInboxResponse, error)
+	RefreshNow(ctx context.Context, req backendrpc.RefreshBankNowRequest) (backendrpc.RefreshBankNowResponse, error)
+}
+
+// bankBackfills holds the bank logins whose whole history must be fetched
+// again, because an account was linked after another account of the same login
+// had been imported. Each stays until the server confirms the request, so a
+// failed call is retried on the next pass instead of losing the history.
+type bankBackfills struct {
+	mu      sync.Mutex
+	pending map[string]bool
+}
+
+// add records a login to backfill.
+func (b *bankBackfills) add(enrollmentID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == nil {
+		b.pending = map[string]bool{}
+	}
+	b.pending[enrollmentID] = true
+}
+
+// list returns the logins waiting, sorted.
+func (b *bankBackfills) list() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]string, 0, len(b.pending))
+	for id := range b.pending {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// done forgets a login once its backfill was asked for.
+func (b *bankBackfills) done(enrollmentID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.pending, enrollmentID)
 }
 
 // bankFeedLedger is the household data the import routine reads and writes;
@@ -50,7 +92,9 @@ type bankFeedRun struct {
 	// pushed waits until every local change, the import included, is on the
 	// server.
 	pushed func(context.Context) error
-	log    *slog.Logger
+	// backfills, when set, are asked for before the inbox is read.
+	backfills *bankBackfills
+	log       *slog.Logger
 }
 
 // bankFeedOutcome is what one pass did.
@@ -85,7 +129,15 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 			return out, fmt.Errorf("register the bank inbox key: %w", err)
 		}
 		r.log.Info("bank inbox key registered")
+		if !status.HasInboxKey {
+			// The server skips fetching while it has no key, and a first key
+			// does not start a fetch by itself.
+			if _, err := r.server.RefreshNow(ctx, backendrpc.RefreshBankNowRequest{BankWorkspace: r.workspace}); err != nil {
+				r.log.Warn("bank refresh after registering the inbox key failed", "err", err)
+			}
+		}
 	}
+	r.requestBackfills(ctx)
 	pulled, err := r.server.PullInbox(ctx, backendrpc.PullBankInboxRequest{BankWorkspace: r.workspace})
 	if err != nil {
 		return out, fmt.Errorf("read the bank inbox: %w", err)
@@ -123,4 +175,25 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 	out.Acked = acked.Acked
 	r.log.Info("bank feed pass done", "items", len(pulled.Items), "imported", len(out.Imports), "acked", out.Acked)
 	return out, applyErr
+}
+
+// requestBackfills asks the server for the whole history of every login
+// waiting for it. A login the server no longer knows is forgotten; any other
+// failure is retried on the next pass.
+func (r bankFeedRun) requestBackfills(ctx context.Context) {
+	if r.backfills == nil {
+		return
+	}
+	for _, enrollmentID := range r.backfills.list() {
+		_, err := r.server.RefreshNow(ctx, backendrpc.RefreshBankNowRequest{BankWorkspace: r.workspace, EnrollmentID: enrollmentID, FullHistory: true})
+		switch {
+		case err == nil:
+			r.backfills.done(enrollmentID)
+			r.log.Info("bank history fetched again", "enrollment", enrollmentID)
+		case rpcprotocol.IsCode(err, "NotFound"):
+			r.backfills.done(enrollmentID)
+		default:
+			r.log.Warn("bank history refetch failed; will retry", "enrollment", enrollmentID, "err", err)
+		}
+	}
 }

@@ -47,7 +47,17 @@ Determinism decisions:
 - On any failure nothing is acknowledged, and importing the item again changes nothing.
 - An item whose rows are held in a sync conflict is still acknowledged once the outbox is empty. The rows remain on this device until the person decides.
 
-**When it runs:** 10 s after boot, at every unlock, every 15 minutes, and on `RefreshBankNow()`, which calls `RefreshNow` first. `app.LinkBankAccount` and `app.CreateAccountFromBank` call `RefreshNow{FullHistory}` when another account of the same login was already linked.
+**When it runs:** 10 s after boot, at every unlock, every 15 minutes, and on `RefreshBankNow()`, which calls `RefreshNow` first. The pass is skipped while sync is paused (`syncApplyPaused`), because saves made then are not queued.
+
+**Refreshes the pass asks for:**
+- **History refetch.** `app.LinkBankAccount` and `app.CreateAccountFromBank` queue a `RefreshNow{FullHistory}` when another account of the same login was already linked. The request stays queued (`bankBackfills`) until the server accepts it, so a failed call is retried on the next pass. The queue lives in memory, so a reload drops a refetch that never got through.
+- **First key.** The server skips fetching while a workspace has no inbox key, and registering the first key starts no fetch. The pass therefore calls `RefreshNow` once right after registering a first key. The server could start that fetch itself.
+
+**Gap found in `internal/bankfeed` (out of scope, not patched):**
+- `workedOn` counts tags and the reviewed mark, but the household's rules and workflows set those on new rows by themselves.
+- So a rule-tagged pending row that the bank drops is kept for review instead of removed.
+- And a rule-tagged feed row is not collapsed into the adopted row after two devices sync, so two rows remain.
+- Two skipped tests show both cases and fail without the skip.
 
 Logs record counts only.
 
@@ -62,7 +72,8 @@ Tests (native):
 - row and dataset-wide workflows;
 - the key made once, shared through export and import, opening sealed items, and two devices converging;
 - link refusals, unlink, and create mapping;
-- run ordering: ack only after push, none when the push fails, the item is unlinked or it does not open, and the key re-registered only on mismatch.
+- run ordering: ack only after push, none when the push fails, the item is unlinked or it does not open, the key re-registered only on mismatch, and a failed history refetch retried;
+- a credit card created from the bank anchors to the amount owed.
 
 The wasm build and `GOOS=js GOARCH=wasm go vet ./internal/app/` are clean.
 

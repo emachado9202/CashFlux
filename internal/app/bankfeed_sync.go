@@ -32,6 +32,9 @@ const (
 )
 
 var (
+	// bankFeedBackfills are bank logins waiting for their whole history to be
+	// fetched again; they are retried on every pass until the server confirms.
+	bankFeedBackfills   bankBackfills
 	bankFeedLoopStarted atomic.Bool
 	bankFeedRunning     atomic.Bool
 	bankFeedAgain       atomic.Bool
@@ -134,18 +137,17 @@ func hasLinkedSibling(app *appstate.App, accountID, enrollmentID string) bool {
 	return false
 }
 
-// afterBankLink saves a new link and, when a sibling account of the same login
-// was linked before, asks the server for the login's whole history again;
-// importing it again changes nothing already there.
+// afterBankLink saves a new link and starts a pass. When a sibling account of
+// the same login was linked before, the pass first asks the server for the
+// login's whole history again; importing it again changes nothing already
+// there.
 func afterBankLink(enrollmentID string, sibling bool) {
 	uistate.BumpDataRevision()
 	uistate.RequestPersist()
-	go func() {
-		if sibling {
-			refreshBank(backendrpc.RefreshBankNowRequest{EnrollmentID: enrollmentID, FullHistory: true})
-		}
-		requestBankFeedSync()
-	}()
+	if sibling {
+		bankFeedBackfills.add(enrollmentID)
+	}
+	requestBankFeedSync()
 }
 
 // refreshBank asks the server to fetch now for the active workspace.
@@ -171,7 +173,7 @@ func refreshBank(req backendrpc.RefreshBankNowRequest) {
 func runBankFeedPass() {
 	app := appstate.Default
 	if app == nil || pendingEnvelopeRaw != "" || !hydrationSucceeded || tabSuperseded() ||
-		browserstore.Locked() || uistate.SampleActive() || !app.CanEdit() {
+		browserstore.Locked() || syncApplyPaused || uistate.SampleActive() || !app.CanEdit() {
 		return
 	}
 	scope, ok := currentV2Scope()
@@ -203,6 +205,7 @@ func runBankFeedPass() {
 		sealOwner: sealOwner,
 		saved:     saveDatasetNow,
 		pushed:    func(ctx context.Context) error { return pushLocalChanges(ctx, eng) },
+		backfills: &bankFeedBackfills,
 		log:       app.Log(),
 	}
 	out, err := run.run(ctx)
@@ -244,6 +247,10 @@ func pushLocalChanges(ctx context.Context, eng *syncengine.Engine) error {
 	}
 	if reason := pushBlockedReason(); reason != "" {
 		return fmt.Errorf("%w: %s", errBankImportNotPushed, reason)
+	}
+	if syncApplyPaused {
+		// Saves made while sync is paused are not queued for it.
+		return errBankImportNotPushed
 	}
 	if err := eng.SyncOnce(ctx); err != nil {
 		return fmt.Errorf("sync: %w", err)

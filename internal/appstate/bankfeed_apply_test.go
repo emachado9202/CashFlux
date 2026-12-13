@@ -291,3 +291,68 @@ func TestRowWorkflowsRunOnBankRowsAndDatasetWideOnesDoNot(t *testing.T) {
 		t.Fatalf("tags: big %v, small %v", big.Tags, small.Tags)
 	}
 }
+
+func TestACreditCardFromTheBankAnchorsToTheAmountOwed(t *testing.T) {
+	a := bankApp(t)
+	card, err := a.CreateAccountFromBank(bankfeed.TellerAccount{ID: "acc_card", Name: "Card", Type: "credit", Subtype: "credit_card", Currency: "USD"}, "enr_1", "Bank", "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := "500.00"
+	p := bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", To: bankDay(12), Accounts: []bankfeed.AccountFetch{{
+		Account: bankfeed.TellerAccount{ID: "acc_card", Type: "credit", Subtype: "credit_card", Currency: "USD", Status: "open"},
+		Transactions: []bankfeed.TellerTransaction{{ID: "txn_gas", AccountID: "acc_card", Amount: "-25.00", Date: "2026-12-05",
+			Description: "GAS", Status: "posted"}},
+		Balance: &bankfeed.TellerBalance{AccountID: "acc_card", Ledger: &ledger},
+	}}}
+	res := mustApply(t, a, p)
+	if len(res.Accounts) != 1 || !res.Accounts[0].Anchored {
+		t.Fatalf("result = %+v", res)
+	}
+	stored, _, _ := a.Store().GetAccount(card.ID)
+	gas, _ := bankTxn(t, a, "bank-teller-txn_gas")
+	// A purchase is more debt and the card owes 500: opening + rows = -500.00.
+	if gas.Amount != money.New(-2500, "USD") || stored.OpeningBalance.Amount+gas.Amount.Amount != -50000 {
+		t.Fatalf("opening %v, purchase %v", stored.OpeningBalance, gas.Amount)
+	}
+}
+
+// The two tests below show a gap in internal/bankfeed (out of this step's
+// scope): workedOn counts tags and the reviewed mark, which the household's
+// rules set on new rows by themselves, as a person's work.
+func TestARuleTaggedPendingRowTheBankDropsIsRemoved(t *testing.T) {
+	t.Skip("needs internal/bankfeed: workedOn treats rule-set tags as a person's edit")
+	a := bankApp(t)
+	if err := a.PutRule(rules.Rule{ID: "r-tag", Match: "ROMA", SetTags: []string{"eating-out"}}); err != nil {
+		t.Fatal(err)
+	}
+	mustApply(t, a, bankPayload(time.Time{}, "", tellerRow("txn_a", "-20.00", 5, "pending", "CAFE ROMA", "")))
+	res := mustApply(t, a, bankPayload(bankDay(1), ""))
+	if res.Accounts[0].Removed != 1 || res.Accounts[0].KeptForReview != 0 {
+		t.Fatalf("result = %+v", res.Accounts[0])
+	}
+}
+
+func TestARuleTaggedFeedRowCollapsesIntoTheAdoptedRow(t *testing.T) {
+	t.Skip("needs internal/bankfeed: workedOn treats rule-set tags as a person's edit")
+	devA, devB := bankApp(t), bankApp(t)
+	for _, d := range []*App{devA, devB} {
+		if err := d.PutRule(rules.Rule{ID: "r-tag", Match: "PIZZA", SetTags: []string{"eating-out"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := devA.PutTransaction(domain.Transaction{ID: "typed-1", AccountID: "chk", Date: bankDay(5), Payee: "PIZZA PLACE",
+		Desc: "Pizza", Amount: money.New(-2500, "USD"), Source: domain.TxnSourceManual}); err != nil {
+		t.Fatal(err)
+	}
+	p := bankPayload(time.Time{}, "", tellerRow("txn_p", "-25.00", 6, "posted", "PIZZA PLACE", ""))
+	mustApply(t, devA, p)
+	mustApply(t, devB, p)
+	feedRow, _ := bankTxn(t, devB, "bank-teller-txn_p")
+	if err := devA.Store().PutTransaction(feedRow); err != nil {
+		t.Fatal(err)
+	}
+	if res := mustApply(t, devA, p); res.Accounts[0].DuplicatesRemoved != 1 {
+		t.Fatalf("result = %+v", res.Accounts[0])
+	}
+}

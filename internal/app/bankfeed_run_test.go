@@ -21,13 +21,23 @@ import (
 // fakeBankServer seals its waiting items to whatever key was registered last,
 // as the real server does after SetInboxKey.
 type fakeBankServer struct {
-	enabled   bool
-	key       []byte
-	items     []bankfeed.InboxPayload
-	setKeys   int
-	acked     []int64
-	sealOwner string
-	calls     *[]string
+	enabled    bool
+	key        []byte
+	items      []bankfeed.InboxPayload
+	setKeys    int
+	acked      []int64
+	sealOwner  string
+	refreshErr error
+	calls      *[]string
+}
+
+func (f *fakeBankServer) RefreshNow(_ context.Context, req backendrpc.RefreshBankNowRequest) (backendrpc.RefreshBankNowResponse, error) {
+	if req.FullHistory {
+		*f.calls = append(*f.calls, "backfill:"+req.EnrollmentID)
+	} else {
+		*f.calls = append(*f.calls, "refresh")
+	}
+	return backendrpc.RefreshBankNowResponse{Fetched: 1}, f.refreshErr
 }
 
 func (f *fakeBankServer) Status(context.Context, backendrpc.BankFeedStatusRequest) (backendrpc.BankFeedStatusResponse, error) {
@@ -102,13 +112,13 @@ func TestBankFeedRun(t *testing.T) {
 	}{
 		{name: "switched off", enabled: false, wantCalls: []string{"status"}},
 		{name: "imports, pushes, then acknowledges", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
-			wantCalls: []string{"status", "setkey", "pull", "pushed", "ack"}, wantAcked: []int64{1}, wantRows: 1},
+			wantCalls: []string{"status", "setkey", "refresh", "pull", "pushed", "ack"}, wantAcked: []int64{1}, wantRows: 1},
 		{name: "keeps the item when the push fails", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
-			pushErr: pushFailed, wantCalls: []string{"status", "setkey", "pull", "pushed"}, wantRows: 1, wantErr: true},
+			pushErr: pushFailed, wantCalls: []string{"status", "setkey", "refresh", "pull", "pushed"}, wantRows: 1, wantErr: true},
 		{name: "keeps an item that fed no linked account", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_unlinked")}, sealOwner: "owner",
-			wantCalls: []string{"status", "setkey", "pull"}},
+			wantCalls: []string{"status", "setkey", "refresh", "pull"}},
 		{name: "skips an item sealed to another workspace", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "stranger",
-			wantCalls: []string{"status", "setkey", "pull"}},
+			wantCalls: []string{"status", "setkey", "refresh", "pull"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,5 +166,29 @@ func TestBankFeedRunRegistersTheKeyOnlyWhenTheServerHoldsAnother(t *testing.T) {
 	}
 	if srv.setKeys != 2 {
 		t.Fatal("a different key on the server was not replaced")
+	}
+}
+
+func TestBankFeedRunRetriesAHistoryRefetchUntilTheServerTakesIt(t *testing.T) {
+	var calls []string
+	srv := &fakeBankServer{enabled: true, key: nil, calls: &calls, refreshErr: errors.New("throttled")}
+	backfills := &bankBackfills{}
+	backfills.add("enr_1")
+	run := bankFeedRun{server: srv, ledger: bankRunApp(t), workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
+		saved: func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
+		backfills: backfills, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := run.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(backfills.list(), []string{"enr_1"}) {
+		t.Fatal("a failed refetch was forgotten")
+	}
+	srv.refreshErr = nil
+	calls = nil
+	if _, err := run.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(backfills.list()) != 0 || !reflect.DeepEqual(calls, []string{"status", "backfill:enr_1", "pull"}) {
+		t.Fatalf("calls = %v, pending = %v", calls, backfills.list())
 	}
 }
