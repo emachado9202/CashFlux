@@ -571,6 +571,17 @@ func registerTxnPolish() {
 	rule(".txn-hero-phone-toggle",
 		display("none"),
 	)
+	// A purchase the bank has not posted yet: a quiet outline, not an alarm,
+	// because nothing is wrong; it can still change.
+	rule(".txn-pending-pill",
+		fontSize("var(--font-size-xs)"),
+		fontWeight("var(--font-weight-medium)"),
+		color("var(--text-dim)"),
+		border("var(--border-dashed)"),
+		borderRadius("var(--radius-pill)"),
+		padding("0 var(--space-2)"),
+		whiteSpace("nowrap"),
+	)
 	rule(".txn-desc-match",
 		fontSize("var(--font-size-xs)"),
 		color("var(--accent)"),

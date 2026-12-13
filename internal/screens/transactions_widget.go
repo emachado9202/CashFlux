@@ -752,6 +752,7 @@ func txnFramePropsFromRow(r txntable.Row) txnFrameRowProps {
 		IsTransfer:          r.IsTransfer,
 		TransferWith:        r.TransferWith,
 		IsDebtPayment:       r.IsDebtPayment,
+		Pending:             r.Pending,
 		SuspectTransfer:     r.SuspectTransfer,
 		IsIncome:            r.IsIncome,
 		IsRefund:            r.IsRefund,
@@ -1085,6 +1086,8 @@ type txnFrameRowProps struct {
 	// stronger chip than plain cleared.
 	Reconciled bool
 	Reviewed   bool
+	// Pending marks a purchase the bank has not posted yet.
+	Pending bool
 	// Queued is reviewqueue.Needs(t): whether the Review inbox actually holds a
 	// card for this row. It is NOT the same question as Reviewed — a charge a rule
 	// categorized is unreviewed but unqueued — and conflating them is what let the
@@ -1354,6 +1357,7 @@ func txnRowDescriptionCell(props txnFrameRowCellsProps) ui.Node {
 					),
 					Div(css.Class("txn-desc-meta"),
 						Span(ClassStr("txn-desc-account"), r.Account),
+						If(r.Pending, Span(css.Class("txn-pending-pill"), Attr("data-testid", "txn-pending"), Attr("title", uistate.T("bankfeed.pendingTitle")), uistate.T("bankfeed.pending"))),
 						If(r.SearchHint != "", Span(css.Class("txn-desc-match"), Attr("data-testid", "txn-search-match"), r.SearchHint)),
 						ui.CreateElement(txnRowTags, r),
 					),

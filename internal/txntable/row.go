@@ -110,16 +110,19 @@ type Row struct {
 	IsRefund            bool
 	IsRefunded          bool
 	IsBillMatched       bool
-	ShowBalance         bool
-	EventName           string
-	Balance             string
-	BalTone             string
-	FollowUpOpen        int
-	FollowUpTotal       int
-	GroupSize           int
-	GroupTotal          string
-	InfoText            string
-	FlashKey            string
+	// Pending marks a purchase the bank has not posted yet; its amount or date
+	// can still change.
+	Pending       bool
+	ShowBalance   bool
+	EventName     string
+	Balance       string
+	BalTone       string
+	FollowUpOpen  int
+	FollowUpTotal int
+	GroupSize     int
+	GroupTotal    string
+	InfoText      string
+	FlashKey      string
 }
 
 // DeriveRow projects one frame row; absent enrichment is valid and nil maps are safe.
@@ -189,6 +192,7 @@ func DeriveRow(c RowContext, in RowInput) Row {
 		IsTransfer:          tx.IsTransfer(),
 		TransferWith:        c.Index.AccountNames[tx.TransferAccountID],
 		IsDebtPayment:       tx.BillAccountID != "",
+		Pending:             tx.Pending,
 		SuspectTransfer:     suspect,
 		IsIncome:            tx.IsIncome(),
 		IsRefund:            c.Index.Refund[in.ID],
@@ -225,6 +229,9 @@ func rowInfo(t Translator, r Row, splitTooltip string) string {
 
 func rowInfoWithBill(t Translator, r Row, splitTooltip, billAccountName string) string {
 	info := ""
+	if r.Pending {
+		info = Info(info, t("bankfeed.pendingTitle"))
+	}
 	if r.FollowUpOpen > 0 {
 		if r.FollowUpOpen == 1 {
 			info = Info(info, t("uxt5.openFollowUp"))

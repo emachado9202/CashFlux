@@ -55,3 +55,11 @@ func TestDeriveRowAutoRuleInfoText(t *testing.T) {
 		t.Fatalf("AutoRule = %q, want Planet Fitness", got.AutoRule)
 	}
 }
+
+func TestRowCarriesPendingAndExplainsIt(t *testing.T) {
+	r := Row{Pending: true}
+	got := rowInfo(func(key string, _ ...any) string { return key }, r, "")
+	if !strings.Contains(got, "bankfeed.pendingTitle") {
+		t.Fatalf("row info %q does not explain a pending purchase", got)
+	}
+}

@@ -1,3 +1,11 @@
+## 2026-12-13: Bank feed: Pending label
+
+- **Pending label.** The label sits in the description's meta line, next to the account name. It is a plain `If` span, so it adds no hook in the row loop.
+- **Style.** A dashed outline in the muted tone, because nothing is wrong with the row. The review pill keeps the attention tint.
+- **Tooltip.** The row's info text also explains it, so the reason is reachable by keyboard and screen reader.
+- **Status column not used.** `txn_status_column.go`'s `rowStatusWord` / `statusDetail` are only used by tests now, so I left them alone instead of putting the label there.
+- **Source filter.** "From the bank" needed nothing: the source filter is built from `domain.AllTxnSources`.
+
 ## 2026-12-13 — Bank feed: review fixes before the client
 
 An advisor review of steps 2 to 4 turned up these. All are fixed with tests:
