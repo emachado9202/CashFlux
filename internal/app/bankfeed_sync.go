@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+
+//go:build js && wasm
+
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"time"
+
+	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/browserstore"
+	"github.com/monstercameron/CashFlux/internal/domain"
+	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
+	"github.com/monstercameron/CashFlux/internal/syncengine"
+	"github.com/monstercameron/CashFlux/internal/syncstate"
+	"github.com/monstercameron/CashFlux/internal/uistate"
+)
+
+// The bank feed is checked shortly after the app opens (giving sync time to
+// bring what other devices did), at every unlock, every bankFeedInterval while
+// the app is open, and when the person asks (RefreshBankNow).
+const (
+	bankFeedInterval   = 15 * time.Minute
+	bankFeedFirstDelay = 10 * time.Second
+	bankFeedPassLimit  = 3 * time.Minute
+)
+
+var (
+	// bankFeedBackfills are bank logins waiting for their whole history to be
+	// fetched again; they are retried on every pass until the server confirms.
+	bankFeedBackfills   bankBackfills
+	bankFeedLoopStarted atomic.Bool
+	bankFeedRunning     atomic.Bool
+	bankFeedAgain       atomic.Bool
+)
+
+// errBankImportNotPushed means this device still holds changes the server has
+// not received, so the bank items that caused them are kept.
+var errBankImportNotPushed = errors.New("this device's changes have not all reached the server yet")
+
+// startBankFeedLoop starts the timer that checks the bank feed while the app is
+// open. It is safe to call more than once.
+func startBankFeedLoop() {
+	if !bankFeedLoopStarted.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		time.Sleep(bankFeedFirstDelay)
+		requestBankFeedSync()
+		ticker := time.NewTicker(bankFeedInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			requestBankFeedSync()
+		}
+	}()
+}
+
+// requestBankFeedSync runs one bank feed pass in the background. A request made
+// while a pass runs makes it run once more afterwards.
+func requestBankFeedSync() {
+	if !bankFeedRunning.CompareAndSwap(false, true) {
+		bankFeedAgain.Store(true)
+		return
+	}
+	go func() {
+		defer bankFeedRunning.Store(false)
+		for {
+			bankFeedAgain.Store(false)
+			runBankFeedPass()
+			if !bankFeedAgain.Load() {
+				return
+			}
+		}
+	}()
+}
+
+// RefreshBankNow asks the server to fetch every bank connection of the
+// workspace now, then imports what it brought.
+func RefreshBankNow() {
+	go func() {
+		refreshBank(backendrpc.RefreshBankNowRequest{})
+		requestBankFeedSync()
+	}()
+}
+
+// LinkBankAccount links an account to its bank account (appstate.App.LinkBankAccount)
+// and fetches the account's whole history when the server may already have
+// imported past it.
+func LinkBankAccount(accountID string, link domain.BankLink) error {
+	app := appstate.Default
+	if app == nil {
+		return appstate.ErrDurabilityUnavailable
+	}
+	sibling := hasLinkedSibling(app, accountID, link.EnrollmentID)
+	if err := app.LinkBankAccount(accountID, link); err != nil {
+		return err
+	}
+	afterBankLink(link.EnrollmentID, sibling)
+	return nil
+}
+
+// CreateAccountFromBank creates and links an account for a bank account
+// (appstate.App.CreateAccountFromBank) and fetches its whole history when the
+// server may already have imported past it.
+func CreateAccountFromBank(acct bankfeed.TellerAccount, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
+	app := appstate.Default
+	if app == nil {
+		return domain.Account{}, appstate.ErrDurabilityUnavailable
+	}
+	if enrollmentID == "" {
+		enrollmentID = acct.EnrollmentID
+	}
+	sibling := hasLinkedSibling(app, "", enrollmentID)
+	ac, err := app.CreateAccountFromBank(acct, enrollmentID, institution, ownerMemberID)
+	if err != nil {
+		return domain.Account{}, err
+	}
+	afterBankLink(enrollmentID, sibling)
+	return ac, nil
+}
+
+// hasLinkedSibling reports whether an account other than accountID is already
+// linked to the bank login. Its imports may have moved the server's import
+// floor past the history of an account linked now.
+func hasLinkedSibling(app *appstate.App, accountID, enrollmentID string) bool {
+	for _, ac := range app.Accounts() {
+		if ac.ID != accountID && ac.IsLinked() && ac.BankLink.EnrollmentID == enrollmentID {
+			return true
+		}
+	}
+	return false
+}
+
+// afterBankLink saves a new link and starts a pass. When a sibling account of
+// the same login was linked before, the pass first asks the server for the
+// login's whole history again; importing it again changes nothing already
+// there.
+func afterBankLink(enrollmentID string, sibling bool) {
+	uistate.BumpDataRevision()
+	uistate.RequestPersist()
+	if sibling {
+		bankFeedBackfills.add(enrollmentID)
+	}
+	requestBankFeedSync()
+}
+
+// refreshBank asks the server to fetch now for the active workspace.
+func refreshBank(req backendrpc.RefreshBankNowRequest) {
+	app := appstate.Default
+	scope, ok := currentV2Scope()
+	if app == nil || !ok {
+		return
+	}
+	req.Owner, req.Workspace = v2RemoteAddress(scope.WorkspaceID)
+	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
+	defer cancel()
+	resp, err := bankFeedRPC{}.RefreshNow(ctx, req)
+	if err != nil {
+		app.Log().Warn("bank refresh failed", "fullHistory", req.FullHistory, "err", err)
+		return
+	}
+	app.Log().Info("bank refresh done", "fetched", resp.Fetched, "fullHistory", req.FullHistory)
+}
+
+// runBankFeedPass does one pass for the active workspace when it is unlocked,
+// signed in, past its first sync and editable by this person.
+func runBankFeedPass() {
+	app := appstate.Default
+	if app == nil || pendingEnvelopeRaw != "" || !hydrationSucceeded || tabSuperseded() ||
+		browserstore.Locked() || syncApplyPaused || uistate.SampleActive() || !app.CanEdit() {
+		return
+	}
+	scope, ok := currentV2Scope()
+	if !ok || sharedWorkspaceFresh(scope) || pushBlockedReason() != "" {
+		return
+	}
+	eng, ok := ensureV2Engine()
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
+	defer cancel()
+	// Sync first: it brings the household's inbox key if another device made
+	// it, and the bank rows other devices already imported. A device that has
+	// not synced must never make a key of its own.
+	if err := eng.SyncOnce(ctx); err != nil {
+		app.Log().Info("bank feed waits for sync", "err", err)
+		return
+	}
+	owner, workspace := v2RemoteAddress(scope.WorkspaceID)
+	sealOwner := owner
+	if sealOwner == "" {
+		sealOwner = scope.AccountID
+	}
+	run := bankFeedRun{
+		server:    bankFeedRPC{},
+		ledger:    app,
+		workspace: backendrpc.BankWorkspace{Owner: owner, Workspace: workspace},
+		sealOwner: sealOwner,
+		saved:     saveDatasetNow,
+		pushed:    func(ctx context.Context) error { return pushLocalChanges(ctx, eng) },
+		backfills: &bankFeedBackfills,
+		log:       app.Log(),
+	}
+	out, err := run.run(ctx)
+	if len(out.Imports) > 0 {
+		uistate.BumpDataRevision()
+	}
+	switch {
+	case err == nil:
+	case rpcprotocol.IsCode(err, "Unimplemented"):
+		// An older server without the bank feed.
+	default:
+		app.Log().Warn("bank feed pass failed", "err", err)
+	}
+}
+
+// saveDatasetNow waits until the local dataset is saved, which also queues its
+// changes for sync.
+func saveDatasetNow(ctx context.Context) error {
+	app := appstate.Default
+	if app == nil {
+		return appstate.ErrDurabilityUnavailable
+	}
+	done := make(chan error, 1)
+	app.RequestDurable(func(r appstate.DurableResult) { done <- r.Err })
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// pushLocalChanges confirms that every change saved on this device is on the
+// server: the save queues them for sync, a full sync cycle sends them, and the
+// sync outbox must then be empty.
+func pushLocalChanges(ctx context.Context, eng *syncengine.Engine) error {
+	if err := saveDatasetNow(ctx); err != nil {
+		return fmt.Errorf("save: %w", err)
+	}
+	if reason := pushBlockedReason(); reason != "" {
+		return fmt.Errorf("%w: %s", errBankImportNotPushed, reason)
+	}
+	if syncApplyPaused {
+		// Saves made while sync is paused are not queued for it.
+		return errBankImportNotPushed
+	}
+	if err := eng.SyncOnce(ctx); err != nil {
+		return fmt.Errorf("sync: %w", err)
+	}
+	if st := eng.Status(); st.Phase != syncstate.PhaseSynced || st.Pending > 0 {
+		return errBankImportNotPushed
+	}
+	return nil
+}

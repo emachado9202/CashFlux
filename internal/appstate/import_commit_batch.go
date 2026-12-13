@@ -267,6 +267,12 @@ func importChange(table, recordID string, before, after any) (store.RecordChange
 }
 
 func (a *App) planImportEffects(txns []domain.Transaction, ruleHits map[string]int, yield func()) (importEffects, error) {
+	return a.planImportEffectsFor(a.Workflows(), txns, ruleHits, yield)
+}
+
+// planImportEffectsFor plans the effects of the given workflows (only enabled
+// transaction-added ones run) on imported rows, which it updates in place.
+func (a *App) planImportEffectsFor(workflows []workflow.Workflow, txns []domain.Transaction, ruleHits map[string]int, yield func()) (importEffects, error) {
 	plan := importEffects{}
 	originalTxns := slices.Clone(txns)
 	appendChange := func(table, recordID string, before, after any) error {
@@ -277,7 +283,7 @@ func (a *App) planImportEffects(txns []domain.Transaction, ruleHits map[string]i
 		return err
 	}
 	var local []workflow.Workflow
-	for _, w := range a.Workflows() {
+	for _, w := range workflows {
 		if !w.Enabled || !workflow.Match(w.Trigger, workflow.TriggerTxnAdded) {
 			continue
 		}

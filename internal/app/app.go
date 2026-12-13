@@ -174,6 +174,8 @@ func Run() {
 	bootTiming.BeginPhase("preMountPreparationMs")
 	setBootStageStatus("Preparing your workspace…")
 	bootTiming.MeasureDetail("undoBaselineMs", initUndo) // baseline snapshot after hydration (C78)
+	// Bank feed: imports what the server fetched, after sync has had a moment.
+	startBankFeedLoop()
 	if appstate.Default != nil {
 		bootTiming.MeasureDetail("auditFeedRestoreMs", appstate.Default.LoadAuditIntoFeed)
 	}
