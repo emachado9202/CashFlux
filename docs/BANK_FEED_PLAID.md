@@ -1,6 +1,6 @@
 # Bank feed: switching the provider from Teller to Plaid
 
-Status: **approved 2026-12-13; steps 1–3 built on `agent/plaid-core`** (see "Build order"). This document changes
+Status: **approved 2026-12-13; steps 1–5 built on `agent/teller-bank-feed`, sandbox check pending** (see "Build order"). This document changes
 [`TELLER_BANK_FEED.md`](./TELLER_BANK_FEED.md) only where the provider shows. Everything not
 mentioned here stays as approved there.
 
@@ -146,8 +146,10 @@ and `full`, and `import_floor` goes away. The client data model only gains the p
 2. **Built.** Server: change-stream inbox, rewritten migration 25, Link sessions, webhooks; tests.
 3. **Built.** Pure package `internal/bankfeed`: Plaid mapping, explicit removals,
    `pending_transaction_id`; tests.
-4. Client: apply items in order, handle *full* items.
-5. Bank sign-in page `/bank-connect.html` with its headers, and wiring to the existing buttons.
+4. **Built.** Client: apply items in order (sync first, gap → full refetch), handle *full* items;
+   Plaid categories matched to the household's; loans.
+5. **Built.** Bank sign-in page `/bank-connect.html` with its headers, and wiring to the existing
+   buttons. Not yet run in a browser.
 6. Plaid sandbox test (`user_good` / `pass_good`): check signs, posting of pending purchases,
    repair, removals. Then the owner's 10 real logins.
 

@@ -1,3 +1,19 @@
+## 2026-12-13: Bank feed on Plaid: steps 1–5 integrated
+
+`agent/plaid-core` and `agent/plaid-client` are merged into `agent/teller-bank-feed`.
+
+**History rewrite.** I rebuilt plaid-core's history before merging, because its first two commits each failed one client test: they reused `"plaid"` as the example of an invalid provider. Commit 1 now uses `"mx"`, so every commit passes on its own. The final tree is identical.
+
+**Validated on the combined branch:**
+- `go test ./internal/...` passes;
+- the server's bank tests pass with `-race`;
+- the wasm build succeeds;
+- the node tests for bank-connect (9/9) and sw-cache (6/6) pass.
+
+**Open:**
+- Run the step-6 sandbox check, which needs the owner's Plaid `client_id`.
+- Run the sign-in flow in a real browser. It depends on BroadcastChannel working between the isolated app and the popup, and on the COOP needed by OAuth banks.
+
 ## 2026-12-13: Bank feed: a refused sign-in closes its window
 
 Review finding on step 5.
