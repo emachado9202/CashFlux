@@ -1,3 +1,16 @@
+## 2026-12-13: Bank feed, step 6a: what the bank screens say (`internal/bankfeedview`)
+
+Step 6 starts bottom-up: every decision the bank screens make lives in a pure package with table tests, so the screens only render.
+
+- **Status line.** `Status` maps a connection to "Up to date · checked …", "Connected · getting your transactions for the first time" (active, never fetched), "Needs you to sign in again" (offers *Fix it*) or "Removed". The server's `Status` call leaves removed logins out today, but the helper handles one anyway. `Ago` gives the plain "5 minutes ago" wording.
+- **Budget.** `NewBudget(used, limit)` follows the server: a limit of 0 means no limit and no counter; 5 or fewer left is `Low` (warn, and confirm before a new connection); none left is `Full`. `RefusalFor` maps `StartLink`'s `FailedPrecondition` and `ResourceExhausted`.
+- **Unlinked bank accounts.** `Unlinked` combines the accounts the server lists for each connection with `BankImportResult.Unlinked` from the last import. It drops closed accounts, accounts already linked in the dataset, and accounts of logins the server no longer lists. Using the server's list as well matters: right after *Connect a bank* the first fetch runs in the background, so the next pass can find an empty inbox, and an in-memory import result is gone after a reload.
+- **Link candidates** are unarchived, unlinked accounts in the bank account's currency (an account without a currency counts as the base currency).
+- **Import notice.** `Summarize(...).Notice()` adds up a whole pass, so one toast covers every item. It says nothing when no row was added, so a quiet pass never interrupts.
+- **Drift.** `DriftNotes` must run right after a pass: CashFlux's figure is the opening balance plus posted rows, the bank's is that minus the measured drift. A debt shows the amount owed, so a `negative_owed` card reads "the bank says you owe $650.00", not a negative number.
+
+Text comes back as `Phrase{Key, Args}`, and the English strings are in `i18n/en_bankfeed.go`.
+
 ## 2026-12-13: Bank feed: fetch when the first inbox key arrives
 
 `SetInboxKey` only refetched when a key *changed*. A login linked before any key existed was polled with nothing to seal to, and then waited up to 4 h for the scheduler. The 1-minute `RefreshNow` throttle would have swallowed a refresh at that moment too.
