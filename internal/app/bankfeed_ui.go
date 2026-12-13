@@ -49,6 +49,7 @@ var bankFeedRecent struct {
 	mu       sync.Mutex
 	unlinked []bankfeed.TellerAccount
 	drift    []bankfeedview.DriftNote
+	conns    []backendrpc.BankConnection
 }
 
 // recordBankImports keeps what a pass's imports found for the card. It runs
@@ -103,7 +104,18 @@ func (bankFeedUI) Status(ctx context.Context) (backendrpc.BankFeedStatusResponse
 		// An older server without the bank feed: the card stays hidden.
 		return backendrpc.BankFeedStatusResponse{}, nil
 	}
+	if err == nil {
+		bankFeedRecent.mu.Lock()
+		bankFeedRecent.conns = append([]backendrpc.BankConnection(nil), st.Connections...)
+		bankFeedRecent.mu.Unlock()
+	}
 	return st, err
+}
+
+func (bankFeedUI) KnownConnections() []backendrpc.BankConnection {
+	bankFeedRecent.mu.Lock()
+	defer bankFeedRecent.mu.Unlock()
+	return append([]backendrpc.BankConnection(nil), bankFeedRecent.conns...)
 }
 
 func (bankFeedUI) CheckNow(done func()) {

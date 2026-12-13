@@ -1,3 +1,11 @@
+## 2026-12-13: Bank feed, step 6d: the account editor's bank link
+
+- `accountBankLinkRow` (`screens/accounts_banklink.go`) sits just above the institution field and appears only when `a.IsLinked()`. It is a component with its own click hook, created at a fixed position in `editForm`.
+- The text comes from `bankfeedview.LinkedLabel`. The bank's name and last four digits come from the server's last `Status` answer when the app has one (`BankFeed.KnownConnections()`, cached by the card's status call), and otherwise from the account's institution and mask.
+- **Unlink** confirms in the in-app dialog, then calls `appstate.UnlinkBankAccount`, bumps the data revision and asks to persist.
+- `AccountEditForm` re-reads the account on every data revision, and `checkAccountForm` builds the save from that fresh copy. A Save after Unlink therefore does not write the old `BankLink` back.
+- Nothing else in the form changed.
+
 ## 2026-12-13: Bank feed, step 6c: Settings → Bank connections
 
 **Where:** a card in Settings → Cloud right after Sharing (`CloudConnectionPane`), shown only while signed in. The card lives in `internal/screens/bankconnections.go`. The app injects `screens.BankFeed` (`internal/app/bankfeed_ui.go`) because the RPC session, the sync scope and the link wrappers with history backfill (`app.LinkBankAccount` / `app.CreateAccountFromBank`) are app-private, and `app` imports `screens`. It follows the `SettingsView`/`SyncView` seams. The card renders nothing until `Status` answers `Enabled`, and nothing when the workspace has no v2 scope (`currentV2Scope`) or the server answers `Unimplemented`.

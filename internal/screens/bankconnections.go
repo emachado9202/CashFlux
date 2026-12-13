@@ -77,6 +77,9 @@ type BankFeedService interface {
 	LastUnlinked() []bankfeed.TellerAccount
 	// DriftNotes are the accounts whose balance differs from the bank's.
 	DriftNotes() []bankfeedview.DriftNote
+	// KnownConnections are the bank logins the server last listed, for naming
+	// a linked account's bank; nil before the first answer.
+	KnownConnections() []backendrpc.BankConnection
 }
 
 // BankFeed is the injected bank feed service. Nil hides the card.

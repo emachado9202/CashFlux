@@ -96,6 +96,13 @@ var bankfeedKeys = Catalog{
 	"bankfeed.unsupportedType": "CashFlux can't hold this kind of bank account yet.",
 	"bankfeed.linkFailed":      "The account couldn't be linked right now. Please try again.",
 
+	// The account editor's bank link.
+	"bankfeed.unlink":        "Unlink",
+	"bankfeed.unlinkAria":    "Unlink %s from its bank",
+	"bankfeed.unlinkConfirm": "Unlink %s from its bank? The transactions already imported stay; new ones stop arriving. You can link it again from Settings → Cloud → Bank connections.",
+	"bankfeed.unlinked":      "%s is no longer linked to its bank.",
+	"bankfeed.unlinkFailed":  "The account couldn't be unlinked right now. Please try again.",
+
 	// Balances that differ from the bank's.
 	"bankfeed.driftTitle": "Balances that differ from the bank",
 	"bankfeed.driftIntro": "Nothing was changed. If the bank is right, update the account's balance.",
