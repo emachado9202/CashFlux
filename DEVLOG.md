@@ -1,3 +1,29 @@
+## 2026-12-13 — Bank feed, step 4b: server service, inbox and poller
+
+**Design change from the spec: one waiting item per bank login.** The spec had an inbox of items, each sealed per member. The implementation instead keeps an import floor on each enrollment:
+- Each fetch covers `[floor − 10 days, today]`, or the full history while the floor is unset.
+- It replaces whatever item was waiting for that login.
+- Acknowledging an item moves the floor to the end of that item's window.
+
+So the newest item always covers everything not yet imported, even when no device opens for weeks. An acknowledgement of an item that was already replaced is a no-op. A device that never pulls loses nothing, because others import and sync.
+
+**Sealing.** Items are sealed with HPKE (`keyring.SealForDevice`) to a per-workspace inbox key pair (`bankfeed.InboxKeyPair`), not to members' account keys. Account keys exist only once sharing is set up, and a single-user household must work too. The private key will live in the encrypted dataset, so every household device can open items. `info` binds an item to its owner and workspace.
+
+**Server pieces:**
+- `internal/server/bankfeed*.go`, schema v25 (additive), with these tables:
+  - `bank_inbox_keys`;
+  - `bank_link_nonces`: single-use, 30-minute, bound to user and workspace;
+  - `bank_enrollments`: token AES-GCM under the master key with the enrollment id as AAD;
+  - `bank_accounts`;
+  - `bank_inbox`.
+- **Removal never deletes the enrollment row.** It wipes the token and marks the row `removed`, because Teller's development limit counts every enrollment ever created. Account deletion and workspace deletion do the same.
+- **RPC `cashflux.v2.BankFeed`** (hand-written descriptor, like Sharing): Status, SetInboxKey, StartLink, CompleteLink, PullInbox, AckInbox, RefreshNow, Disconnect. Every method goes through `resolveWorkspaceScope`, so a member of a shared workspace sees and refreshes the same connections, and a stranger gets NotFound.
+- **Poller.** `RunPoller` ticks every 5 minutes and fetches active logins whose last poll is older than `PollInterval` (4h default), one at a time, with a per-enrollment mutex shared with RefreshNow and webhooks.
+- **Webhook.** `POST /v1/bankfeed/teller/webhook`: `enrollment.disconnected` marks the login `needs_signin`, and `transactions.processed` polls the login that owns the accounts.
+- **Wiring.** `NewMux` now delegates to `NewMuxWithBankFeed`, so the single `BankFeedService` serves gRPC and the webhook, and `main` runs its poller. Without Teller config the service answers `Enabled=false`.
+
+The tests run against a fake Teller. They cover the full-history first fetch, the floor moving on ack, one item per login, the not-due skip, needs-signin and repair (same enrollment, count stays 1), bad, used, expired and foreign nonces, workspace isolation and member access, disconnect keeping the count, account deletion wiping tokens, switched-off answers, and webhooks.
+
 ## 2026-12-13 — Bank feed, step 4a: `internal/teller` client
 
 This is the server's Teller client, with no wiring yet. It has four parts:

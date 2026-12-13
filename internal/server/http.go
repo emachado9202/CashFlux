@@ -76,6 +76,13 @@ type LegalResponse struct {
 
 // NewMux returns the backend HTTP surface that exists before gRPC/proto wiring.
 func NewMux(cfg Config, stores ...*Store) http.Handler {
+	return NewMuxWithBankFeed(cfg, nil, stores...)
+}
+
+// NewMuxWithBankFeed is NewMux with the bank feed's service, which the caller
+// also runs the background fetches of. A nil bank serves the bank feed as
+// switched off.
+func NewMuxWithBankFeed(cfg Config, bank *BankFeedService, stores ...*Store) http.Handler {
 	var store *Store
 	if len(stores) > 0 {
 		store = stores[0]
@@ -309,7 +316,8 @@ func NewMux(cfg Config, stores ...*Store) http.Handler {
 	mux.Handle("POST /v1/auth/refresh/logout", authLimiter(handleOAuthLogout(cfg, store)))
 	mux.HandleFunc("OPTIONS /v1/auth/logout-all", handleCORSPreflight(cfg))
 	mux.Handle("POST /v1/auth/logout-all", authLimiter(handleOAuthLogoutAll(cfg, store)))
-	mux.Handle("/grpc", NewGRPCBridgeHandler(cfg, store))
+	mux.Handle("/grpc", newGRPCBridgeHandler(cfg, store, bank))
+	mux.HandleFunc("POST /v1/bankfeed/teller/webhook", handleTellerWebhook(bank))
 	mux.HandleFunc("OPTIONS /v1/blobs/{hash}", func(w http.ResponseWriter, r *http.Request) {
 		if !writeCORS(w, r, cfg) {
 			writeErrorJSON(w, ErrorReasonPermissionDenied, "origin not allowed")

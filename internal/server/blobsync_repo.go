@@ -449,6 +449,9 @@ func (s *Store) deleteBlobWorkspace(ctx context.Context, userID, workspaceID str
 	if err := deleteWorkspaceSharingTx(ctx, tx, userID, workspaceID); err != nil {
 		return false, err
 	}
+	if err := deleteWorkspaceBankFeedTx(ctx, tx, userID, workspaceID); err != nil {
+		return false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("blob sync: commit delete workspace: %w", err)
 	}

@@ -270,6 +270,13 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		// An invite spent on creating this account stays spent: a later
 		// account under the same name (same derived id) must not inherit it.
 		`DELETE FROM workspace_invites WHERE registered_user_id = ?`,
+		// Bank feed: the enrollments of the account's workspaces lose their
+		// tokens but stay counted against Teller's development limit.
+		`DELETE FROM bank_accounts WHERE enrollment_id IN (SELECT enrollment_id FROM bank_enrollments WHERE owner_user_id = ?)`,
+		`UPDATE bank_enrollments SET status = 'removed', token_ciphertext = NULL, token_nonce = NULL WHERE owner_user_id = ?`,
+		`DELETE FROM bank_inbox WHERE owner_user_id = ?`,
+		`DELETE FROM bank_inbox_keys WHERE owner_user_id = ?`,
+		`DELETE FROM bank_link_nonces WHERE owner_user_id = ?`,
 	}
 	for _, stmt := range childDeletes {
 		if _, err := tx.Exec(stmt, userID); err != nil {

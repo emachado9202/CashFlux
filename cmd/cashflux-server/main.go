@@ -207,9 +207,14 @@ func main() {
 	}
 	defer func() { _ = store.Close() }()
 
+	bankFeed, err := server.NewBankFeed(cfg, store)
+	if err != nil {
+		logger.Error("bank feed setup failed", "error", err)
+		os.Exit(1)
+	}
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           server.NewMux(cfg, store),
+		Handler:           server.NewMuxWithBankFeed(cfg, bankFeed, store),
 		ReadTimeout:       cfg.HTTPReadTimeout,
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -231,6 +236,10 @@ func main() {
 	// shutdown doesn't return while a sweep is still touching disk.
 	stopBlobCleanup := server.StartBlobCleanup(ctx, cfg.DataDir, 0, 0, logger)
 	defer stopBlobCleanup()
+
+	// Fetch linked banks in the background (docs/TELLER_BANK_FEED.md). It
+	// returns at once when no Teller application is configured.
+	go bankFeed.RunPoller(ctx, 5*time.Minute)
 
 	select {
 	case err := <-errc:

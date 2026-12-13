@@ -82,6 +82,12 @@ func NewGRPCBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	if len(stores) > 0 {
 		store = stores[0]
 	}
+	return newGRPCBridgeHandler(cfg, store, nil)
+}
+
+// newGRPCBridgeHandler builds the bridge with the bank feed's service; a nil
+// bank serves the bank feed as switched off.
+func newGRPCBridgeHandler(cfg Config, store *Store, bank *BankFeedService) http.Handler {
 	// Fill in a server-generated session-signing key when the operator configured
 	// none, so signing can never fall back to a credential the clients hold.
 	// A failure here is not fatal: the deployment keeps serving, and
@@ -111,6 +117,10 @@ func NewGRPCBridgeHandler(cfg Config, stores ...*Store) http.Handler {
 	RegisterAccountServiceServer(grpcServer, newAccountService(store, cfg))
 	RegisterBillingServiceServer(grpcServer, newBillingService(store, cfg))
 	RegisterBlobServiceServer(grpcServer, newBlobService(store, cfg))
+	if bank == nil {
+		bank = newBankFeedService(store, cfg, nil)
+	}
+	RegisterBankFeedServiceServer(grpcServer, bank)
 	readLimit := cfg.GRPCReadLimitBytes
 	if readLimit <= 0 {
 		readLimit = int64(maxMsg)
