@@ -44,12 +44,23 @@ var _ screens.BankFeedService = bankFeedUI{}
 // bankFeedRecent is what recent passes found that the card shows: bank
 // accounts nobody linked yet and balances that differ from the bank's. It is
 // kept in memory only; the card also derives unlinked accounts from the
-// server's list, so a reload loses nothing it needs.
+// server's list, so a reload loses nothing it needs. It belongs to one open
+// household (app): another household never sees it.
 var bankFeedRecent struct {
 	mu       sync.Mutex
+	app      *appstate.App
 	unlinked []bankfeed.TellerAccount
 	drift    []bankfeedview.DriftNote
 	conns    []backendrpc.BankConnection
+}
+
+// bankRecentForLocked makes the cache belong to app, dropping another
+// household's findings. The caller holds bankFeedRecent.mu.
+func bankRecentForLocked(app *appstate.App) {
+	if bankFeedRecent.app != app {
+		bankFeedRecent.app = app
+		bankFeedRecent.unlinked, bankFeedRecent.drift, bankFeedRecent.conns = nil, nil, nil
+	}
 }
 
 // recordBankImports keeps what a pass's imports found for the card. It runs
@@ -62,6 +73,7 @@ func recordBankImports(app *appstate.App, imports []appstate.BankImportResult) {
 	fresh := bankfeedview.DriftNotes(imports, app.Accounts(), app.Transactions())
 	bankFeedRecent.mu.Lock()
 	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(app)
 	bankFeedRecent.unlinked = bankfeedview.MergeUnlinked(bankFeedRecent.unlinked, imports)
 	bankFeedRecent.drift = bankfeedview.MergeDrift(bankFeedRecent.drift, fresh, imports)
 }
@@ -69,12 +81,14 @@ func recordBankImports(app *appstate.App, imports []appstate.BankImportResult) {
 func (bankFeedUI) LastUnlinked() []bankfeed.TellerAccount {
 	bankFeedRecent.mu.Lock()
 	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(appstate.Default)
 	return append([]bankfeed.TellerAccount(nil), bankFeedRecent.unlinked...)
 }
 
 func (bankFeedUI) DriftNotes() []bankfeedview.DriftNote {
 	bankFeedRecent.mu.Lock()
 	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(appstate.Default)
 	return append([]bankfeedview.DriftNote(nil), bankFeedRecent.drift...)
 }
 
@@ -106,6 +120,7 @@ func (bankFeedUI) Status(ctx context.Context) (backendrpc.BankFeedStatusResponse
 	}
 	if err == nil {
 		bankFeedRecent.mu.Lock()
+		bankRecentForLocked(appstate.Default)
 		bankFeedRecent.conns = append([]backendrpc.BankConnection(nil), st.Connections...)
 		bankFeedRecent.mu.Unlock()
 	}
@@ -115,6 +130,7 @@ func (bankFeedUI) Status(ctx context.Context) (backendrpc.BankFeedStatusResponse
 func (bankFeedUI) KnownConnections() []backendrpc.BankConnection {
 	bankFeedRecent.mu.Lock()
 	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(appstate.Default)
 	return append([]backendrpc.BankConnection(nil), bankFeedRecent.conns...)
 }
 

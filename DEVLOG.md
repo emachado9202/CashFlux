@@ -1,3 +1,7 @@
+## 2026-12-13: Bank feed: the in-memory notes belong to one household
+
+`bankFeedRecent` (unlinked accounts, drift notes, the server's last connection list) was process-wide. A workspace switch reloads the page today (`switchWorkspace` → `reloadWorkspaceAfterWrites`), but the toast already guards against `appstate.Default` changing underneath it. The drift notes carry account names and balances, so the cache now records the `*appstate.App` it belongs to and empties itself when another one asks.
+
 ## 2026-12-13: Bank feed: a Save cannot undo an Unlink
 
 `accountedit.Apply` starts from `a := base`, so an ordinary Save carries the account's `BankLink` along. `base` is the account captured by `saveEdit`'s closure, though, and whether `UseEvent` refreshes that closure on every render was not verified. The 6d entry assumed it did. `saveEdit` now copies `BankLink` from `storedAccount(app, a.ID)` before saving. The form never edits the link, and Link and Unlink are the only paths that change it.

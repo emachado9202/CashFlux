@@ -25,6 +25,7 @@ and every commit updates this file under `Unreleased`.
 - The Bank connections card stays hidden when the server can't be reached and has never answered, instead of showing an empty card with a Connect button. Once it has answered, a later failure keeps the last answer on screen with a short note.
 - The bank notice's **Link them** button now switches to the Cloud tab when Settings is already open on another tab.
 - Saving an account always keeps its bank link as stored, so a Save right after Unlink can no longer link the account again.
+- The bank notes Settings keeps in memory (accounts waiting to be linked, balances that differ) now belong to the household that was open when they were found, and are never shown for another one.
 
 ## [2.4.0] - 2026-12-12
 
