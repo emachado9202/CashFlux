@@ -440,44 +440,12 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 		}
 		header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		header.Set("X-Content-Type-Options", "nosniff")
-		if bankConnectPath(r.URL.Path) {
-			// Teller Connect is a cross-origin script and iframe. Cross-origin
-			// isolation would block both, so this one page goes without it and
-			// is held to a CSP that allows only itself and Teller instead.
-			header.Set("Referrer-Policy", "strict-origin")
-			header.Set("Content-Security-Policy", bankConnectCSP)
-			next.ServeHTTP(w, r)
-			return
-		}
 		header.Set("Referrer-Policy", "no-referrer")
 		header.Set("Cross-Origin-Opener-Policy", "same-origin")
 		header.Set("Cross-Origin-Embedder-Policy", "require-corp")
 		header.Set("Content-Security-Policy", "frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
-}
-
-// tellerOrigins are the origins Teller Connect loads its sign-in frame and
-// assets from. Teller documents only its script's origin (cdn.teller.io); the
-// frame and API origins are assumed to stay under teller.io.
-const tellerOrigins = "https://teller.io https://*.teller.io"
-
-// bankConnectCSP is the policy of the bank connection page (web/bank-connect.html):
-// its own script and styles, Teller's Connect script, and Teller's frame. It
-// can never be framed, submit a form or load plugins.
-const bankConnectCSP = "default-src 'none'; " +
-	"script-src 'self' https://cdn.teller.io; " +
-	"style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data: " + tellerOrigins + "; " +
-	"font-src 'self' " + tellerOrigins + "; " +
-	"connect-src 'self' " + tellerOrigins + "; " +
-	"frame-src " + tellerOrigins + "; " +
-	"base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
-
-// bankConnectPath reports the bank connection page and its script, the only
-// paths served without cross-origin isolation.
-func bankConnectPath(p string) bool {
-	return p == "/bank-connect.html" || p == "/bank-connect.js"
 }
 
 func maxInFlightMiddleware(limit int, next http.Handler) http.Handler {

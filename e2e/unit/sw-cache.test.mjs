@@ -105,19 +105,6 @@ test("console and portal navigations reach the server, not the app shell", () =>
   assert.equal(appRoute, true, "an app route that only starts with 'console' must still get the shell");
 });
 
-test("the bank connection page and its script reach the server, not the app shell", () => {
-  const { listeners } = worker();
-  const fetchListener = listeners.get("fetch");
-  for (const [path, mode] of [["/bank-connect.html", "navigate"], ["/bank-connect.js", "no-cors"]]) {
-    let intercepted = false;
-    fetchListener({
-      request: { method: "GET", mode, url: origin + path, headers: new Headers() },
-      respondWith: () => { intercepted = true; },
-    });
-    assert.equal(intercepted, false, `${path} was intercepted by the worker`);
-  }
-});
-
 test("activation removes old private responses from the retained build cache", async () => {
   const { listeners, entries, deletedCaches } = worker([
     `${origin}/index.html`,

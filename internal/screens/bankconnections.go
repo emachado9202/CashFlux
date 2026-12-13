@@ -30,7 +30,7 @@ type BankConnectOutcome int
 const (
 	// BankConnected means the bank login is stored on the server.
 	BankConnected BankConnectOutcome = iota
-	// BankConnectCancelled means the person closed Teller Connect.
+	// BankConnectCancelled means the person left the bank sign-in.
 	BankConnectCancelled
 	// BankConnectBlocked means the browser blocked the sign-in window.
 	BankConnectBlocked
@@ -41,6 +41,8 @@ const (
 	BankConnectAtLimit
 	// BankConnectFailed is any other failure.
 	BankConnectFailed
+	// BankConnectUnavailable means this version cannot sign in to a bank yet.
+	BankConnectUnavailable
 )
 
 // BankConnectResult is the end of a connect or repair attempt.
@@ -50,7 +52,7 @@ type BankConnectResult struct {
 }
 
 // BankFeedService is what the Bank connections card needs from the app: the
-// server calls, the Teller Connect window and the account links. The app
+// server calls, the bank's sign-in and the account links. The app
 // package injects it at boot (internal/app/bankfeed_ui.go), because the RPC
 // session and the sync scope live there.
 type BankFeedService interface {
@@ -59,10 +61,10 @@ type BankFeedService interface {
 	Ready() bool
 	// Status reads the workspace's bank connections.
 	Status(ctx context.Context) (backendrpc.BankFeedStatusResponse, error)
-	// Connect opens Teller Connect for a new bank, or to repair the login
-	// repairEnrollmentID. It must be called from the click itself, so the
-	// browser allows the sign-in window. done is called once; the returned
-	// func stops waiting.
+	// Connect runs the bank's sign-in for a new bank, or to repair the login
+	// repairEnrollmentID. It is called from the click itself, in case the
+	// sign-in needs a window the browser only allows then. done is called
+	// once; the returned func stops waiting.
 	Connect(repairEnrollmentID string, useLastConnections bool, done func(BankConnectResult)) (cancel func())
 	// CheckNow asks the server to fetch every bank now and imports what it
 	// brings; done is called when the request is answered.
@@ -224,6 +226,8 @@ func BankConnectionsCard() ui.Node {
 				confirmLast(bankfeedview.LowConnections, repair)
 			case BankConnectAtLimit:
 				uistate.PostNotice(uistate.T("bankfeed.atLimit"), true)
+			case BankConnectUnavailable:
+				uistate.PostTransient(uistate.T("bankfeed.connectUnavailable"))
 			default:
 				uistate.PostNotice(uistate.T("bankfeed.failed"), true)
 			}

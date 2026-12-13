@@ -44,7 +44,7 @@ const (
 	// StatusWaiting is a working connection the server has not fetched yet.
 	StatusWaiting
 	// StatusNeedsSignin is a connection the bank closed until the person signs
-	// in again through Teller Connect.
+	// in again at the bank.
 	StatusNeedsSignin
 	// StatusRemoved is a disconnected connection.
 	StatusRemoved
@@ -63,7 +63,7 @@ type StatusLine struct {
 	// first and passes as Text's only argument when Ago is not empty.
 	Text Phrase
 	Ago  Phrase
-	// CanRepair offers "Fix it", which reopens Teller Connect for the login.
+	// CanRepair offers "Fix it", which reopens the bank sign-in for the login.
 	CanRepair bool
 }
 
@@ -111,7 +111,7 @@ func Ago(t, now time.Time) Phrase {
 const LowConnections = 5
 
 // Budget is how many of the server's bank connections are used and left. The
-// server counts every login ever linked, removed ones included, because Teller
+// server counts every login ever linked, removed ones included, because the provider
 // does not give a removed one back.
 type Budget struct {
 	Used, Limit, Remaining int

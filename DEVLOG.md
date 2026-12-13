@@ -1,3 +1,22 @@
+## 2026-12-13: Bank feed: provider change, the Teller sign-in comes out
+
+The owner is moving the bank feed from Teller to Plaid, because Teller no longer takes sign-ups. Following the coordinator, this removes what was Teller-specific from step 6 and keeps the provider-neutral screens:
+
+- **Removed:**
+  - `web/bank-connect.html`, `web/bank-connect.js` and `e2e/unit/bank-connect.test.mjs`;
+  - the `sw.js` bypass for those paths and its test;
+  - the COOP/COEP exemption and Teller CSP in `securityHeadersMiddleware` and its test.
+
+  Every path is cross-origin isolated again, exactly as before 6b. The 6b entry below records the design: open the window synchronously from the click, a BroadcastChannel keyed by a session id, `pagehide` treated as cancel. It should carry over to a Plaid Link page.
+- **One launch point.** Connecting now goes through a single function, `openBankConnect(ctx, StartBankLinkResponse, repairEnrollmentID)` in `app/bankfeed_ui.go`. It returns `errBankConnectUnavailable`, and the card says "Connecting a bank isn't available yet."
+- **Flow kept.** `connectBank` keeps the rest: `StartLink` with the budget refusals, then `openBankConnect`, then `completeBankLink`, which retries a lost reply and checks `Status` after a used session, then `RefreshBankNow`.
+- **Flow position.** The stub runs after `StartLink`, in a goroutine. A real page that needs a popup must be opened from the click, before any await, as 6b did.
+- **Wording.** "Teller's free plan …" is gone. The limit text comes from `Status.EnrollmentsLimit` and shows only when it is greater than 0.
+- **Still Teller-shaped, outside this task's scope:**
+  - `domain.BankProviderTeller`, used when linking;
+  - `bankfeed.TellerAccount`, the type `CreateAccountFromBank` takes;
+  - the `CompleteBankLinkRequest` fields (`AccessToken`, `TellerUserID`, `Signatures`).
+
 ## 2026-12-13: Bank feed: the in-memory notes belong to one household
 
 `bankFeedRecent` (unlinked accounts, drift notes, the server's last connection list) was process-wide. A workspace switch reloads the page today (`switchWorkspace` → `reloadWorkspaceAfterWrites`), but the toast already guards against `appstate.Default` changing underneath it. The drift notes carry account names and balances, so the cache now records the `*appstate.App` it belongs to and empties itself when another one asks.

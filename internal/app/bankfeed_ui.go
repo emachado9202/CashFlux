@@ -6,11 +6,8 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"sync"
-	"syscall/js"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -20,15 +17,6 @@ import (
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 	"github.com/monstercameron/CashFlux/internal/screens"
-)
-
-// The Teller Connect page and the channel it answers on (web/bank-connect.js).
-const (
-	bankConnectPage    = "./bank-connect.html"
-	bankConnectChannel = "cashflux-bank-connect"
-	// bankConnectWait is how long the app waits for the person to finish at
-	// their bank before it gives up and closes the window.
-	bankConnectWait = 15 * time.Minute
 )
 
 func init() {
@@ -175,176 +163,82 @@ func rpcCode(err error) string {
 	return ""
 }
 
-// bankConnectSession is one attempt to connect or repair a bank through the
-// Teller Connect page. Browser callbacks and the goroutines below run on the
-// single wasm thread, and none blocks while holding the lock, so a callback
-// never waits on a goroutine.
-type bankConnectSession struct {
-	id        string
-	workspace backendrpc.BankWorkspace
-	repair    string
-	useLast   bool
-	done      func(screens.BankConnectResult)
+// errBankConnectUnavailable means this version has no way to sign in to a
+// bank yet.
+var errBankConnectUnavailable = errors.New("connecting a bank isn't available yet")
 
-	mu       sync.Mutex
-	channel  js.Value
-	listener js.Func
-	config   *backendrpc.StartBankLinkResponse
-	ready    bool
-	finished bool
-	timer    *time.Timer
+// bankConnectAnswer is what the bank sign-in returned: the link to complete on
+// the server, or that the person cancelled.
+type bankConnectAnswer struct {
+	Cancelled bool
+	Link      backendrpc.CompleteBankLinkRequest
 }
 
-// Connect opens the Teller Connect page in a popup, straight from the click so
-// the browser allows it, then asks the server for a one-time nonce and hands
-// it to the page. When the page reports success the link is completed on the
-// server and the bank fetched.
+// openBankConnect runs the bank's sign-in for a session the server started
+// (start) and returns what it answered. A repair names the login in
+// repairEnrollmentID. It is the one place the bank provider's sign-in is
+// launched; this version has none, so it reports errBankConnectUnavailable.
+func openBankConnect(ctx context.Context, start backendrpc.StartBankLinkResponse, repairEnrollmentID string) (bankConnectAnswer, error) {
+	return bankConnectAnswer{}, errBankConnectUnavailable
+}
+
+// Connect starts a bank connection (or the repair of repairEnrollmentID) on the
+// server, runs the bank's sign-in through openBankConnect, then completes the
+// link on the server and fetches the bank. done is called once.
 func (bankFeedUI) Connect(repairEnrollmentID string, useLastConnections bool, done func(screens.BankConnectResult)) func() {
-	finishNow := func(outcome screens.BankConnectOutcome) func() {
-		go done(screens.BankConnectResult{Outcome: outcome})
-		return func() {}
-	}
 	ws, ok := bankWorkspace()
-	window := js.Global().Get("window")
-	channelCtor := js.Global().Get("BroadcastChannel")
-	if !ok || !window.Truthy() || channelCtor.Type() != js.TypeFunction {
-		return finishNow(screens.BankConnectFailed)
-	}
-	raw := make([]byte, 24)
-	if _, err := rand.Read(raw); err != nil {
-		return finishNow(screens.BankConnectFailed)
-	}
-	s := &bankConnectSession{id: base64.RawURLEncoding.EncodeToString(raw), workspace: ws,
-		repair: repairEnrollmentID, useLast: useLastConnections, done: done}
-	// Listen before the page can load, so its first message is not missed.
-	s.channel = channelCtor.New(bankConnectChannel)
-	s.listener = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		if len(args) > 0 {
-			s.onMessage(args[0].Get("data"))
-		}
-		return nil
-	})
-	s.channel.Set("onmessage", s.listener)
-	pageURL := js.Global().Get("URL").New(bankConnectPage, js.Global().Get("document").Get("baseURI"))
-	pageURL.Set("hash", "s="+s.id)
-	popup := window.Call("open", pageURL.Call("toString"), "cashflux-bank-connect", "popup,width=480,height=760")
-	if !popup.Truthy() {
-		s.finish(screens.BankConnectResult{Outcome: screens.BankConnectBlocked}, false)
-		return func() {}
-	}
-	s.timer = time.AfterFunc(bankConnectWait, func() {
-		s.finish(screens.BankConnectResult{Outcome: screens.BankConnectCancelled}, true)
-	})
-	go s.start()
-	return func() { s.finish(screens.BankConnectResult{Outcome: screens.BankConnectCancelled}, true) }
-}
-
-// start asks the server for the nonce and hands it to the page once the page
-// is listening.
-func (s *bankConnectSession) start() {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	resp, err := bankFeedRPC{}.StartLink(ctx, backendrpc.StartBankLinkRequest{BankWorkspace: s.workspace,
-		UseLastConnections: s.useLast, RepairEnrollmentID: s.repair})
-	if err != nil {
-		outcome := screens.BankConnectFailed
-		switch bankfeedview.RefusalFor(rpcCode(err)) {
-		case bankfeedview.StartNeedsConfirm:
-			outcome = screens.BankConnectNeedsConfirm
-		case bankfeedview.StartAtLimit:
-			outcome = screens.BankConnectAtLimit
-		default:
-			if app := appstate.Default; app != nil {
-				app.Log().Warn("bank connection could not start", "err", err)
-			}
-		}
-		s.finish(screens.BankConnectResult{Outcome: outcome}, true)
-		return
-	}
-	s.mu.Lock()
-	if s.finished {
-		s.mu.Unlock()
-		return
-	}
-	s.config = &resp
-	ready := s.ready
-	s.mu.Unlock()
-	if ready {
-		s.sendConfig()
-	}
-}
-
-// post sends a message for this session to the page.
-func (s *bankConnectSession) post(fields map[string]any) {
-	msg := js.Global().Get("Object").New()
-	msg.Set("session", s.id)
-	for k, v := range fields {
-		msg.Set(k, v)
-	}
-	s.channel.Call("postMessage", msg)
-}
-
-func (s *bankConnectSession) sendConfig() {
-	s.mu.Lock()
-	cfg := s.config
-	finished := s.finished
-	s.mu.Unlock()
-	if cfg == nil || finished {
-		return
-	}
-	fields := map[string]any{"type": "config", "applicationId": cfg.ApplicationID, "environment": cfg.Environment, "nonce": cfg.Nonce}
-	if s.repair != "" {
-		fields["enrollmentId"] = s.repair
-	}
-	s.post(fields)
-}
-
-// onMessage handles the page's messages for this session. It never blocks:
-// completing the link runs in a goroutine.
-func (s *bankConnectSession) onMessage(data js.Value) {
-	if data.Type() != js.TypeObject || jsString(data.Get("session")) != s.id {
-		return
-	}
-	switch jsString(data.Get("type")) {
-	case "ready":
-		s.mu.Lock()
-		s.ready = true
-		s.mu.Unlock()
-		s.sendConfig()
-	case "cancel":
-		s.finish(screens.BankConnectResult{Outcome: screens.BankConnectCancelled}, false)
-	case "failure":
-		s.finish(screens.BankConnectResult{Outcome: screens.BankConnectFailed}, false)
-	case "success":
-		req := backendrpc.CompleteBankLinkRequest{BankWorkspace: s.workspace,
-			Nonce:        jsString(data.Get("nonce")),
-			AccessToken:  jsString(data.Get("accessToken")),
-			TellerUserID: jsString(data.Get("userId")),
-			EnrollmentID: jsString(data.Get("enrollmentId")),
-			Institution:  jsString(data.Get("institution")),
-		}
-		if sigs := data.Get("signatures"); sigs.Type() == js.TypeObject {
-			for i := 0; i < sigs.Length(); i++ {
-				req.Signatures = append(req.Signatures, jsString(sigs.Index(i)))
-			}
-		}
-		s.mu.Lock()
-		if s.finished {
-			s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	go func() {
+		defer cancel()
+		if !ok {
+			done(screens.BankConnectResult{Outcome: screens.BankConnectFailed})
 			return
 		}
-		s.finished = true
-		s.mu.Unlock()
-		s.release(false)
-		go s.complete(req)
+		done(connectBank(ctx, ws, repairEnrollmentID, useLastConnections))
+	}()
+	return cancel
+}
+
+// connectBank is one connect or repair attempt.
+func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string, useLast bool) screens.BankConnectResult {
+	start, err := bankFeedRPC{}.StartLink(ctx, backendrpc.StartBankLinkRequest{BankWorkspace: ws,
+		UseLastConnections: useLast, RepairEnrollmentID: repair})
+	if err != nil {
+		switch bankfeedview.RefusalFor(rpcCode(err)) {
+		case bankfeedview.StartNeedsConfirm:
+			return screens.BankConnectResult{Outcome: screens.BankConnectNeedsConfirm}
+		case bankfeedview.StartAtLimit:
+			return screens.BankConnectResult{Outcome: screens.BankConnectAtLimit}
+		}
+		logBankConnect("bank connection could not start", err)
+		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
+	}
+	answer, err := openBankConnect(ctx, start, repair)
+	switch {
+	case errors.Is(err, errBankConnectUnavailable):
+		return screens.BankConnectResult{Outcome: screens.BankConnectUnavailable}
+	case ctx.Err() != nil || answer.Cancelled:
+		return screens.BankConnectResult{Outcome: screens.BankConnectCancelled}
+	case err != nil:
+		logBankConnect("bank sign-in failed", err)
+		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
+	}
+	req := answer.Link
+	req.BankWorkspace = ws
+	return completeBankLink(req)
+}
+
+func logBankConnect(msg string, err error) {
+	if app := appstate.Default; app != nil {
+		app.Log().Warn(msg, "err", err)
 	}
 }
 
-// complete stores the new login on the server and fetches it. A call the
-// network lost is tried again with the same answer from Teller: the nonce is
-// used up only once the server has it, and losing the answer would cost one of
-// Teller's limited connections.
-func (s *bankConnectSession) complete(req backendrpc.CompleteBankLinkRequest) {
+// completeBankLink stores the new login on the server and fetches it. A call
+// the network lost is tried again with the same answer: the server uses up the
+// session only once it has it, and losing the answer would cost one of the
+// server's limited bank connections.
+func completeBankLink(req backendrpc.CompleteBankLinkRequest) screens.BankConnectResult {
 	result := screens.BankConnectResult{Outcome: screens.BankConnectFailed, Institution: req.Institution}
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -364,9 +258,9 @@ func (s *bankConnectSession) complete(req backendrpc.CompleteBankLinkRequest) {
 		}
 		code := rpcCode(err)
 		if code == "PermissionDenied" || code == "InvalidArgument" {
-			// A retry after a reply the network lost finds the nonce used:
+			// A retry after a reply the network lost finds the session used:
 			// the login is stored if the server lists it.
-			if attempt > 0 && bankLoginListed(s.workspace, req.EnrollmentID) {
+			if attempt > 0 && bankLoginListed(req.BankWorkspace, req.EnrollmentID) {
 				result.Outcome, err = screens.BankConnected, nil
 			}
 			break
@@ -380,7 +274,7 @@ func (s *bankConnectSession) complete(req backendrpc.CompleteBankLinkRequest) {
 	if result.Outcome == screens.BankConnected {
 		RefreshBankNow()
 	}
-	s.done(result)
+	return result
 }
 
 // bankLoginListed reports whether the server lists the bank login.
@@ -397,31 +291,4 @@ func bankLoginListed(ws backendrpc.BankWorkspace, enrollmentID string) bool {
 		}
 	}
 	return false
-}
-
-// finish ends the attempt once: it tells the page to close when asked, stops
-// listening and reports the outcome.
-func (s *bankConnectSession) finish(result screens.BankConnectResult, closePage bool) {
-	s.mu.Lock()
-	if s.finished {
-		s.mu.Unlock()
-		return
-	}
-	s.finished = true
-	s.mu.Unlock()
-	s.release(closePage)
-	go s.done(result)
-}
-
-// release tells the page to close when asked and stops listening.
-func (s *bankConnectSession) release(closePage bool) {
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	if closePage {
-		s.post(map[string]any{"type": "close"})
-	}
-	s.channel.Set("onmessage", js.Null())
-	s.channel.Call("close")
-	s.listener.Release()
 }
