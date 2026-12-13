@@ -1,3 +1,73 @@
+## 2026-12-13 — Bank feed, step 5: client state (pull, import, ack)
+
+This step adds no screens. It covers the household side of the feed, built bottom-up.
+
+**Inbox key in the dataset** (`appstate/bankfeed_key.go`):
+- The HPKE pair lives in `appkv`. Those rows are ordinary synced records: they go out in the record log and the snapshots, which sync always encrypts, they sit under the dataset's at-rest protection, and an export carries them. Only `settings.OpenAIKey` is redacted.
+- Each pair is stored under its own key, `cashflux:bankfeed:inbox-key:<fingerprint>`. Two devices that each make a pair before syncing then write two records instead of two values of one record, and a clash on a single record would put a private key on the conflict screen.
+- Every device uses the smallest key, and `EnsureBankInboxKey` deletes the others.
+- The pass makes a key only after a successful sync cycle and never in a just-joined shared workspace, so a new device cannot replace the household's key and wipe the server inbox.
+- Key writes are saved on their own before an import. They are also filtered out of undo and Activity by prefix (`derivedKVKey`), so undoing an import never takes the key with it.
+
+**Linking** (`appstate/bankfeed_link.go`):
+- `LinkBankAccount` refuses a bank account another account already links.
+- `UnlinkBankAccount` keeps the imported rows.
+- `CreateAccountFromBank` maps the account type:
+  - checking, and any other depository subtype, becomes checking;
+  - savings, money market and CD become savings;
+  - credit becomes a credit card, kept `negative_owed` through `WithOwedOpening`.
+
+**Applying an item** (`appstate/bankfeed_apply.go`):
+- `ApplyBankPayload` plans with `bankfeed.PlanPayload`. It writes Add, Update, Replace (delete the old row, add the new one), Delete, Duplicates and the opening anchor in one `ReplayChangesExpected` commit. That commit is guarded against the exact stored bytes, read from `Records()`. It produces ordinary per-record changes for sync and one undo step.
+- `PutImportBatchWithChanges` could not carry it: it allows neither deletes nor the accounts table.
+
+Determinism decisions:
+- New rows, and Replace rows with no category, go through `AutoCategorizeTransaction`, then the bank's category hint. The hint applies only when it names exactly one category, case-insensitively, with `_` read as a space.
+- The bank's description is put back after the rules run. A renaming rule would otherwise rewrite it, the next fetch would rewrite it back, and the row would update on every import.
+- Rule hits are not credited: each device would stamp the rule with its own clock and the two would conflict on the rule record.
+- Workflows run only on Add rows, through the row-local planner (`planImportEffectsFor`, a small refactor of `planImportEffects`). They run only when `localImportWorkflow` holds. Dataset-wide workflows read figures that depend on the moment and the device; they are counted in `WorkflowsNotRun` and skipped. Self-resolving tasks are not resolved by bank rows.
+- What remains non-deterministic is only beside the rows: workflow run logs, and tasks created by a workflow. Both use `id.New()` and the clock, so two devices importing the same item each log a run and can each create the task.
+
+**Balance anchor:**
+- When an item brings an account's first bank rows and carries a balance, the opening is set with `AnchorOpening` over the rows after the apply. It is written as a raw account change with no balance snapshot, because `PutAccount` would add a snapshot with a random id and the clock.
+- Later imports report `Drift` only. An item with no balance does not anchor, and the account then never anchors automatically.
+
+**Client pass** (`app/bankfeed_run.go`, untagged and tested natively with a fake server; `bankfeed_sync.go` and `bankfeed_rpc.go` are wasm):
+1. Sync once.
+2. Read `Status`. Stop if the feed is off or there are no connections.
+3. Ensure the key and save it, then call `SetInboxKey` when the server holds none or a different `InboxPublicKey`.
+4. Pull the inbox.
+5. Open each item with the owner's user id (`signedInUserID` for the person's own workspace, the binding's owner for a member) and the server workspace id from `v2RemoteAddress`.
+6. Apply each item.
+7. Wait for the push, then acknowledge.
+
+**Acknowledgement:**
+- The push is confirmed by `RequestDurable` (which queues the commit in the v2 outbox at the IndexedDB boundary), then `eng.SyncOnce` returning nil, then `Status()` reading synced with `Pending == 0`. `RequestSync` returns nil when it only joins a running cycle, so it cannot confirm a push.
+- An item that fed no linked account is not acknowledged, so the server floor stays where an account linked later still needs it.
+- On any failure nothing is acknowledged, and importing the item again changes nothing.
+- An item whose rows are held in a sync conflict is still acknowledged once the outbox is empty. The rows remain on this device until the person decides.
+
+**When it runs:** 10 s after boot, at every unlock, every 15 minutes, and on `RefreshBankNow()`, which calls `RefreshNow` first. `app.LinkBankAccount` and `app.CreateAccountFromBank` call `RefreshNow{FullHistory}` when another account of the same login was already linked.
+
+Logs record counts only.
+
+Tests (native):
+- idempotent re-apply, including a renaming rule;
+- two stores applying one item produce byte-identical transaction and account records;
+- an adopted row and a feed row collapse after merge;
+- a pending row reissued on posting keeps its category;
+- a closed account deletes nothing;
+- an unlinked account is reported;
+- the anchor on the first import, then drift only;
+- row and dataset-wide workflows;
+- the key made once, shared through export and import, opening sealed items, and two devices converging;
+- link refusals, unlink, and create mapping;
+- run ordering: ack only after push, none when the push fails, the item is unlinked or it does not open, and the key re-registered only on mismatch.
+
+The wasm build and `GOOS=js GOARCH=wasm go vet ./internal/app/` are clean.
+
+Next: step 6, the screens (Settings → Bank connections, the import notice built from `BankImportResult.Added/Categorized`, account link actions).
+
 ## 2026-12-13 — Bank feed: review fixes before the client
 
 An advisor review of steps 2 to 4 turned up these. All are fixed with tests:
