@@ -14,9 +14,11 @@ import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/bankfeedview"
 	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
+	"github.com/monstercameron/CashFlux/internal/screens"
 	"github.com/monstercameron/CashFlux/internal/syncengine"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -212,6 +214,7 @@ func runBankFeedPass() {
 	if len(out.Imports) > 0 {
 		recordBankImports(app, out.Imports)
 		uistate.BumpDataRevision()
+		postBankImportNotice(out.Imports)
 	}
 	switch {
 	case err == nil:
@@ -260,4 +263,21 @@ func pushLocalChanges(ctx context.Context, eng *syncengine.Engine) error {
 		return errBankImportNotPushed
 	}
 	return nil
+}
+
+// postBankImportNotice shows one toast for a pass that brought new bank rows:
+// how many arrived and how many were sorted automatically, and, when some bank
+// accounts are not linked yet, a link to Settings → Bank connections.
+func postBankImportNotice(imports []appstate.BankImportResult) {
+	n, ok := bankfeedview.Summarize(imports).Notice()
+	if !ok {
+		return
+	}
+	text := uistate.T(n.Text.Key, n.Text.Args...)
+	if n.Unlinked.Empty() {
+		uistate.PostTransient(text)
+		return
+	}
+	text += " " + uistate.T(n.Unlinked.Key, n.Unlinked.Args...)
+	uistate.PostTransientLink(text, uistate.T("bankfeed.noticeOpenSettings"), "/settings/cloud", screens.BankConnectionsCardID)
 }

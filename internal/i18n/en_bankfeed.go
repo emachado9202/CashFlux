@@ -43,6 +43,7 @@ var bankfeedKeys = Catalog{
 	"bankfeed.noticeManySorted":   "%d new bank transactions, %d sorted into categories automatically.",
 	"bankfeed.noticeUnlinkedOne":  "One bank account isn't linked to an account yet.",
 	"bankfeed.noticeUnlinkedMany": "%d bank accounts aren't linked to an account yet.",
+	"bankfeed.noticeOpenSettings": "Link them",
 
 	// Balance notes (bankfeedview.DriftNote).
 	"bankfeed.drift":     "%s: the bank says %s; CashFlux shows %s.",

@@ -1,3 +1,11 @@
+## 2026-12-13: Bank feed, step 6e: the notice after an import
+
+- **Text.** `runBankFeedPass` now calls `postBankImportNotice` after recording the pass. It builds a single toast from `bankfeedview.Summarize(out.Imports).Notice()`, summed over every item in the pass, and only when rows were added. A pass every 15 minutes that brings nothing stays silent.
+- **No durability wait.** The notice is informational (`NonDataset`), so the toast does not wait for durability. The import itself was saved, and pushed for the acknowledged items, by the pass.
+- **Link to settings.** The toast had no way to link anywhere. `uistate.Notice` gains `LinkLabel`, `LinkPath` and `LinkAnchor`, set through `WithLink` / `PostTransientLink`.
+- **Link button.** `Toast` renders `toastLinkButton`, its own component so the hook keeps a stable position. It clears the notice, navigates (`uistate.NavigateTo`), then retries `scrollIntoView` on the anchor for up to 3 s while the page renders. The bank notice links to `/settings/cloud#bank-connections` (as path + anchor).
+- **Already in place.** The Pending label and the "From the bank" filter were not touched.
+
 ## 2026-12-13: Bank feed, step 6d: the account editor's bank link
 
 - `accountBankLinkRow` (`screens/accounts_banklink.go`) sits just above the institution field and appears only when `a.IsLinked()`. It is a component with its own click hook, created at a fixed position in `editForm`.

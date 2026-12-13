@@ -37,6 +37,52 @@ type toastUndoProps struct {
 	Atom state.Atom[uistate.Notice]
 }
 
+type toastLinkProps struct {
+	Atom state.Atom[uistate.Notice]
+}
+
+// toastLinkButton opens the route a notice links to (uistate.Notice.LinkPath)
+// and dismisses the notice. It is its own component so its click hook has a
+// stable position.
+func toastLinkButton(props toastLinkProps) uic.Node {
+	n := props.Atom.Get()
+	open := uic.UseEvent(func() {
+		cur := props.Atom.Get()
+		if cur.LinkPath == "" {
+			return
+		}
+		props.Atom.Set(cur.Cleared())
+		uistate.NavigateTo(cur.LinkPath)
+		if cur.LinkAnchor != "" {
+			scrollToAnchorSoon(cur.LinkAnchor)
+		}
+	})
+	return Button(css.Class("toast-undo"), Attr("type", "button"), Attr("data-testid", "toast-link"), OnClick(open), n.LinkLabel)
+}
+
+// scrollToAnchorSoon scrolls the element with the given id into view once the
+// page navigated to has rendered it.
+func scrollToAnchorSoon(id string) {
+	tries := 0
+	var cb js.Func
+	cb = js.FuncOf(func(js.Value, []js.Value) any {
+		tries++
+		doc := js.Global().Get("document")
+		if el := doc.Call("getElementById", id); el.Truthy() {
+			el.Call("scrollIntoView", map[string]any{"behavior": "smooth", "block": "start"})
+			cb.Release()
+			return nil
+		}
+		if tries >= 20 {
+			cb.Release()
+			return nil
+		}
+		js.Global().Call("setTimeout", cb, 150)
+		return nil
+	})
+	js.Global().Call("setTimeout", cb, 150)
+}
+
 func toastDismissButton(props toastDismissProps) uic.Node {
 	dismiss := uic.UseEvent(func() { props.Atom.Set(props.Atom.Get().Cleared()) })
 	return Button(css.Class("toast-x"), Attr("type", "button"), Attr("title", uistate.T("action.dismiss")), Attr("aria-label", uistate.T("action.dismiss")), OnClick(dismiss), "×")
@@ -260,6 +306,7 @@ func Toast() uic.Node {
 		Span(css.Class("toast-msg"), message),
 		If(balanceLine != "", Span(css.Class("toast-balance"), balanceLine)),
 		If(showUndo, uic.CreateElement(toastUndoButton, toastUndoProps{Atom: atom})),
+		If(n.LinkPath != "" && n.LinkLabel != "", uic.CreateElement(toastLinkButton, toastLinkProps{Atom: atom})),
 		uic.CreateElement(toastDismissButton, toastDismissProps{Atom: atom}),
 	))
 }
