@@ -23,6 +23,7 @@ and every commit updates this file under `Unreleased`.
 - Editing an account that is linked to a bank shows "Linked to Chase ··1234" with an **Unlink** button. Unlinking asks first; the transactions already imported stay and new ones stop arriving.
 - After the bank feed brings new transactions, one dismissible notice says so, for example "12 new bank transactions, 9 sorted into categories automatically." When some bank accounts aren't linked to an account yet, the notice says so too and its **Link them** button opens Settings → Bank connections. A check that brings nothing new shows no notice.
 - The Bank connections card stays hidden when the server can't be reached and has never answered, instead of showing an empty card with a Connect button. Once it has answered, a later failure keeps the last answer on screen with a short note.
+- The bank notice's **Link them** button now switches to the Cloud tab when Settings is already open on another tab.
 
 ## [2.4.0] - 2026-12-12
 

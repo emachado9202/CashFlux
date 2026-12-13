@@ -1,3 +1,7 @@
+## 2026-12-13: Bank feed: the notice link reaches the Cloud tab
+
+`globalSettingsForm` keeps the active tab in the `cf.settings.tab` atom and seeds it from the URL only on mount. Its own tab strip therefore calls `NavigateTo` and then `syncSettingsTab`. The toast link called only `NavigateTo`, so with Settings already open on, say, Preferences, it changed the URL and stayed on that tab. `toastLinkButton` now also calls `syncSettingsTab` for `/settings/<tab>` paths.
+
 ## 2026-12-13: Bank feed: the card stays hidden while the server can't be reached
 
 Review finding: a failed `Status` (offline, any error except `Unimplemented`) replaced the card's state with an empty status. The card then showed "No banks connected yet" and an enabled *Connect a bank* even on a server with the feed off, which breaks "hidden when the feed is off". The state now keeps the last good answer and marks it `Stale`. The card shows only after a successful answer with `Enabled`, and a stale answer carries a short note.

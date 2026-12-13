@@ -53,6 +53,11 @@ func toastLinkButton(props toastLinkProps) uic.Node {
 		}
 		props.Atom.Set(cur.Cleared())
 		uistate.NavigateTo(cur.LinkPath)
+		// An open Settings page keeps its tab in an atom; move it too, as its
+		// own tab strip does.
+		if tab, ok := strings.CutPrefix(cur.LinkPath, "/settings/"); ok {
+			syncSettingsTab(tab)
+		}
 		if cur.LinkAnchor != "" {
 			scrollToAnchorSoon(cur.LinkAnchor)
 		}
