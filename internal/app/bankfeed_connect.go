@@ -144,13 +144,35 @@ func (w *bankConnectWindow) run(ctx context.Context, linkToken string) (bankConn
 	}
 }
 
-// close tells the page to close and stops listening, once.
+// bankConnectCloseWait is how long close waits for a page that has not loaded
+// yet (Plaid's script loads first), so it still hears that it should close.
+const bankConnectCloseWait = 30 * time.Second
+
+// close tells the page to close and stops listening, once. A page that has not
+// said it is ready would miss the message, so close waits for it, up to
+// bankConnectCloseWait, without blocking the caller.
 func (w *bankConnectWindow) close() {
 	w.closeOnce.Do(func() {
-		w.post(map[string]any{"type": "close"})
-		w.channel.Set("onmessage", js.Null())
-		w.channel.Call("close")
-		w.listener.Release()
+		finish := func() {
+			w.post(map[string]any{"type": "close"})
+			w.channel.Set("onmessage", js.Null())
+			w.channel.Call("close")
+			w.listener.Release()
+		}
+		select {
+		case <-w.ready:
+			finish()
+		default:
+			go func() {
+				timer := time.NewTimer(bankConnectCloseWait)
+				defer timer.Stop()
+				select {
+				case <-w.ready:
+				case <-timer.C:
+				}
+				finish()
+			}()
+		}
 	})
 }
 

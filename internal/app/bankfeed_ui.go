@@ -202,6 +202,10 @@ func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string
 		UseLastConnections: useLast, RepairEnrollmentID: repair})
 	if err != nil {
 		w.close()
+		if ctx.Err() != nil {
+			// Stop waiting, or the attempt timed out.
+			return screens.BankConnectResult{Outcome: screens.BankConnectCancelled}
+		}
 		switch bankfeedview.RefusalFor(rpcCode(err)) {
 		case bankfeedview.StartNeedsConfirm:
 			return screens.BankConnectResult{Outcome: screens.BankConnectNeedsConfirm}

@@ -1,3 +1,12 @@
+## 2026-12-13: Bank feed: a refused sign-in closes its window
+
+Review finding on step 5.
+
+- **The bug.** `bankConnectWindow.close` posted `close` and dropped the channel at once. The page starts listening only after Plaid's blocking CDN script has loaded, so when `StartLink` was refused quickly (at the limit, needing confirmation, or offline) nobody received the message, and the window sat on its first message.
+- **The fix.** `close` now waits for the page's `ready`, up to 30 s and without blocking the caller, then posts `close` and releases the listener.
+- **Stop waiting.** A `StartLink` error while the context is already done (Stop waiting, or the 15-minute limit) now reports Cancelled instead of Failed.
+- **Not tested here.** These are wasm-only paths, and no browser could run them here.
+
 ## 2026-12-13: Bank feed: a Full item already applied is skipped
 
 Review finding on step 4. `NextStreamAction` applied every Full item, even one at or below the recorded position.
