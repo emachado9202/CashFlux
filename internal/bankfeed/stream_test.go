@@ -23,7 +23,8 @@ func TestNextStreamAction(t *testing.T) {
 		{"an older item is skipped", at(4), 2, false, StreamSkip},
 		{"an item after a missing one is a gap", at(4), 6, false, StreamGap},
 		{"a full item always applies", at(4), 9, true, StreamApply},
-		{"a full item already applied applies again", at(4), 4, true, StreamApply},
+		{"a full item already applied is skipped", at(4), 4, true, StreamSkip},
+		{"an older full item is skipped", at(4), 1, true, StreamSkip},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -52,6 +53,9 @@ func TestPlanStream(t *testing.T) {
 			want: []StreamAction{StreamGap, StreamGap}, wantPos: StreamPosition{}},
 		{name: "a full item after a gap resets the stream", pos: StreamPosition{2, true}, entries: []StreamEntry{{4, false}, {9, true}, {10, false}},
 			want: []StreamAction{StreamGap, StreamApply, StreamApply}, wantPos: StreamPosition{10, true}},
+		{name: "a full item already applied is skipped, the change after it applies", pos: StreamPosition{2, true},
+			entries: []StreamEntry{{1, true}, {2, false}, {3, false}},
+			want:    []StreamAction{StreamSkip, StreamSkip, StreamApply}, wantPos: StreamPosition{3, true}},
 		{name: "nothing waiting", pos: StreamPosition{2, true}, want: []StreamAction{}, wantPos: StreamPosition{2, true}},
 	}
 	for _, c := range cases {

@@ -1,3 +1,11 @@
+## 2026-12-13: Bank feed: a Full item already applied is skipped
+
+Review finding on step 4. `NextStreamAction` applied every Full item, even one at or below the recorded position.
+
+- **The failure.** Full 1 and change 2 were applied, then the acknowledgement was lost. The next pass replayed Full 1 over change 2. The planner treats a Full item as the whole history, so it removed change 2's row (dated after Full 1's oldest row), and change 2 then added it back fresh. A category set on that row in between was lost, and the import notice fired again.
+- **The fix.** With a known position, a Full item at or below it is `StreamSkip`, like any other item. Server seqs only grow, so such an item is either already applied or superseded.
+- **Test.** `TestBankStreamNeverReplaysAFullItemAlreadyApplied` failed before the fix (2 imports). It now passes: both items are acknowledged and the transaction records are byte-identical.
+
 ## 2026-12-13: Bank feed on Plaid, step 5: the Plaid Link page
 
 Restores the 6b design (see the Teller Connect entry below) with Plaid in place of Teller.

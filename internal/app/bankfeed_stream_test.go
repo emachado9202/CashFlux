@@ -310,3 +310,61 @@ func TestBankStreamAdoptsATypedRow(t *testing.T) {
 		t.Fatalf("typed row = %+v, rows = %v", got, rowIDs(d.app))
 	}
 }
+
+// Full 1 and change 2 applied, but the acknowledgement was lost: the next pass
+// must not replay the Full item over the later change, which would drop and
+// re-add the later row and lose what someone set on it.
+func TestBankStreamNeverReplaysAFullItemAlreadyApplied(t *testing.T) {
+	srv := newStreamServer(
+		streamItem(1, true, []bankfeed.PlaidTransaction{streamRow("t1", "-1.00", 1, false, "ONE")}),
+		streamItem(2, false, []bankfeed.PlaidTransaction{streamRow("t2", "-2.00", 9, false, "TWO")}),
+	)
+	d := &streamDevice{app: bankRunApp(t)}
+	srv.calls = &d.calls
+	failingAck := &ackFailServer{fakeBankServer: srv}
+	run := bankFeedRun{server: failingAck, ledger: d.app, workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
+		synced: func(context.Context) error { return nil }, saved: func(context.Context) error { return nil },
+		pushed: func(context.Context) error { return nil }, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := run.run(context.Background()); err == nil {
+		t.Fatal("the lost acknowledgement was not reported")
+	}
+	cat := domain.Category{ID: "cat-x", Name: "Misc", Kind: domain.KindExpense}
+	if err := d.app.PutCategory(cat); err != nil {
+		t.Fatal(err)
+	}
+	row, _, _ := d.app.Store().GetTransaction("bank-plaid-t2")
+	row.CategoryID = cat.ID
+	if err := d.app.PutTransaction(row); err != nil {
+		t.Fatal(err)
+	}
+	before := transactionRecords(t, d.app)
+	out := d.pass(t, srv, nil)
+	if len(out.Imports) != 0 || !reflect.DeepEqual(srv.acked, []int64{1, 2}) {
+		t.Fatalf("imports %d, acked %v", len(out.Imports), srv.acked)
+	}
+	if after := transactionRecords(t, d.app); !reflect.DeepEqual(before, after) {
+		t.Fatalf("records changed:\n%v\n%v", before, after)
+	}
+}
+
+// ackFailServer loses every acknowledgement.
+type ackFailServer struct{ *fakeBankServer }
+
+func (ackFailServer) AckInbox(context.Context, backendrpc.AckBankInboxRequest) (backendrpc.AckBankInboxResponse, error) {
+	return backendrpc.AckBankInboxResponse{}, errors.New("connection lost")
+}
+
+func transactionRecords(t *testing.T, a *appstate.App) map[string]string {
+	t.Helper()
+	rows, err := a.Store().Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, r := range rows {
+		if r.Table == "transactions" {
+			out[r.ID] = string(r.Value)
+		}
+	}
+	return out
+}

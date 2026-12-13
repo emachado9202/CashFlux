@@ -45,18 +45,20 @@ func (a StreamAction) String() string {
 
 // NextStreamAction decides one item at pos.
 //
-// A Full item is always applied: it holds the whole history and replaces
-// whatever came before. Otherwise an item at or before pos was applied
-// already, the item right after pos is applied, and any other item, or any
-// item before the stream's first, means one went missing.
+// An item at or before pos was applied already, Full or not: the server's
+// seqs only grow, so replaying an older Full item over later changes would
+// drop and re-add their rows. A later Full item always applies: it holds the
+// whole history and replaces whatever came before. Otherwise the item right
+// after pos applies, and any other item, or any change item before the
+// stream's first, means one went missing.
 func NextStreamAction(pos StreamPosition, seq int64, full bool) StreamAction {
 	switch {
+	case pos.Known && seq <= pos.Seq:
+		return StreamSkip
 	case full:
 		return StreamApply
 	case !pos.Known:
 		return StreamGap
-	case seq <= pos.Seq:
-		return StreamSkip
 	case seq == pos.Seq+1:
 		return StreamApply
 	default:
