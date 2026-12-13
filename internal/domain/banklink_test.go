@@ -92,7 +92,7 @@ func TestBankFeedSourceAndProvider(t *testing.T) {
 	if AllTxnSources[len(AllTxnSources)-1] != TxnSourceBankFeed {
 		t.Fatalf("AllTxnSources does not list the bank feed: %v", AllTxnSources)
 	}
-	if !BankProviderTeller.Valid() || BankProvider("plaid").Valid() {
+	if !BankProviderTeller.Valid() || !BankProviderPlaid.Valid() || BankProvider("simplefin").Valid() {
 		t.Fatal("BankProvider.Valid is wrong")
 	}
 }

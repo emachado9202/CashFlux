@@ -1,3 +1,30 @@
+## 2026-12-13: Bank feed on Plaid, step 1: the connector
+
+Following `docs/BANK_FEED_PLAID.md`, approved by the owner.
+
+- **Wire types.** `internal/bankfeed/plaid.go` mirrors Plaid's JSON field for field: `PlaidTransaction`, `RemovedTransaction`, `BankAccountSnapshot` (an account with its balances), `SyncPage`, `AccountsResponse`.
+  - Amounts stay `json.Number`; they are parsed to minor units later and never pass through a float.
+  - Balances are `*json.Number`. A non-pointer `json.Number` decodes `null` to `""` and re-encodes it as `0`, so a missing `available` balance would reach a device as a real zero once the server reseals it. A test pins that.
+  - `BankAccountSnapshot.EnrollmentID` is ours, not Plaid's. The server stamps the login (Plaid `item_id`) on every account it seals, so a device can link an account without another lookup.
+- **Connector, `internal/plaid`.**
+  - `CreateLinkToken` sends `products: ["transactions"]` and `days_requested`, or only `access_token` in update mode.
+  - `ExchangePublicToken`, `Accounts` (`/accounts/get`, free; the billed `/accounts/balance/get` is never called) and `RemoveItem`.
+  - `Sync` pages `/transactions/sync` until `has_more` is false. On `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` it restarts the whole loop from the first cursor, at most 3 times, as Plaid requires.
+    - Its result is collapsed: an id lands in at most one of added, modified and removed, as if the pages had been applied in order. A row added and removed within one loop is dropped.
+    - Pages are capped at 400. A capped or unstable loop returns an error, never a partial result, so the cursor is never stored past changes nobody received.
+  - Errors: `APIError` keeps the status, `error_type`, `error_code` and `request_id`. It leaves out `display_message`, which is written for the person and could echo what they typed.
+  - Credentials travel only in the `PLAID-CLIENT-ID` / `PLAID-SECRET` headers; a test fails if the secret appears in a body. One retry on a timeout, a 5xx or a 429, as the Teller client did.
+- **Webhook check, `plaid.Verifier`.**
+  - `alg` must be `ES256`, and that is checked before any key is fetched.
+  - The key comes from `/webhook_verification_key/get`, cached by `kid` for 24 hours. A key with `expired_at` set, or one that is not P-256, verifies nothing.
+  - The signature is the raw JWS `r||s` pair, so it goes through `ecdsa.Verify`, not `VerifyASN1`.
+  - `iat` may be at most 5 minutes old and at most 1 minute in the future.
+  - The body's SHA-256 hex is compared with `request_body_sha256` in constant time.
+  - The route is open to anyone, so a `kid` Plaid could not supply is refused for a minute without asking Plaid again. That memory is capped at 256 entries.
+  - Stdlib only, no new module (`ecdsa.ParseUncompressedPublicKey`).
+- **Domain.** `BankProviderPlaid` is added.
+- **Deviation from the spec's build order.** The spec deletes the Teller code in step 1. `InboxPayload` and the Teller types tie `internal/teller`, the server and the client together, so deleting them now would not compile. This step only adds code. The Teller code leaves with the server switch (step 3 of this series), which rewrites the payload, the server and the client's compile edits in one commit.
+
 ## 2026-12-13: Bank feed: Check now reports its result
 
 `refreshBank` only logged a failure, so *Check now* went quiet when the server refused. That happens when it throttles `RefreshNow` to once a minute per login, or when the server can't be reached. `refreshBank` now returns the error. `BankFeedService.CheckNow` passes it to the card, which shows a short "checked" note or a plain failure. `RefreshBankNow` ignores the error as before.

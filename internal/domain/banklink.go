@@ -8,11 +8,16 @@ import "time"
 // bank (docs/TELLER_BANK_FEED.md).
 type BankProvider string
 
-// BankProviderTeller is Teller (teller.io).
-const BankProviderTeller BankProvider = "teller"
+// Bank providers.
+const (
+	// BankProviderTeller is Teller (teller.io).
+	BankProviderTeller BankProvider = "teller"
+	// BankProviderPlaid is Plaid (plaid.com).
+	BankProviderPlaid BankProvider = "plaid"
+)
 
 // Valid reports whether p is a known bank provider.
-func (p BankProvider) Valid() bool { return p == BankProviderTeller }
+func (p BankProvider) Valid() bool { return p == BankProviderTeller || p == BankProviderPlaid }
 
 // BankLink ties a CashFlux account to one account at the bank, as the provider
 // identifies it.

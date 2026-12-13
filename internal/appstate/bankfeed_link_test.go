@@ -23,7 +23,7 @@ func TestLinkingRefusesABankAccountAlreadyLinked(t *testing.T) {
 	}{
 		{"taken by checking", bankChecking, ErrBankAccountLinked},
 		{"no bank account", domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1"}, ErrBankLinkInvalid},
-		{"unknown provider", domain.BankLink{Provider: "plaid", EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, ErrBankLinkInvalid},
+		{"unknown provider", domain.BankLink{Provider: "mx", EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, ErrBankLinkInvalid},
 		{"free", domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, nil},
 	}
 	for _, c := range cases {
