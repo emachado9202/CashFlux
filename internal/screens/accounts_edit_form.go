@@ -582,6 +582,11 @@ func AccountEditForm(props AccountEditFormProps) ui.Node {
 		}
 		attemptedS.Set(true)
 		cp, problem := checkEdit()
+		// The bank link changes only through Link and Unlink, never through this
+		// form: keep the stored one, so a Save after Unlink cannot link it again.
+		if stored, ok := storedAccount(app, a.ID); ok {
+			cp.BankLink = stored.BankLink
+		}
 		if problem.Any() {
 			if problem.NeedsAdvanced {
 				editAdvOpen.Set(true)
@@ -1389,6 +1394,8 @@ func editForm(st editFormState) ui.Node {
 					box("number", accountedit.FieldStatementDay, st.OnStatementDay, st.StatementDay.Get(), Attr("min", "1"), Attr("max", "31"), Step("1"), Attr("data-testid", "acct-edit-statement-day"), Placeholder(uistate.T("accountsstmt.statementDay"))))),
 				If(isLiab, labeledField(uistate.T("accounts.lender"),
 					Input(css.Class("field"), Type("text"), Placeholder(uistate.T("accounts.lender")), OnInput(st.OnLender), uiw.FieldValue(st.Lender.Get())))),
+				// A linked account says which bank feeds it, with a way to stop it.
+				If(a.IsLinked(), ui.CreateElement(accountBankLinkRow, accountBankLinkRowProps{Account: a})),
 				// One institution section. The directory picker leads (it colors the row
 				// and powers multi-institution analytics); picking an entry also sets the
 				// free-text label, which only shows as a fallback input while nothing is

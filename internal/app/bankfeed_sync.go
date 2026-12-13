@@ -14,9 +14,11 @@ import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/bankfeedview"
 	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
+	"github.com/monstercameron/CashFlux/internal/screens"
 	"github.com/monstercameron/CashFlux/internal/syncengine"
 	"github.com/monstercameron/CashFlux/internal/syncstate"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -84,7 +86,7 @@ func requestBankFeedSync() {
 // workspace now, then imports what it brought.
 func RefreshBankNow() {
 	go func() {
-		refreshBank(backendrpc.RefreshBankNowRequest{})
+		_ = refreshBank(backendrpc.RefreshBankNowRequest{})
 		requestBankFeedSync()
 	}()
 }
@@ -150,12 +152,13 @@ func afterBankLink(enrollmentID string, sibling bool) {
 	requestBankFeedSync()
 }
 
-// refreshBank asks the server to fetch now for the active workspace.
-func refreshBank(req backendrpc.RefreshBankNowRequest) {
+// refreshBank asks the server to fetch now for the active workspace and
+// reports whether it agreed.
+func refreshBank(req backendrpc.RefreshBankNowRequest) error {
 	app := appstate.Default
 	scope, ok := currentV2Scope()
 	if app == nil || !ok {
-		return
+		return errors.New("this workspace is not connected to a server")
 	}
 	req.Owner, req.Workspace = v2RemoteAddress(scope.WorkspaceID)
 	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
@@ -163,9 +166,10 @@ func refreshBank(req backendrpc.RefreshBankNowRequest) {
 	resp, err := bankFeedRPC{}.RefreshNow(ctx, req)
 	if err != nil {
 		app.Log().Warn("bank refresh failed", "fullHistory", req.FullHistory, "err", err)
-		return
+		return err
 	}
 	app.Log().Info("bank refresh done", "fetched", resp.Fetched, "fullHistory", req.FullHistory)
+	return nil
 }
 
 // runBankFeedPass does one pass for the active workspace when it is unlocked,
@@ -210,7 +214,9 @@ func runBankFeedPass() {
 	}
 	out, err := run.run(ctx)
 	if len(out.Imports) > 0 {
+		recordBankImports(app, out.Imports)
 		uistate.BumpDataRevision()
+		postBankImportNotice(out.Imports)
 	}
 	switch {
 	case err == nil:
@@ -259,4 +265,21 @@ func pushLocalChanges(ctx context.Context, eng *syncengine.Engine) error {
 		return errBankImportNotPushed
 	}
 	return nil
+}
+
+// postBankImportNotice shows one toast for a pass that brought new bank rows:
+// how many arrived and how many were sorted automatically, and, when some bank
+// accounts are not linked yet, a link to Settings → Bank connections.
+func postBankImportNotice(imports []appstate.BankImportResult) {
+	n, ok := bankfeedview.Summarize(imports).Notice()
+	if !ok {
+		return
+	}
+	text := uistate.T(n.Text.Key, n.Text.Args...)
+	if n.Unlinked.Empty() {
+		uistate.PostTransient(text)
+		return
+	}
+	text += " " + uistate.T(n.Unlinked.Key, n.Unlinked.Args...)
+	uistate.PostTransientLink(text, uistate.T("bankfeed.noticeOpenSettings"), "/settings/cloud", screens.BankConnectionsCardID)
 }

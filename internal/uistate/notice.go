@@ -24,6 +24,12 @@ type Notice struct {
 	Durable bool
 	// NonDataset explicitly opts informational feedback out of dataset persistence.
 	NonDataset bool
+	// LinkLabel and LinkPath add a link button to the toast that opens the app
+	// route LinkPath; LinkAnchor, when set, is the id of the element on that
+	// page to scroll to. Set them via WithLink / PostTransientLink.
+	LinkLabel  string
+	LinkPath   string
+	LinkAnchor string
 }
 
 const noticeAtomID = "app:notice"
@@ -134,6 +140,21 @@ func (n Notice) WithTransient(text string) Notice {
 func PostTransient(text string) {
 	if noticeCaptured {
 		capturedNotice.Set(capturedNotice.Get().WithTransient(text))
+	}
+}
+
+// WithLink returns informational feedback, unrelated to a dataset write, with
+// a link button that opens the app route path (and scrolls to the element with
+// id anchor when it is not empty).
+func (n Notice) WithLink(text, label, path, anchor string) Notice {
+	return Notice{Seq: n.Seq + 1, Text: text, NonDataset: true, LinkLabel: label, LinkPath: path, LinkAnchor: anchor}
+}
+
+// PostTransientLink posts informational feedback with a link button from
+// outside a component render. No-op until the toast surface has rendered once.
+func PostTransientLink(text, label, path, anchor string) {
+	if noticeCaptured {
+		capturedNotice.Set(capturedNotice.Get().WithLink(text, label, path, anchor))
 	}
 }
 

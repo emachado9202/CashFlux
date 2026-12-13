@@ -1,3 +1,118 @@
+## 2026-12-13: Bank feed: Check now reports its result
+
+`refreshBank` only logged a failure, so *Check now* went quiet when the server refused. That happens when it throttles `RefreshNow` to once a minute per login, or when the server can't be reached. `refreshBank` now returns the error. `BankFeedService.CheckNow` passes it to the card, which shows a short "checked" note or a plain failure. `RefreshBankNow` ignores the error as before.
+
+## 2026-12-13: Bank feed: provider change, the Teller sign-in comes out
+
+The owner is moving the bank feed from Teller to Plaid, because Teller no longer takes sign-ups. Following the coordinator, this removes what was Teller-specific from step 6 and keeps the provider-neutral screens:
+
+- **Removed:**
+  - `web/bank-connect.html`, `web/bank-connect.js` and `e2e/unit/bank-connect.test.mjs`;
+  - the `sw.js` bypass for those paths and its test;
+  - the COOP/COEP exemption and Teller CSP in `securityHeadersMiddleware` and its test.
+
+  Every path is cross-origin isolated again, exactly as before 6b. The 6b entry below records the design: open the window synchronously from the click, a BroadcastChannel keyed by a session id, `pagehide` treated as cancel. It should carry over to a Plaid Link page.
+- **One launch point.** Connecting now goes through a single function, `openBankConnect(ctx, StartBankLinkResponse, repairEnrollmentID)` in `app/bankfeed_ui.go`. It returns `errBankConnectUnavailable`, and the card says "Connecting a bank isn't available yet."
+- **Flow kept.** `connectBank` keeps the rest: `StartLink` with the budget refusals, then `openBankConnect`, then `completeBankLink`, which retries a lost reply and checks `Status` after a used session, then `RefreshBankNow`.
+- **Flow position.** The stub runs after `StartLink`, in a goroutine. A real page that needs a popup must be opened from the click, before any await, as 6b did.
+- **Wording.** "Teller's free plan …" is gone. The limit text comes from `Status.EnrollmentsLimit` and shows only when it is greater than 0.
+- **Still Teller-shaped, outside this task's scope:**
+  - `domain.BankProviderTeller`, used when linking;
+  - `bankfeed.TellerAccount`, the type `CreateAccountFromBank` takes;
+  - the `CompleteBankLinkRequest` fields (`AccessToken`, `TellerUserID`, `Signatures`).
+
+## 2026-12-13: Bank feed: the in-memory notes belong to one household
+
+`bankFeedRecent` (unlinked accounts, drift notes, the server's last connection list) was process-wide. A workspace switch reloads the page today (`switchWorkspace` → `reloadWorkspaceAfterWrites`), but the toast already guards against `appstate.Default` changing underneath it. The drift notes carry account names and balances, so the cache now records the `*appstate.App` it belongs to and empties itself when another one asks.
+
+## 2026-12-13: Bank feed: a Save cannot undo an Unlink
+
+`accountedit.Apply` starts from `a := base`, so an ordinary Save carries the account's `BankLink` along. `base` is the account captured by `saveEdit`'s closure, though, and whether `UseEvent` refreshes that closure on every render was not verified. The 6d entry assumed it did. `saveEdit` now copies `BankLink` from `storedAccount(app, a.ID)` before saving. The form never edits the link, and Link and Unlink are the only paths that change it.
+
+## 2026-12-13: Bank feed: the notice link reaches the Cloud tab
+
+`globalSettingsForm` keeps the active tab in the `cf.settings.tab` atom and seeds it from the URL only on mount. Its own tab strip therefore calls `NavigateTo` and then `syncSettingsTab`. The toast link called only `NavigateTo`, so with Settings already open on, say, Preferences, it changed the URL and stayed on that tab. `toastLinkButton` now also calls `syncSettingsTab` for `/settings/<tab>` paths.
+
+## 2026-12-13: Bank feed: the card stays hidden while the server can't be reached
+
+Review finding: a failed `Status` (offline, any error except `Unimplemented`) replaced the card's state with an empty status. The card then showed "No banks connected yet" and an enabled *Connect a bank* even on a server with the feed off, which breaks "hidden when the feed is off". The state now keeps the last good answer and marks it `Stale`. The card shows only after a successful answer with `Enabled`, and a stale answer carries a short note.
+
+## 2026-12-13: Bank feed, step 6e: the notice after an import
+
+- **Text.** `runBankFeedPass` now calls `postBankImportNotice` after recording the pass. It builds a single toast from `bankfeedview.Summarize(out.Imports).Notice()`, summed over every item in the pass, and only when rows were added. A pass every 15 minutes that brings nothing stays silent.
+- **No durability wait.** The notice is informational (`NonDataset`), so the toast does not wait for durability. The import itself was saved, and pushed for the acknowledged items, by the pass.
+- **Link to settings.** The toast had no way to link anywhere. `uistate.Notice` gains `LinkLabel`, `LinkPath` and `LinkAnchor`, set through `WithLink` / `PostTransientLink`.
+- **Link button.** `Toast` renders `toastLinkButton`, its own component so the hook keeps a stable position. It clears the notice, navigates (`uistate.NavigateTo`), then retries `scrollIntoView` on the anchor for up to 3 s while the page renders. The bank notice links to `/settings/cloud#bank-connections` (as path + anchor).
+- **Already in place.** The Pending label and the "From the bank" filter were not touched.
+
+## 2026-12-13: Bank feed, step 6d: the account editor's bank link
+
+- `accountBankLinkRow` (`screens/accounts_banklink.go`) sits just above the institution field and appears only when `a.IsLinked()`. It is a component with its own click hook, created at a fixed position in `editForm`.
+- The text comes from `bankfeedview.LinkedLabel`. The bank's name and last four digits come from the server's last `Status` answer when the app has one (`BankFeed.KnownConnections()`, cached by the card's status call), and otherwise from the account's institution and mask.
+- **Unlink** confirms in the in-app dialog, then calls `appstate.UnlinkBankAccount`, bumps the data revision and asks to persist.
+- Unlink then Save: see the next entry. The claim first written here, that the fresh render made this safe, relied on the save handler's closure being refreshed.
+- Nothing else in the form changed.
+
+## 2026-12-13: Bank feed, step 6c: Settings → Bank connections
+
+**Where:** a card in Settings → Cloud right after Sharing (`CloudConnectionPane`), shown only while signed in. The card lives in `internal/screens/bankconnections.go`. The app injects `screens.BankFeed` (`internal/app/bankfeed_ui.go`) because the RPC session, the sync scope and the link wrappers with history backfill (`app.LinkBankAccount` / `app.CreateAccountFromBank`) are app-private, and `app` imports `screens`. It follows the `SettingsView`/`SyncView` seams. The card renders nothing until `Status` answers `Enabled`, and nothing when the workspace has no v2 scope (`currentV2Scope`) or the server answers `Unimplemented`.
+
+**Rows:** each connection, each unlinked bank account and each drift note is its own component or a hook-free node. The buttons are `uiw.ActionButton`, which owns its click hook, and the selects are `uiw.SelectInput`, which is a component too. No `On*` sits in a loop.
+
+**Connect flow** (`bankConnectSession`):
+1. The click opens the popup synchronously, then `StartLink` runs in a goroutine. The channel listener is registered before `window.open`.
+2. The page's `ready` and the nonce can arrive in either order; the config is sent once both are there.
+3. On `success`, `CompleteLink` runs with the captured workspace, then `RefreshBankNow`.
+4. `CompleteLink` is retried up to 3 times on transport errors with the same Teller answer. That answer is the only copy of a counted enrollment. A retry that hits `PermissionDenied` (the nonce was already used by a call whose reply was lost) counts as success when `Status` lists the login.
+5. `FailedPrecondition` re-asks with the confirm dialog, and `ResourceExhausted` shows the limit message.
+6. The card's budget decides before the click: `Low` confirms first and `Full` refuses, so the popup still opens inside a gesture. The popup opened from a dialog callback should still count as user-activated. If a browser blocks it, the person gets the "allow pop-ups" message.
+7. The session gives up after 15 minutes, and "Stop waiting" closes the page through the channel.
+
+Browser callbacks never block. The session mutex is never held across a blocking call, so a callback can't wait on a goroutine.
+
+**Unlinked accounts:** `bankfeedview.Unlinked(Status.Connections, recent imports' Unlinked, accounts)`. Recent imports and drift notes are kept in memory (`recordBankImports`, called right after each pass, merged per login and account). The server list makes the section survive a reload.
+
+**Owner** of a new account defaults to the household (`GroupOwnerID`), with a select per row.
+
+Not run in a browser (gwc MCP unavailable); `GOOS=js GOARCH=wasm go vet` and the wasm build are clean.
+
+## 2026-12-13: Bank feed, step 6b: the Teller Connect page
+
+The app page is served with `Cross-Origin-Embedder-Policy: require-corp` and `Cross-Origin-Opener-Policy: same-origin`. COEP blocks `https://cdn.teller.io/connect/connect.js` and Teller's iframe unless Teller sends CORP/CORS headers, which we cannot rely on. Relaxing isolation for the whole app was not an option, so Teller Connect runs on its own page.
+
+**Page** (`web/bank-connect.html` + `web/bank-connect.js`, no inline script):
+- The app opens it in a popup **synchronously from the click** with a random session id in the fragment (`#s=<id>`), then calls `StartLink`. Waiting for the RPC before `window.open` would lose the click's user activation, and Safari and Chrome would block the popup. This departs from the brief, which put appId, environment and nonce in the fragment: the page asks for them instead.
+- The app's COOP cuts `window.opener` (the popup lands in another browsing context group), so the two talk over a same-origin `BroadcastChannel("cashflux-bank-connect")`:
+  1. the page posts `ready`;
+  2. the app answers with `config` (applicationId, environment, nonce, enrollmentId for a repair) or `close`;
+  3. the page posts `success` (accessToken, user id, enrollment id, institution name, signatures, nonce), `cancel` (`onExit`, the Cancel button, or `pagehide` before success) or `failure`.
+- Every message carries the session id, and both sides ignore other sessions, so a second tab never redeems this tab's single-use nonce.
+- Nothing is stored or logged. `connect.js` is a plain `<script>` (Teller advises against async/defer), followed by our script. If `TellerConnect` is missing, the page reports `failure`.
+- Teller options used: `applicationId`, `environment`, `nonce`, `enrollmentId` (repair), `products: ["transactions","balance"]`, `selectAccount: "disabled"`, `onInit` (calls `open()`; the page also shows an "Open bank sign-in" button in case the browser wants a click), `onSuccess`, `onExit`, `onFailure`. These match Teller's Connect guide.
+
+**Server** (`securityHeadersMiddleware`):
+- Exactly `/bank-connect.html` and `/bank-connect.js` skip COOP/COEP.
+- They get `Referrer-Policy: strict-origin` (in case Teller checks the embedding origin) and a CSP: `default-src 'none'`, `script-src 'self' https://cdn.teller.io`, `style-src 'self' 'unsafe-inline'`, and `img-src`/`font-src`/`connect-src`/`frame-src` for `https://teller.io https://*.teller.io`, plus `base-uri`/`form-action`/`object-src 'none'` and `frame-ancestors 'none'`.
+- Teller's guide documents only `cdn.teller.io`. The frame and API origins under `teller.io` are an assumption, and so is whether Connect needs inline styles. `cdn.teller.io` did not resolve from this machine, so the script could not be read. If the browser console shows CSP violations, widen `tellerOrigins` in `http.go`.
+- The test covers both paths and near misses (`/x/bank-connect.html`, `/bank-connect.htm`, `/bank-connect.html/`, `/v1/bank-connect.html`). Those keep isolation.
+
+**Delivery:** `Dockerfile.server` copies all of `web/` into the image, so the page ships. A stamped service worker answers every navigation with its cached shell (only `erase-device.html` is spared), so `sw.js` now leaves both paths alone (`isBankConnectPath`), like the console and portal. The page is not precached because Teller needs the network anyway.
+
+**Tests:** `e2e/unit/bank-connect.test.mjs` (node) drives the page with a fake channel and a fake `TellerConnect`: config to setup options, success payload shape, cancel, failure, pagehide, other sessions, a missing script, an invalid session. `sw-cache.test.mjs` checks the bypass. No browser ran this flow.
+
+## 2026-12-13: Bank feed, step 6a: what the bank screens say (`internal/bankfeedview`)
+
+Step 6 starts bottom-up: every decision the bank screens make lives in a pure package with table tests, so the screens only render.
+
+- **Status line.** `Status` maps a connection to "Up to date · checked …", "Connected · getting your transactions for the first time" (active, never fetched), "Needs you to sign in again" (offers *Fix it*) or "Removed". The server's `Status` call leaves removed logins out today, but the helper handles one anyway. `Ago` gives the plain "5 minutes ago" wording.
+- **Budget.** `NewBudget(used, limit)` follows the server: a limit of 0 means no limit and no counter; 5 or fewer left is `Low` (warn, and confirm before a new connection); none left is `Full`. `RefusalFor` maps `StartLink`'s `FailedPrecondition` and `ResourceExhausted`.
+- **Unlinked bank accounts.** `Unlinked` combines the accounts the server lists for each connection with `BankImportResult.Unlinked` from the last import. It drops closed accounts, accounts already linked in the dataset, and accounts of logins the server no longer lists. Using the server's list as well matters: right after *Connect a bank* the first fetch runs in the background, so the next pass can find an empty inbox, and an in-memory import result is gone after a reload.
+- **Link candidates** are unarchived, unlinked accounts in the bank account's currency (an account without a currency counts as the base currency).
+- **Import notice.** `Summarize(...).Notice()` adds up a whole pass, so one toast covers every item. It says nothing when no row was added, so a quiet pass never interrupts.
+- **Drift.** `DriftNotes` must run right after a pass: CashFlux's figure is the opening balance plus posted rows, the bank's is that minus the measured drift. A debt shows the amount owed, so a `negative_owed` card reads "the bank says you owe $650.00", not a negative number.
+
+Text comes back as `Phrase{Key, Args}`, and the English strings are in `i18n/en_bankfeed.go`.
+
 ## 2026-12-13: Bank feed: fetch when the first inbox key arrives
 
 `SetInboxKey` only refetched when a key *changed*. A login linked before any key existed was polled with nothing to seal to, and then waited up to 4 h for the scheduler. The 1-minute `RefreshNow` throttle would have swallowed a refresh at that moment too.
