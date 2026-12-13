@@ -138,7 +138,7 @@ func derivedKVOnly(cs history.ChangeSet) bool {
 			return false
 		}
 		for _, k := range keys {
-			if !derived[k] {
+			if !derived[k] && !derivedKVKey(c.Collection, k) {
 				return false
 			}
 		}

@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MIT
+
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/domain"
+	"github.com/monstercameron/CashFlux/internal/money"
+)
+
+// fakeBankServer seals its waiting items to whatever key was registered last,
+// as the real server does after SetInboxKey.
+type fakeBankServer struct {
+	enabled   bool
+	key       []byte
+	items     []bankfeed.InboxPayload
+	setKeys   int
+	acked     []int64
+	sealOwner string
+	calls     *[]string
+}
+
+func (f *fakeBankServer) Status(context.Context, backendrpc.BankFeedStatusRequest) (backendrpc.BankFeedStatusResponse, error) {
+	*f.calls = append(*f.calls, "status")
+	resp := backendrpc.BankFeedStatusResponse{Enabled: f.enabled, HasInboxKey: f.key != nil, InboxPublicKey: f.key}
+	if f.enabled {
+		resp.Connections = []backendrpc.BankConnection{{EnrollmentID: "enr_1", Status: backendrpc.BankConnectionActive}}
+	}
+	return resp, nil
+}
+
+func (f *fakeBankServer) SetInboxKey(_ context.Context, req backendrpc.SetBankInboxKeyRequest) (backendrpc.SetBankInboxKeyResponse, error) {
+	*f.calls = append(*f.calls, "setkey")
+	f.key, f.setKeys = req.PublicKey, f.setKeys+1
+	return backendrpc.SetBankInboxKeyResponse{}, nil
+}
+
+func (f *fakeBankServer) PullInbox(_ context.Context, req backendrpc.PullBankInboxRequest) (backendrpc.PullBankInboxResponse, error) {
+	*f.calls = append(*f.calls, "pull")
+	var resp backendrpc.PullBankInboxResponse
+	for i, p := range f.items {
+		enc, ct, err := bankfeed.SealInbox(f.key, f.sealOwner, req.Workspace, p)
+		if err != nil {
+			return resp, err
+		}
+		resp.Items = append(resp.Items, backendrpc.BankInboxItem{ID: int64(i + 1), EnrollmentID: p.EnrollmentID, Encapsulated: enc, Ciphertext: ct})
+	}
+	return resp, nil
+}
+
+func (f *fakeBankServer) AckInbox(_ context.Context, req backendrpc.AckBankInboxRequest) (backendrpc.AckBankInboxResponse, error) {
+	*f.calls = append(*f.calls, "ack")
+	f.acked = append(f.acked, req.IDs...)
+	return backendrpc.AckBankInboxResponse{Acked: len(req.IDs)}, nil
+}
+
+func bankRunApp(t *testing.T) *appstate.App {
+	t.Helper()
+	a, err := appstate.New(io.Discard, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_chk", LinkedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	if err := a.PutAccount(domain.Account{ID: "chk", Name: "Checking", OwnerID: "m1", Scope: domain.ScopeIndividual,
+		Class: domain.ClassAsset, Type: domain.TypeChecking, Currency: "USD", OpeningBalance: money.New(0, "USD"), BankLink: &link}); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func bankRunItem(accountID string) bankfeed.InboxPayload {
+	return bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", To: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
+		Accounts: []bankfeed.AccountFetch{{
+			Account: bankfeed.TellerAccount{ID: accountID, Type: "depository", Subtype: "checking", Currency: "USD", Status: "open"},
+			Transactions: []bankfeed.TellerTransaction{{ID: "txn_1", AccountID: accountID, Amount: "-4.50", Date: "2026-12-05",
+				Description: "COFFEE", Status: "posted"}},
+		}}}
+}
+
+func TestBankFeedRun(t *testing.T) {
+	pushFailed := errors.New("offline")
+	cases := []struct {
+		name      string
+		enabled   bool
+		items     []bankfeed.InboxPayload
+		sealOwner string
+		pushErr   error
+		wantCalls []string
+		wantAcked []int64
+		wantRows  int
+		wantErr   bool
+	}{
+		{name: "switched off", enabled: false, wantCalls: []string{"status"}},
+		{name: "imports, pushes, then acknowledges", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
+			wantCalls: []string{"status", "setkey", "pull", "pushed", "ack"}, wantAcked: []int64{1}, wantRows: 1},
+		{name: "keeps the item when the push fails", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
+			pushErr: pushFailed, wantCalls: []string{"status", "setkey", "pull", "pushed"}, wantRows: 1, wantErr: true},
+		{name: "keeps an item that fed no linked account", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_unlinked")}, sealOwner: "owner",
+			wantCalls: []string{"status", "setkey", "pull"}},
+		{name: "skips an item sealed to another workspace", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "stranger",
+			wantCalls: []string{"status", "setkey", "pull"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls []string
+			srv := &fakeBankServer{enabled: c.enabled, items: c.items, sealOwner: c.sealOwner, calls: &calls}
+			ledger := bankRunApp(t)
+			run := bankFeedRun{server: srv, ledger: ledger, workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
+				saved:  func(context.Context) error { return nil },
+				pushed: func(context.Context) error { calls = append(calls, "pushed"); return c.pushErr },
+				log:    slog.New(slog.NewTextHandler(io.Discard, nil))}
+			out, err := run.run(context.Background())
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v", err)
+			}
+			if !reflect.DeepEqual(calls, c.wantCalls) {
+				t.Fatalf("calls = %v, want %v", calls, c.wantCalls)
+			}
+			if !reflect.DeepEqual(srv.acked, c.wantAcked) || out.Acked != len(c.wantAcked) {
+				t.Fatalf("acked = %v, want %v", srv.acked, c.wantAcked)
+			}
+			if got := len(ledger.Transactions()); got != c.wantRows {
+				t.Fatalf("rows = %d, want %d", got, c.wantRows)
+			}
+		})
+	}
+}
+
+func TestBankFeedRunRegistersTheKeyOnlyWhenTheServerHoldsAnother(t *testing.T) {
+	var calls []string
+	srv := &fakeBankServer{enabled: true, calls: &calls}
+	run := bankFeedRun{server: srv, ledger: bankRunApp(t), workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
+		saved: func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for range 2 {
+		if _, err := run.run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if srv.setKeys != 1 {
+		t.Fatalf("key registered %d times, want once", srv.setKeys)
+	}
+	srv.key = []byte("another device's key")
+	if _, err := run.run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if srv.setKeys != 2 {
+		t.Fatal("a different key on the server was not replaced")
+	}
+}
