@@ -32,10 +32,12 @@ var plaidSigns = struct {
 	// DepositoryTxn: documented by Plaid. A positive amount is money moving
 	// out of the account, so a purchase is negative in CashFlux.
 	DepositoryTxn int64
-	// CreditTxn and LoanTxn: to confirm in the sandbox. Plaid documents the
-	// same "positive is money out" rule for every transaction, but does not
-	// separately confirm it for credit cards or loans.
-	CreditTxn, LoanTxn int64
+	// CreditTxn: confirmed in Plaid's sandbox on 2026-12-13. Card purchases
+	// arrive positive (145 of 145), the same "positive is money out" rule.
+	CreditTxn int64
+	// LoanTxn: Plaid's rule, not yet seen in practice: the sandbox sends no
+	// transactions for loans, only their balances.
+	LoanTxn int64
 	// OtherTxn covers investment and other accounts, under the same rule.
 	OtherTxn int64
 	// CreditBalanceOwed: documented by Plaid. A positive current balance on a

@@ -564,8 +564,18 @@ func (s *BankFeedService) fetch(ctx context.Context, e bankEnrollment, full bool
 		log.Info("bank transactions not ready yet")
 		return false, res.UpdateStatus
 	}
-	accounts := make([]bankfeed.BankAccountSnapshot, len(res.Accounts))
-	for i, a := range res.Accounts {
+	// A sync only carries the accounts that had transactions, so a loan or a
+	// quiet savings account would never get its balance from it (checked in
+	// Plaid's sandbox). /accounts/get is free and lists every account; the
+	// sync's list is the fallback when it fails.
+	listed := res.Accounts
+	if resp, err := s.api.Accounts(ctx, token); err != nil {
+		log.Warn("bank accounts read failed; using the accounts the sync carried", "err", err)
+	} else {
+		listed = resp.Accounts
+	}
+	accounts := make([]bankfeed.BankAccountSnapshot, len(listed))
+	for i, a := range listed {
 		a.EnrollmentID = e.EnrollmentID
 		accounts[i] = a
 	}

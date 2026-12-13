@@ -37,12 +37,15 @@ type fakePlaid struct {
 	syncErr     error
 	exchangeErr error
 	accountsErr error
-	verifyErr   error
-	onSync      func()
-	linkReqs    []plaid.LinkTokenRequest
-	syncCursors []string
-	removed     []string
-	exchanges   int
+	// syncAccounts, when set, is what a sync carries instead of every
+	// account: Plaid's sync only lists accounts that had transactions.
+	syncAccounts []bankfeed.BankAccountSnapshot
+	verifyErr    error
+	onSync       func()
+	linkReqs     []plaid.LinkTokenRequest
+	syncCursors  []string
+	removed      []string
+	exchanges    int
 }
 
 func (f *fakePlaid) CreateLinkToken(_ context.Context, req plaid.LinkTokenRequest) (plaid.LinkToken, error) {
@@ -85,7 +88,11 @@ func (f *fakePlaid) Sync(_ context.Context, _, cursor string) (plaid.SyncResult,
 		return plaid.SyncResult{}, f.syncErr
 	}
 	f.gen++
-	res := plaid.SyncResult{Accounts: append([]bankfeed.BankAccountSnapshot(nil), f.accounts...), NextCursor: fmt.Sprintf("cursor-%d", f.gen),
+	carried := f.accounts
+	if f.syncAccounts != nil {
+		carried = f.syncAccounts
+	}
+	res := plaid.SyncResult{Accounts: append([]bankfeed.BankAccountSnapshot(nil), carried...), NextCursor: fmt.Sprintf("cursor-%d", f.gen),
 		UpdateStatus: f.status}
 	if cursor == "" {
 		res.Added = append(res.Added, f.history...)
@@ -803,5 +810,31 @@ func TestPlaidConfigValidation(t *testing.T) {
 	t.Setenv("CASHFLUX_SERVER_PLAID_ITEM_LIMIT", "lots")
 	if c := plaidConfigFromEnv(); c.Env != plaid.EnvSandbox || c.PollInterval != 4*time.Hour || c.ItemLimit != -1 || c.apiBaseURL() != plaid.SandboxURL {
 		t.Fatalf("from env = %+v", c)
+	}
+}
+
+// TestBankFeedSendsEveryAccountsBalance covers what Plaid's sandbox showed: a
+// sync lists only the accounts that had transactions, so a loan's balance must
+// come from /accounts/get. When that read fails, the sync's list is used.
+func TestBankFeedSendsEveryAccountsBalance(t *testing.T) {
+	f := newBankFixture(t)
+	loan := bankfeed.BankAccountSnapshot{AccountID: "acc_loan", Name: "Mortgage", Mask: "9999", Type: "loan", Subtype: "mortgage",
+		Balances: balance("56302.06")}
+	f.api.accounts = append(f.api.accounts, loan)
+	f.api.syncAccounts = f.api.accounts[:1]
+	f.link()
+	items := f.inbox()
+	if len(items) != 1 || len(items[0].Accounts) != 2 || items[0].Accounts[1].AccountID != "acc_loan" ||
+		items[0].Accounts[1].Balances.Current == nil || items[0].Accounts[1].Balances.Current.String() != "56302.06" {
+		t.Fatalf("first item accounts = %+v, want the loan with its balance", items)
+	}
+
+	f.ackAll()
+	f.api.accountsErr = errors.New("bank timed out")
+	f.api.queued = plaid.SyncResult{Added: []bankfeed.PlaidTransaction{plaidRow("txn_9", "4.00", "2026-12-14")}}
+	f.pollLater()
+	items = f.inbox()
+	if len(items) != 1 || len(items[0].Added) != 1 || len(items[0].Accounts) != 1 {
+		t.Fatalf("with /accounts/get failing = %+v, want the change with the sync's accounts", items)
 	}
 }

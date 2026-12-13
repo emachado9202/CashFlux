@@ -1,3 +1,20 @@
+## 2026-12-13: Plaid sandbox check (owner's sandbox keys)
+
+I ran `go test -tags plaidsandbox -run PlaidSandboxLive ./internal/plaid` against sandbox.plaid.com (First Platypus Bank). The Item was removed afterwards.
+
+**Confirmed:**
+- **Credit card signs.** All 145 card purchases arrive positive, so `CreditTxn` is confirmed. Checking follows the same rule: refunds are negative.
+- **Loans and pending rows.** Loans (mortgage, student, auto, home equity) come with a positive balance owed and no transactions. The sandbox bank has no pending rows, so pending-to-posted is still unseen.
+- **Repeated exchange.** Exchanging the same public token twice is accepted, so retrying CompleteLink after a lost reply is safe.
+- **Incremental sync.** A sync from the stored cursor right after the full one returns nothing, as expected.
+
+**Bug found and fixed.** The sync's `accounts` lists only accounts that had transactions: 5 of 14. A loan therefore never got a balance, and `updateBankAccounts` overwrote the server's list with the subset. Each fetch now reads `/accounts/get`, which is free and lists every account, and falls back to the sync's list if that read fails. A new test, `TestBankFeedSendsEveryAccountsBalance`, covers this.
+
+**Still open:**
+- pending-to-posted, using the sandbox user `user_transactions_dynamic`;
+- the sign-in window in a browser;
+- verifying a webhook signed by Plaid's real keys.
+
 ## 2026-12-13: Bank feed on Plaid: steps 1–5 integrated
 
 `agent/plaid-core` and `agent/plaid-client` are merged into `agent/teller-bank-feed`.
