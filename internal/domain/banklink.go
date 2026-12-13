@@ -39,5 +39,6 @@ func (a Account) IsLinked() bool {
 	return a.BankLink != nil && a.BankLink.ExternalAccountID != ""
 }
 
-// IsFromBank reports whether t was written by a bank feed.
-func (t Transaction) IsFromBank() bool { return t.Source == TxnSourceBankFeed && t.ExternalID != "" }
+// IsFromBank reports whether t is fed from the bank: written by a bank feed, or
+// a row typed by hand or imported from a file that a bank row was recognised as.
+func (t Transaction) IsFromBank() bool { return t.ExternalID != "" }

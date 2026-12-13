@@ -74,7 +74,8 @@ func TestIsLinkedAndIsFromBank(t *testing.T) {
 		txn  Transaction
 		want bool
 	}{
-		{"manual", Transaction{Source: TxnSourceManual, ExternalID: "x"}, false},
+		{"manual", Transaction{Source: TxnSourceManual}, false},
+		{"manual row adopted by the bank", Transaction{Source: TxnSourceManual, ExternalID: "txn_9"}, true},
 		{"bank feed without id", Transaction{Source: TxnSourceBankFeed}, false},
 		{"bank feed", Transaction{Source: TxnSourceBankFeed, ExternalID: "txn_1"}, true},
 	} {

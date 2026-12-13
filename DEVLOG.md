@@ -1,3 +1,24 @@
+## 2026-12-13 — Bank feed, step 2: `internal/bankfeed`
+
+A pure package that is the whole import decision. It has four parts:
+- **Teller wire types and decoders.**
+- **`MapTransaction`.** It turns a Teller row into the row CashFlux stores.
+- **`Reconcile(fetch, existing) Plan`.** It decides what a fetch changes. The plan is Add, Update, Replace, Delete and Keep.
+- **`AnchorOpening`/`Drift`.** They make the account's posted balance equal the bank's ledger balance.
+
+Decisions:
+- **Record id = `bank-<provider>-<txn id>`.** Two devices importing the same purchase write the same record, and `syncmerge` sees `Equal(ours, theirs)`. That holds only if both produce identical JSON. For that reason `MapTransaction` sets bank-owned fields only, with no timestamps or device data. Categorization must be equally deterministic: it runs the household's rules, which sync.
+- **Plans are deterministic.** Incoming rows are sorted by date and id, and candidates by date and id, so input order never changes the plan. A test checks this.
+- **A bank row can adopt a ledger row.** A typed or file-imported row with the same amount and payee, dated within 3 days, keeps its id, its `Source` and the user's edits, and gains `ExternalID`. Keeping `Source` keeps liabconvert's sign rules right for how the row was first written. `IsFromBank` is therefore `ExternalID != ""`, not a source check.
+- **A pending row reissued under a new id when it posts** is matched to the dropped pending row by payee within the window, with any amount, because tips change it. It becomes a Replace: the old row is deleted and the new one added as `bank-…-<new id>` with the user's edits carried over. Updating the old row in place would give it a non-deterministic id, so another device importing independently would duplicate it.
+- **A dropped pending row:**
+  - an adopted one is released, losing `ExternalID` and `Pending`, so the user's row survives;
+  - one that someone has worked on (note, tags, splits, attachments, reviewed) is kept for review;
+  - otherwise it is deleted.
+- **The sign is unverified.** Teller's docs don't state it. The package assumes cash-flow sign (negative is money out) for every type, and a credit balance as the amount owed. `creditSign` is the single switch. Step 1 of the build order, a sandbox check, confirms it once the owner has a Teller application.
+
+Coverage is 95.9%.
+
 ## 2026-12-13 — Bank feed, step 1: the data model
 
 The owner approved `docs/TELLER_BANK_FEED.md`: Teller (development tier) feeds both spouses' banks, the server polls in the background and seals what it fetches to the household's keys, pending rows show as pending, new rows go straight in.
