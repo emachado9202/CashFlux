@@ -80,3 +80,44 @@ Actions secret and set the `CASHFLUX_DEPLOY_HOOK_URL` variable.
 
 `/etc/cashflux` and `/opt/cashflux` stay root-only (they hold secrets and
 `.env`); that is why the hook's files live in `/opt/cashflux-hook`.
+
+## Bank feed (Teller)
+
+The bank feed stays off until the Teller settings below are present. The
+certificate, its private key, the signing key and the webhook secret go only
+on the droplet. Never put them in the repository, an issue or a chat.
+
+```sh
+install -d -m 0750 -o root -g 65532 /etc/cashflux/teller
+install -m 0440 -o root -g 65532 certificate.pem private_key.pem /etc/cashflux/teller/
+```
+
+Mount that folder read-only in the `cashflux-server` service of
+`/opt/cashflux/compose.yaml`:
+
+```yaml
+    volumes:
+      - /etc/cashflux/teller:/run/secrets/teller:ro
+```
+
+Then add the settings to `/opt/cashflux/.env`:
+
+```sh
+CASHFLUX_SERVER_TELLER_APP_ID=app_...
+CASHFLUX_SERVER_TELLER_ENV=development           # sandbox while testing
+CASHFLUX_SERVER_TELLER_CERT_FILE=/run/secrets/teller/certificate.pem
+CASHFLUX_SERVER_TELLER_KEY_FILE=/run/secrets/teller/private_key.pem
+CASHFLUX_SERVER_TELLER_SIGNING_KEY=...           # Teller's token signing public key
+CASHFLUX_SERVER_TELLER_WEBHOOK_SECRET=...        # optional; webhooks speed up updates
+CASHFLUX_SERVER_TELLER_POLL_INTERVAL=4h
+```
+
+Finally, run `docker compose up -d cashflux-server`. The server refuses to
+start if a setting is inconsistent. For example, outside sandbox it needs a
+certificate, and it always needs `CASHFLUX_SERVER_MASTER_KEY`. If Teller sends
+webhooks, set their URL in the Teller dashboard to
+`https://cash.emachado.ai/v1/bankfeed/teller/webhook`.
+
+The release that adds the bank feed moves the database to schema 25. Older
+images refuse that database. A rollback past that release therefore needs the
+matching `pre-deploy-*.db` copy restored first (see "Manual rollback" above).
