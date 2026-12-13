@@ -163,47 +163,45 @@ func rpcCode(err error) string {
 	return ""
 }
 
-// errBankConnectUnavailable means this version has no way to sign in to a
-// bank yet.
-var errBankConnectUnavailable = errors.New("connecting a bank isn't available yet")
-
-// bankConnectAnswer is what the bank sign-in returned: the link to complete on
-// the server, or that the person cancelled.
-type bankConnectAnswer struct {
-	Cancelled bool
-	Link      backendrpc.CompleteBankLinkRequest
-}
-
-// openBankConnect runs the bank's sign-in for a session the server started
-// (start) and returns what it answered. A repair names the login in
-// repairEnrollmentID. It is the one place the bank provider's sign-in is
-// launched; this version has none, so it reports errBankConnectUnavailable.
-func openBankConnect(ctx context.Context, start backendrpc.StartBankLinkResponse, repairEnrollmentID string) (bankConnectAnswer, error) {
-	return bankConnectAnswer{}, errBankConnectUnavailable
-}
-
-// Connect starts a bank connection (or the repair of repairEnrollmentID) on the
-// server, runs the bank's sign-in through openBankConnect, then completes the
-// link on the server and fetches the bank. done is called once.
+// Connect opens the bank sign-in window straight from the click, so the
+// browser allows it, then starts the connection (or the repair of
+// repairEnrollmentID) on the server, runs Plaid Link in the window, completes
+// the link on the server and fetches the bank. done is called once.
 func (bankFeedUI) Connect(repairEnrollmentID string, useLastConnections bool, done func(screens.BankConnectResult)) func() {
+	finishNow := func(outcome screens.BankConnectOutcome) func() {
+		go done(screens.BankConnectResult{Outcome: outcome})
+		return func() {}
+	}
 	ws, ok := bankWorkspace()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	if !ok {
+		return finishNow(screens.BankConnectFailed)
+	}
+	w, err := openBankConnectWindow()
+	switch {
+	case errors.Is(err, errBankConnectBlocked):
+		return finishNow(screens.BankConnectBlocked)
+	case errors.Is(err, errBankConnectUnavailable):
+		return finishNow(screens.BankConnectUnavailable)
+	case err != nil:
+		logBankConnect("bank sign-in window could not open", err)
+		return finishNow(screens.BankConnectFailed)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bankConnectWait)
 	go func() {
 		defer cancel()
-		if !ok {
-			done(screens.BankConnectResult{Outcome: screens.BankConnectFailed})
-			return
-		}
-		done(connectBank(ctx, ws, repairEnrollmentID, useLastConnections))
+		result := connectBank(ctx, ws, repairEnrollmentID, useLastConnections, w)
+		done(result)
 	}()
 	return cancel
 }
 
-// connectBank is one connect or repair attempt.
-func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string, useLast bool) screens.BankConnectResult {
+// connectBank is one connect or repair attempt in the window w, which it
+// closes before it returns, whatever the outcome.
+func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string, useLast bool, w *bankConnectWindow) screens.BankConnectResult {
 	start, err := bankFeedRPC{}.StartLink(ctx, backendrpc.StartBankLinkRequest{BankWorkspace: ws,
 		UseLastConnections: useLast, RepairEnrollmentID: repair})
 	if err != nil {
+		w.close()
 		switch bankfeedview.RefusalFor(rpcCode(err)) {
 		case bankfeedview.StartNeedsConfirm:
 			return screens.BankConnectResult{Outcome: screens.BankConnectNeedsConfirm}
@@ -213,10 +211,9 @@ func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string
 		logBankConnect("bank connection could not start", err)
 		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
 	}
-	answer, err := openBankConnect(ctx, start, repair)
+	answer, err := openBankConnect(ctx, w, start, repair != "")
+	w.close()
 	switch {
-	case errors.Is(err, errBankConnectUnavailable):
-		return screens.BankConnectResult{Outcome: screens.BankConnectUnavailable}
 	case ctx.Err() != nil || answer.Cancelled:
 		return screens.BankConnectResult{Outcome: screens.BankConnectCancelled}
 	case err != nil:

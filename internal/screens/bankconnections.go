@@ -41,7 +41,7 @@ const (
 	BankConnectAtLimit
 	// BankConnectFailed is any other failure.
 	BankConnectFailed
-	// BankConnectUnavailable means this version cannot sign in to a bank yet.
+	// BankConnectUnavailable means this browser cannot open the bank sign-in.
 	BankConnectUnavailable
 )
 
@@ -228,7 +228,7 @@ func BankConnectionsCard() ui.Node {
 			case BankConnectAtLimit:
 				uistate.PostNotice(uistate.T("bankfeed.atLimit"), true)
 			case BankConnectUnavailable:
-				uistate.PostTransient(uistate.T("bankfeed.connectUnavailable"))
+				uistate.PostNotice(uistate.T("bankfeed.connectUnavailable"), true)
 			default:
 				uistate.PostNotice(uistate.T("bankfeed.failed"), true)
 			}

@@ -81,7 +81,7 @@ var bankfeedKeys = Catalog{
 	"bankfeed.lastConfirmOne":     "This is the last bank connection left on this server, and it still counts if the bank is disconnected later. Use it for this bank?",
 	"bankfeed.lastConfirmMany":    "Only %d bank connections are left on this server, and each one still counts if the bank is disconnected later. Use one for this bank?",
 	"bankfeed.lastConfirmAction":  "Use one",
-	"bankfeed.connectUnavailable": "Connecting a bank isn't available yet.",
+	"bankfeed.connectUnavailable": "This browser can't open the bank sign-in. Try a recent version of Chrome, Edge, Firefox or Safari.",
 
 	// Bank accounts waiting for an account.
 	"bankfeed.unlinkedTitle":         "Bank accounts waiting for an account",

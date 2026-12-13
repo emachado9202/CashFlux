@@ -1,3 +1,54 @@
+## 2026-12-13: Bank feed on Plaid, step 5: the Plaid Link page
+
+Restores the 6b design (see the Teller Connect entry below) with Plaid in place of Teller.
+
+- **Page.** `web/bank-connect.html` + `web/bank-connect.js`, with no inline script. It loads `https://cdn.plaid.com/link/v2/stable/link-initialize.js` from the CDN, unbundled, as Plaid requires.
+  - **Channel.** The app opens the page with `#s=<24 random bytes, base64url>`. Both sides talk on `BroadcastChannel("cashflux-bank-connect-<id>")`, and every message also carries the session.
+  - **Messages:**
+    1. the page posts `ready`;
+    2. the app answers `config{linkToken}`, or later `close`;
+    3. the page runs `Plaid.create({token, onLoad, onSuccess, onExit})`, then `open()`, and posts one of:
+       - `success{publicToken, institution, institutionId, accounts:[{id,name,mask,type,subtype}]}`;
+       - `cancel` (onExit with no error, the Cancel button, which calls `handler.exit`, or `pagehide`);
+       - `failure{reason, errorCode}`. Only Plaid's `error_code` is passed: `error_message` and `display_message` can echo what was typed.
+  - Nothing is stored or logged.
+- **App (`app/bankfeed_connect.go`, wasm).** `Connect` opens the window and channel synchronously in the click handler, then runs `connectBank` in a goroutine:
+  - `StartLink`; every refusal closes the window before it returns `NeedsConfirm`, `AtLimit` or `Failed`;
+  - `openBankConnect` waits for `ready`, posts the token and waits for the reply;
+  - `completeBankLink`, with its retries, unchanged;
+  - `RefreshBankNow`.
+
+  The confirm dialog for the last connections starts a fresh `Connect` from its own click.
+- **Pure answer handling (`bankConnectAnswerFor`, native-tested).**
+  - A repair never sends a public token, even if Link returns one. Plaid's update-mode guide says the token needs no exchange and the access token does not change, and the server's `CompleteLink` repair branch marks the login active without one.
+  - A new connection with no public token fails.
+- **Closed window.** **Deviation from the brief, which suggested polling `closed`.** The app is COOP `same-origin` and the page is not, so they sit in different browsing context groups and the opener's handle reads `closed` at once. Polling it would cancel every attempt. Instead:
+  - the page posts `cancel` on `pagehide`;
+  - the attempt gives up after 15 minutes;
+  - "Stop waiting" still cancels.
+
+  A window killed without `pagehide` (a crash) waits out the 15 minutes.
+- **Headers (`securityHeadersMiddleware`).** Exactly `/bank-connect.html` and `/bank-connect.js` get:
+  - no COEP;
+  - `Cross-Origin-Opener-Policy: same-origin-allow-popups`, so the Link iframe's OAuth bank popup keeps its opener;
+  - `Referrer-Policy: strict-origin`;
+  - CSP `default-src 'none'; script-src 'self' https://cdn.plaid.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://cdn.plaid.com https://*.plaid.com; font-src 'self'; connect-src 'self' https://cdn.plaid.com https://*.plaid.com; frame-src https://cdn.plaid.com https://*.plaid.com; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'`.
+
+  Every other path keeps COOP `same-origin`, COEP `require-corp` and `frame-ancestors 'none'`. The test covers both sets of headers and near misses.
+- **What is verified and what is assumed about Plaid.**
+  - **Verified** against plaid.com/docs/link/web: `script-src` for the CDN script, `frame-src https://cdn.plaid.com/`, and `connect-src` for `production.plaid.com` (sandbox: `sandbox.plaid.com`).
+  - **Left out:** Plaid's guide also lists `'unsafe-inline'` for scripts. The page has no inline script, so it is left out. If Link breaks in the sandbox with an inline-script CSP violation, add it.
+  - **Assumed:**
+    - that `https://*.plaid.com` covers every frame and image host Link uses;
+    - that Link's parent document needs no fonts from Plaid;
+    - that COOP `same-origin-allow-popups` is enough for Plaid's OAuth popup. Plaid's docs say nothing about COOP; `unsafe-none` is the fallback if the OAuth popup can't report back.
+- **Delivery.** `Dockerfile.server` copies all of `web/`, `.dockerignore` excludes neither file, and `appHandler` serves existing files directly, with no SPA fallback for them. `sw.js` skips both paths (`isBankConnectPath`), so the stamped worker never answers the page with its cached shell. `sw-cache.test.mjs` checks this.
+- **Phones.** OAuth banks on mobile web need a `redirect_uri` registered with Plaid and `receivedRedirectUri` handling, which is not built. The server sends no redirect URI. Desktop OAuth works without one, as Plaid's OAuth guide says.
+- **Tests.**
+  - `e2e/unit/bank-connect.test.mjs` (node), with a fake channel and fake `Plaid`: the token is passed, success shape, update mode with a null token, cancel, error code only, pagehide, the Cancel button, other sessions and other channels, close tears Link down, missing script, bad token, empty token, invalid session.
+  - The server test for both sets of headers; `sw-cache.test.mjs`; `bankConnectAnswerFor`.
+  - No browser ran this flow: the gwc MCP server is unavailable.
+
 ## 2026-12-13: Bank feed on Plaid: loan accounts
 
 - **Types.** `appstate.BankAccountType` (exported, was `bankAccountType`) maps Plaid's `loan` subtypes, from Plaid's accounts reference, to the domain's liability types:
