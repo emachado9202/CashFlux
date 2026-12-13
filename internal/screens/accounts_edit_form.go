@@ -582,6 +582,11 @@ func AccountEditForm(props AccountEditFormProps) ui.Node {
 		}
 		attemptedS.Set(true)
 		cp, problem := checkEdit()
+		// The bank link changes only through Link and Unlink, never through this
+		// form: keep the stored one, so a Save after Unlink cannot link it again.
+		if stored, ok := storedAccount(app, a.ID); ok {
+			cp.BankLink = stored.BankLink
+		}
 		if problem.Any() {
 			if problem.NeedsAdvanced {
 				editAdvOpen.Set(true)

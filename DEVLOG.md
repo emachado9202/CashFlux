@@ -1,3 +1,7 @@
+## 2026-12-13: Bank feed: a Save cannot undo an Unlink
+
+`accountedit.Apply` starts from `a := base`, so an ordinary Save carries the account's `BankLink` along. `base` is the account captured by `saveEdit`'s closure, though, and whether `UseEvent` refreshes that closure on every render was not verified. The 6d entry assumed it did. `saveEdit` now copies `BankLink` from `storedAccount(app, a.ID)` before saving. The form never edits the link, and Link and Unlink are the only paths that change it.
+
 ## 2026-12-13: Bank feed: the notice link reaches the Cloud tab
 
 `globalSettingsForm` keeps the active tab in the `cf.settings.tab` atom and seeds it from the URL only on mount. Its own tab strip therefore calls `NavigateTo` and then `syncSettingsTab`. The toast link called only `NavigateTo`, so with Settings already open on, say, Preferences, it changed the URL and stayed on that tab. `toastLinkButton` now also calls `syncSettingsTab` for `/settings/<tab>` paths.
@@ -19,7 +23,7 @@ Review finding: a failed `Status` (offline, any error except `Unimplemented`) re
 - `accountBankLinkRow` (`screens/accounts_banklink.go`) sits just above the institution field and appears only when `a.IsLinked()`. It is a component with its own click hook, created at a fixed position in `editForm`.
 - The text comes from `bankfeedview.LinkedLabel`. The bank's name and last four digits come from the server's last `Status` answer when the app has one (`BankFeed.KnownConnections()`, cached by the card's status call), and otherwise from the account's institution and mask.
 - **Unlink** confirms in the in-app dialog, then calls `appstate.UnlinkBankAccount`, bumps the data revision and asks to persist.
-- `AccountEditForm` re-reads the account on every data revision, and `checkAccountForm` builds the save from that fresh copy. A Save after Unlink therefore does not write the old `BankLink` back.
+- Unlink then Save: see the next entry. The claim first written here, that the fresh render made this safe, relied on the save handler's closure being refreshed.
 - Nothing else in the form changed.
 
 ## 2026-12-13: Bank feed, step 6c: Settings → Bank connections
