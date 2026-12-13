@@ -1,3 +1,29 @@
+## 2026-12-13: Bank feed on Plaid, step 2: mapping and the change-stream planner
+
+Additive again: nothing reads it until the switch in step 3.
+
+- **Mapping, `mapping_plaid.go`.**
+  - `MapPlaidTransaction` uses `merchant_name` as the payee, falling back to `name`; the description is `name`. The category hint is `personal_finance_category.primary`. `ReplacesPending` carries `pending_transaction_id`.
+  - Signs, one table (`plaidSigns`): cash flow = −amount for every account type, then × `InflowSign()` as before.
+    - Documented by Plaid: depository transactions, credit balance owed = +current, loan balance owed = +current.
+    - To confirm in the sandbox: credit-card and loan transaction signs.
+  - A row in another currency than its account is skipped (`ErrCurrencyMismatch`) instead of being booked at the wrong scale.
+  - `parseMinor` accepts trailing zeros past the currency's decimals (`"12.340"`) and refuses any other extra digit, so nothing is rounded. The sign is applied to the parsed integer, never to the text.
+- **Planner, `PlanChanges(Changes{Account, Upserts, Removed, Full}, existing) Plan`.**
+  - It returns the same `Plan` as `Reconcile`, so `ApplyBankPayload` will not change shape.
+  - Added and modified are both upserts: "the bank holds this row now". A modified id the ledger lacks is added. A removed id the ledger never had does nothing. An id both removed and held stays.
+  - Explicit `pending_transaction_id` links are settled first, so a guess for another row can never take a pending row the bank says a posted row replaces. The posted row takes over everything the household added, as a `Replace` to `RecordID(plaid, posted id)`. A pending row someone adopted keeps its own id.
+  - **Kept from Teller:**
+    - the payee ±3-day guess, restricted to pending rows removed in the same item, for banks that leave `pending_transaction_id` empty;
+    - adoption of hand-typed and file-imported rows;
+    - `collapseDuplicates` and `survivesOver`;
+    - `workedOn`, so only a note, a split or an attachment keeps a removed row;
+    - detaching an adopted row.
+
+    Unlike Teller's planner, a removal now applies to posted rows too, because Plaid says so explicitly.
+  - **Full items, refining decision 4.** A bank row the full set lacks is removed only if it is dated on or after the oldest row in that account's full set. An empty full set (Plaid not ready) removes nothing, and neither does a full set holding only the last 30 days (`INITIAL_UPDATE_COMPLETE`). Rows that age out of Plaid's history window stay. Only accounts present in the item are planned.
+  - Tests cover: applying the same item twice changes nothing; each pending-link case; the explicit link beating a guess; adoption; removals; full-item limits; the same plan whatever the input order; duplicates.
+
 ## 2026-12-13: Bank feed on Plaid, step 1: the connector
 
 Following `docs/BANK_FEED_PLAID.md`, approved by the owner.

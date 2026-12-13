@@ -61,6 +61,9 @@ type Mapped struct {
 	// CategoryHint is the bank's own category ("groceries", "dining"), used only
 	// when none of the household's rules categorize the row. Empty when unknown.
 	CategoryHint string
+	// ReplacesPending, on a posted row, is the bank's id of the pending row it
+	// replaces (Plaid's pending_transaction_id). Empty otherwise.
+	ReplacesPending string
 }
 
 // MapTransaction turns a Teller transaction into the row CashFlux stores for it
