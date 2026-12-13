@@ -37,13 +37,16 @@ and every commit updates this file under `Unreleased`.
 - A complete copy of a bank's history that this household already applied is no longer applied again when its acknowledgement was lost. A later change from the bank can no longer be undone and redone, and a category set on it in between is kept.
 - When the server refuses to start a bank sign-in (no connections left, a confirmation needed, or offline), the sign-in window now closes as soon as it has loaded instead of staying on "Getting your secure bank connection ready…". Choosing **Stop waiting** before the sign-in starts now reads as cancelled, not as a failure.
 
+### Fixed
+
+- A loan, or any bank account with no new transactions, now gets its balance from the bank. Plaid only lists accounts that had transactions when it sends changes.
+
 ## [2.4.0] - 2026-12-12
 
 ### Changed
 - Editing a credit card or loan shows its opening balance as the amount owed (6000), not as a negative number (−6000). Saving it unchanged keeps what was stored.
 
 ### Fixed
-- A loan, or any bank account with no new transactions, now gets its balance from the bank. Plaid only lists accounts that had transactions when it sends changes.
 - Credit cards and loans created before this release now count purchases as more debt too. On start, each one still storing the amount owed as a positive balance is converted once to the way new debts are kept: $6,000 owed plus a $50 gas purchase shows $6,050 owed, not $5,950. Money out and Money in entries keep their amounts. Payments and transfers, statement-import rows, bill payments and the opening balance flip sign, and a balance update is recalculated so it still lands on the balance you entered. A debt with an entry whose sign can't be told is left as it was, and a notice names it once. That covers a CSV import, a transfer marked or linked by hand, an older balance adjustment, and a purchase dated the same day as a balance update. The conversion syncs to your other devices like any edit.
 
 ### Changed
