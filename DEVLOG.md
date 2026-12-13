@@ -1,3 +1,20 @@
+## 2026-12-13 — Bank feed, step 4a: `internal/teller` client
+
+This is the server's Teller client, with no wiring yet. It has four parts:
+- **`Client`.** `Accounts`, `Transactions`, `Balance` and `DeleteEnrollment`, over mTLS when a certificate is configured (sandbox needs none). The token is sent only as the Basic-auth username via `SetBasicAuth`, never in the URL, because `*url.Error` prints URLs.
+- **`APIError`.** It carries `IsDisconnected` (404 `enrollment.disconnected*`), `IsAccountClosed` (410) and `IsRateLimited` (429).
+- **`VerifyConnectSignatures`.** Ed25519 over `nonce.token.user.enrollment.environment`.
+- **`VerifyWebhook` / `ParseWebhook`.** `Teller-Signature` HMAC-SHA256 with a 3-minute window, plus typed payload accessors.
+
+Decisions:
+- **Pagination never returns a partial history.** `bankfeed.Reconcile` deletes pending rows missing from a fetch, so a truncated list could drop user data. `Transactions` follows `from_id` until a page is empty or ends older than the start date. A short page is not trusted as the end, because Teller may return fewer rows than asked for; that costs one extra request per fetch. A page that brings no new ids returns `ErrPaginationStalled`, and 400 pages return `ErrTooManyPages`. In both cases no rows are returned. Rows are also filtered by date and de-duplicated client-side, in case Teller does not combine `from_id` with the date filters.
+- **One retry only.** A timeout, a 5xx or a 429 gets one retry. The wait is 3 s, or `Retry-After` capped at 30 s, through an injectable `Sleeper`. A cancelled context never retries.
+- **Two readings of the signature digest.** Teller says Connect signatures are "ED25519 with a SHA-256 digest", which reads two ways. Both are accepted: Ed25519 over the raw message, and over its SHA-256. Each still needs the signing key, so accepting both does not weaken the check. The key is accepted as base64 raw 32 bytes, or as PEM or DER SPKI. Its length is always checked, because `ed25519.Verify` panics on a short key.
+- **Webhook clock skew.** Webhooks dated more than 3 minutes in the future are rejected as well as stale ones.
+- **mTLS test.** The test builds a throwaway CA and runs an `httptest` TLS server with `RequireAndVerifyClientCert`. It proves the certificate from `New` is presented, and that a client without it fails at the handshake.
+
+Next: the server's link/poll/webhook endpoints on top of this client.
+
 ## 2026-12-13 — Bank feed, step 3: persistence
 
 Records are stored as JSON, and the dataset export is JSON too, so `BankLink`, `ExternalID` and `Pending` round-trip with no store change. A test covers Export → Import → Load → Snapshot.
