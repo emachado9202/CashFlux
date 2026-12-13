@@ -1,3 +1,11 @@
+## 2026-12-13: Bank feed: what counts as "worked on"
+
+The client-state agent found the problem. `workedOn` counted tags and `Reviewed` as a person's edit, but rules and workflows set both on new bank rows. As a result:
+- a rule-tagged pending row the bank dropped was kept for review;
+- a rule-tagged duplicate never collapsed after a sync.
+
+Now only a note, a split or an attachment count. A tag someone added by hand to a pending row that then disappears is lost. That is acceptable: the posted replacement carries the household's edits through the Replace path when the payee matches. The agent's two reproductions are unskipped and pass.
+
 ## 2026-12-13: Bank feed: Pending label
 
 - **Pending label.** The label sits in the description's meta line, next to the account name. It is a plain `If` span, so it adds no hook in the row loop.

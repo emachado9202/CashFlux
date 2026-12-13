@@ -294,9 +294,13 @@ func sameName(names []string, others ...string) bool {
 	return false
 }
 
-// workedOn reports whether someone has added something of their own to t.
+// workedOn reports whether someone has added something of their own to t: a
+// note, a split or an attachment. Tags and the reviewed mark do not count,
+// because the household's rules and workflows set those on new rows by
+// themselves; counting them would keep every rule-tagged pending row the bank
+// drops, and leave two copies of a bank transaction after a sync.
 func workedOn(t domain.Transaction) bool {
-	return t.Note != "" || len(t.Tags) > 0 || len(t.Splits) > 0 || len(t.Attachments) > 0 || t.Reviewed
+	return t.Note != "" || len(t.Splits) > 0 || len(t.Attachments) > 0
 }
 
 func covers(f Fetch, day time.Time) bool {

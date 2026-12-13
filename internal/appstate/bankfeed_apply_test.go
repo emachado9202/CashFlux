@@ -321,7 +321,6 @@ func TestACreditCardFromTheBankAnchorsToTheAmountOwed(t *testing.T) {
 // scope): workedOn counts tags and the reviewed mark, which the household's
 // rules set on new rows by themselves, as a person's work.
 func TestARuleTaggedPendingRowTheBankDropsIsRemoved(t *testing.T) {
-	t.Skip("needs internal/bankfeed: workedOn treats rule-set tags as a person's edit")
 	a := bankApp(t)
 	if err := a.PutRule(rules.Rule{ID: "r-tag", Match: "ROMA", SetTags: []string{"eating-out"}}); err != nil {
 		t.Fatal(err)
@@ -334,7 +333,6 @@ func TestARuleTaggedPendingRowTheBankDropsIsRemoved(t *testing.T) {
 }
 
 func TestARuleTaggedFeedRowCollapsesIntoTheAdoptedRow(t *testing.T) {
-	t.Skip("needs internal/bankfeed: workedOn treats rule-set tags as a person's edit")
 	devA, devB := bankApp(t), bankApp(t)
 	for _, d := range []*App{devA, devB} {
 		if err := d.PutRule(rules.Rule{ID: "r-tag", Match: "PIZZA", SetTags: []string{"eating-out"}}); err != nil {
