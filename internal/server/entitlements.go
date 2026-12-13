@@ -236,6 +236,9 @@ func requestedWorkspaceOwner(req any) string {
 			return r.Header.Owner
 		}
 	}
+	if scoped, ok := req.(interface{ WorkspaceOwner() string }); ok {
+		return scoped.WorkspaceOwner()
+	}
 	return ""
 }
 

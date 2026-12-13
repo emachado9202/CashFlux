@@ -64,13 +64,18 @@ type Plan struct {
 	// note, tags, a split, an attachment, a review). They stay, for a person to
 	// decide.
 	Keep []domain.Transaction
+	// Duplicates are rows deleted because another row already holds the same
+	// bank transaction: two devices that imported before syncing can each have
+	// written one.
+	Duplicates []domain.Transaction
 	// Unchanged counts fetched rows the ledger already had exactly.
 	Unchanged int
 }
 
 // Empty reports whether the plan changes nothing.
 func (p Plan) Empty() bool {
-	return len(p.Add) == 0 && len(p.Update) == 0 && len(p.Replace) == 0 && len(p.Delete) == 0 && len(p.Keep) == 0
+	return len(p.Add) == 0 && len(p.Update) == 0 && len(p.Replace) == 0 && len(p.Delete) == 0 &&
+		len(p.Keep) == 0 && len(p.Duplicates) == 0
 }
 
 // Reconcile decides what a fetch changes, given the account's rows already in
@@ -86,14 +91,21 @@ func (p Plan) Empty() bool {
 //     date within MatchWindowDays: the bank reissued it under a new id when it
 //     posted, often with a new amount (a tip). The household's edits carry over.
 //  3. by content, to one row the bank did not write (same amount and payee, a
-//     date within MatchWindowDays). It keeps its id and gains the bank's, so
-//     history imported from a file or typed by hand is not counted twice.
+//     date within MatchWindowDays). It keeps its id, its source and the
+//     household's edits, gains the bank's id, and from then on follows the bank
+//     like any bank row, so history imported from a file or typed by hand is
+//     not counted twice.
 //  4. otherwise it is added.
 //
 // Any other pending row inside the fetched days that the bank no longer returns
 // is deleted, or kept for review when someone has worked on it. A dropped row
 // that had adopted a ledger row releases it instead.
 func Reconcile(f Fetch, existing []domain.Transaction) Plan {
+	var plan Plan
+	if !f.Account.IsLinked() {
+		return plan
+	}
+	existing, plan.Duplicates = collapseDuplicates(f.Account, existing)
 	incoming := sortedMapped(f.Incoming)
 	fetched := map[string]bool{}
 	for _, m := range incoming {
@@ -114,13 +126,14 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 		case !fetched[t.ExternalID] && t.Pending && covers(f, t.Date):
 			dropped = append(dropped, t)
 		default:
-			byExternal[t.ExternalID] = t
+			if cur, ok := byExternal[t.ExternalID]; !ok || survivesOver(t, cur, f.Account) {
+				byExternal[t.ExternalID] = t
+			}
 		}
 	}
 	sortTransactions(candidates)
 	sortTransactions(dropped)
 
-	var plan Plan
 	seen := map[string]bool{}
 	taken := map[string]bool{}
 	for _, m := range incoming {
@@ -152,9 +165,8 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 		}
 		if cur, ok := match(in, candidates, taken, true); ok {
 			taken[cur.ID] = true
-			after := cur
+			after := followBank(cur, in)
 			after.ExternalID = in.ExternalID
-			after.Pending = in.Pending
 			plan.Update = append(plan.Update, Update{Before: cur, After: after, Adopted: true})
 			continue
 		}
@@ -175,6 +187,52 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 		}
 	}
 	return plan
+}
+
+// collapseDuplicates keeps one row per bank transaction on acc and returns the
+// rest. Two rows can share a bank id after a sync: one device adopted a row
+// typed by hand while another, which had not seen that row yet, added the bank
+// row. The adopted row wins, because it carries what the person typed; among
+// rows of the same kind the smallest id wins, so every device picks the same.
+// A duplicate someone has worked on is kept rather than deleted.
+func collapseDuplicates(acc domain.Account, existing []domain.Transaction) (kept, duplicates []domain.Transaction) {
+	groups := map[string][]domain.Transaction{}
+	for _, t := range existing {
+		if t.AccountID == acc.ID && t.ExternalID != "" {
+			groups[t.ExternalID] = append(groups[t.ExternalID], t)
+		}
+	}
+	drop := map[string]bool{}
+	for _, rows := range groups {
+		if len(rows) < 2 {
+			continue
+		}
+		sort.SliceStable(rows, func(i, j int) bool { return survivesOver(rows[i], rows[j], acc) })
+		for _, dup := range rows[1:] {
+			if workedOn(dup) {
+				continue
+			}
+			drop[dup.ID] = true
+			duplicates = append(duplicates, dup)
+		}
+	}
+	for _, t := range existing {
+		if !drop[t.ID] {
+			kept = append(kept, t)
+		}
+	}
+	sortTransactions(duplicates)
+	return kept, duplicates
+}
+
+// survivesOver reports whether a is kept over b when both hold the same bank
+// transaction: an adopted row over one the feed wrote, then the smaller id.
+func survivesOver(a, b domain.Transaction, acc domain.Account) bool {
+	aa, ab := wasAdopted(a, acc), wasAdopted(b, acc)
+	if aa != ab {
+		return aa
+	}
+	return a.ID < b.ID
 }
 
 // wasAdopted reports whether a bank row is a ledger row that adopted the bank's

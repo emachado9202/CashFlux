@@ -68,6 +68,8 @@ type BankFeedService struct {
 	api   tellerAPI
 	log   *slog.Logger
 	now   func() time.Time
+	// async runs background fetches; tests run them inline.
+	async func(func())
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -79,7 +81,7 @@ func newBankFeedService(store *Store, cfg Config, api tellerAPI) *BankFeedServic
 		log = slog.Default()
 	}
 	return &BankFeedService{store: store, cfg: cfg, api: api, log: log.With("component", "bankfeed"), now: time.Now,
-		locks: map[string]*sync.Mutex{}}
+		locks: map[string]*sync.Mutex{}, async: func(f func()) { go f() }}
 }
 
 func (s *BankFeedService) enabled() bool {
@@ -124,7 +126,7 @@ func (s *BankFeedService) Status(ctx context.Context, req backendrpc.BankFeedSta
 	if err != nil {
 		return backendrpc.BankFeedStatusResponse{}, err
 	}
-	_, hasKey, err := s.store.getBankInboxKey(ctx, owner, workspace)
+	inboxKey, hasKey, err := s.store.getBankInboxKey(ctx, owner, workspace)
 	if err != nil {
 		return backendrpc.BankFeedStatusResponse{}, status.Error(codes.Internal, "bank inbox lookup failed")
 	}
@@ -132,7 +134,7 @@ func (s *BankFeedService) Status(ctx context.Context, req backendrpc.BankFeedSta
 	if err != nil {
 		return backendrpc.BankFeedStatusResponse{}, status.Error(codes.Internal, "bank connections lookup failed")
 	}
-	resp := backendrpc.BankFeedStatusResponse{Enabled: true, HasInboxKey: hasKey, EnrollmentsLimit: s.cfg.Teller.EnrollmentLimit()}
+	resp := backendrpc.BankFeedStatusResponse{Enabled: true, HasInboxKey: hasKey, InboxPublicKey: inboxKey, EnrollmentsLimit: s.cfg.Teller.EnrollmentLimit()}
 	for _, e := range enrollments {
 		conn, err := s.connection(ctx, e)
 		if err != nil {
@@ -161,8 +163,9 @@ func (s *BankFeedService) connection(ctx context.Context, e bankEnrollment) (bac
 }
 
 // SetInboxKey registers the public key the workspace's devices open inbox
-// items with. Items already waiting were sealed to the previous key, so they
-// are dropped and fetched again for the new one.
+// items with. Items already waiting were sealed to the previous key and can no
+// longer be opened, so they are dropped and the active connections fetched
+// again; the import floor is untouched, so nothing they held is lost.
 func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBankInboxKeyRequest) (backendrpc.SetBankInboxKeyResponse, error) {
 	_, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
@@ -185,16 +188,42 @@ func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBan
 		return backendrpc.SetBankInboxKeyResponse{}, status.Error(codes.Internal, "bank inbox key could not be saved")
 	}
 	if ok {
-		s.refreshWorkspace(context.WithoutCancel(ctx), owner, workspace, "")
+		if err := s.store.clearBankInbox(ctx, owner, workspace); err != nil {
+			return backendrpc.SetBankInboxKeyResponse{}, status.Error(codes.Internal, "bank inbox could not be cleared")
+		}
+		bg := context.WithoutCancel(ctx)
+		s.async(func() { s.refreshWorkspace(bg, owner, workspace, "", false) })
 	}
 	return backendrpc.SetBankInboxKeyResponse{}, nil
 }
 
-// StartLink issues a single-use nonce for a Teller Connect session.
+// bankLowConnections is how many of Teller's enrollments may be left before a
+// new link must be confirmed.
+const bankLowConnections = 5
+
+// StartLink issues a single-use nonce for a Teller Connect session. A new
+// link is refused once Teller's enrollment limit is reached, and needs
+// UseLastConnections when only a few are left; a repair is always allowed.
 func (s *BankFeedService) StartLink(ctx context.Context, req backendrpc.StartBankLinkRequest) (backendrpc.StartBankLinkResponse, error) {
 	u, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
 		return backendrpc.StartBankLinkResponse{}, err
+	}
+	if req.RepairEnrollmentID != "" {
+		if _, err := s.store.getBankEnrollment(ctx, owner, workspace, req.RepairEnrollmentID); err != nil {
+			return backendrpc.StartBankLinkResponse{}, status.Error(codes.NotFound, "bank connection not found")
+		}
+	} else if limit := s.cfg.Teller.EnrollmentLimit(); limit > 0 {
+		used, err := s.store.countBankEnrollments(ctx)
+		if err != nil {
+			return backendrpc.StartBankLinkResponse{}, status.Error(codes.Internal, "bank connections count failed")
+		}
+		switch {
+		case used >= limit:
+			return backendrpc.StartBankLinkResponse{}, status.Error(codes.ResourceExhausted, "this server has used all of its free bank connections")
+		case limit-used <= bankLowConnections && !req.UseLastConnections:
+			return backendrpc.StartBankLinkResponse{}, status.Error(codes.FailedPrecondition, "only a few free bank connections are left; confirm to use one")
+		}
 	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
@@ -228,29 +257,35 @@ func (s *BankFeedService) CompleteLink(ctx context.Context, req backendrpc.Compl
 		s.log.Warn("teller connect signature rejected", "enrollment_id", req.EnrollmentID)
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.PermissionDenied, "the bank connection could not be verified")
 	}
-	accounts, err := s.api.Accounts(ctx, req.AccessToken)
-	if err != nil {
-		s.log.Warn("teller accounts after link failed", "enrollment_id", req.EnrollmentID, "err", err)
-		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.Unavailable, "the bank did not answer; try again")
-	}
+	// Store the login before asking the bank anything: once Teller has created
+	// an enrollment it counts against the limit, and a token dropped here could
+	// never be repaired.
 	e := bankEnrollment{EnrollmentID: req.EnrollmentID, OwnerID: owner, WorkspaceID: workspace,
 		Institution: strings.TrimSpace(req.Institution), CreatedBy: u.ID, CreatedAt: s.now()}
-	if err := s.store.putBankEnrollment(ctx, e, req.AccessToken, []byte(s.cfg.MasterKey), bankAccountRows(req.EnrollmentID, accounts)); err != nil {
+	if err := s.store.putBankEnrollment(ctx, e, req.AccessToken, []byte(s.cfg.MasterKey), nil); err != nil {
 		if errors.Is(err, errBankEnrollmentNotFound) {
 			return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.PermissionDenied, "this bank login belongs to another workspace")
 		}
 		s.log.Error("store bank enrollment failed", "enrollment_id", req.EnrollmentID, "err", err)
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.Internal, "the bank connection could not be saved")
 	}
-	s.log.Info("bank linked", "enrollment_id", req.EnrollmentID, "accounts", len(accounts))
+	if accounts, err := s.api.Accounts(ctx, req.AccessToken); err == nil {
+		if err := s.store.updateBankAccounts(ctx, req.EnrollmentID, bankAccountRows(req.EnrollmentID, accounts)); err != nil {
+			s.log.Error("store bank accounts failed", "enrollment_id", req.EnrollmentID, "err", err)
+		}
+		s.log.Info("bank linked", "enrollment_id", req.EnrollmentID, "accounts", len(accounts))
+	} else {
+		// The connection is saved; its accounts arrive with the first fetch.
+		s.log.Warn("teller accounts after link failed", "enrollment_id", req.EnrollmentID, "err", err)
+	}
 	stored, err := s.store.getBankEnrollment(ctx, owner, workspace, req.EnrollmentID)
 	if err != nil {
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.Internal, "the bank connection could not be read back")
 	}
-	s.poll(context.WithoutCancel(ctx), stored)
-	if stored, err = s.store.getBankEnrollment(ctx, owner, workspace, req.EnrollmentID); err != nil {
-		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.Internal, "the bank connection could not be read back")
-	}
+	// The first fetch can be the bank's whole history, so it runs in the
+	// background; the household's devices pick it up from the inbox.
+	bg := context.WithoutCancel(ctx)
+	s.async(func() { s.poll(bg, stored) })
 	conn, err := s.connection(ctx, stored)
 	if err != nil {
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.Internal, "the bank connection could not be read back")
@@ -304,7 +339,11 @@ func (s *BankFeedService) AckInbox(ctx context.Context, req backendrpc.AckBankIn
 	return resp, nil
 }
 
-// RefreshNow fetches a workspace's connections now.
+// bankRefreshMinGap is how soon a connection may be fetched again on request.
+const bankRefreshMinGap = time.Minute
+
+// RefreshNow fetches a workspace's connections now. A connection fetched less
+// than bankRefreshMinGap ago is skipped, unless the full history is asked for.
 func (s *BankFeedService) RefreshNow(ctx context.Context, req backendrpc.RefreshBankNowRequest) (backendrpc.RefreshBankNowResponse, error) {
 	_, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
@@ -315,10 +354,10 @@ func (s *BankFeedService) RefreshNow(ctx context.Context, req backendrpc.Refresh
 			return backendrpc.RefreshBankNowResponse{}, status.Error(codes.NotFound, "bank connection not found")
 		}
 	}
-	return backendrpc.RefreshBankNowResponse{Fetched: s.refreshWorkspace(ctx, owner, workspace, req.EnrollmentID)}, nil
+	return backendrpc.RefreshBankNowResponse{Fetched: s.refreshWorkspace(ctx, owner, workspace, req.EnrollmentID, req.FullHistory)}, nil
 }
 
-func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace, enrollmentID string) int {
+func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace, enrollmentID string, fullHistory bool) int {
 	enrollments, err := s.store.listBankEnrollments(ctx, owner, workspace)
 	if err != nil {
 		s.log.Error("list bank enrollments failed", "err", err)
@@ -327,6 +366,15 @@ func (s *BankFeedService) refreshWorkspace(ctx context.Context, owner, workspace
 	fetched := 0
 	for _, e := range enrollments {
 		if (enrollmentID != "" && e.EnrollmentID != enrollmentID) || e.Status != bankStatusActive {
+			continue
+		}
+		if fullHistory {
+			if err := s.store.resetBankImportFloor(ctx, e.EnrollmentID); err != nil {
+				s.log.Error("reset bank import floor failed", "enrollment_id", e.EnrollmentID, "err", err)
+				continue
+			}
+			e.ImportFloor = time.Time{}
+		} else if !e.LastPolledAt.IsZero() && s.now().Sub(e.LastPolledAt) < bankRefreshMinGap {
 			continue
 		}
 		if s.poll(ctx, e) {
@@ -534,7 +582,8 @@ func (s *BankFeedService) HandleWebhook(ctx context.Context, header string, body
 				continue
 			}
 			seen[e.EnrollmentID] = true
-			go s.poll(context.WithoutCancel(ctx), e)
+			bg, enrollment := context.WithoutCancel(ctx), e
+			s.async(func() { s.poll(bg, enrollment) })
 		}
 	}
 	return nil

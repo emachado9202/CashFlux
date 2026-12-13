@@ -31,6 +31,10 @@ type BankWorkspace struct {
 	Workspace string `json:"workspace"`
 }
 
+// WorkspaceOwner is the account the request addresses, for the server's
+// entitlement check: a shared workspace is paid for by its owner.
+func (w BankWorkspace) WorkspaceOwner() string { return w.Owner }
+
 // BankAccount is one account of a bank connection, as the bank names it.
 type BankAccount struct {
 	AccountID string `json:"accountId"`
@@ -65,9 +69,12 @@ type BankFeedStatusRequest struct {
 type BankFeedStatusResponse struct {
 	// Enabled is false when the server has no Teller configuration.
 	Enabled bool `json:"enabled"`
-	// HasInboxKey reports whether the workspace registered its inbox key.
-	HasInboxKey bool             `json:"hasInboxKey"`
-	Connections []BankConnection `json:"connections,omitempty"`
+	// HasInboxKey reports whether the workspace registered its inbox key, and
+	// InboxPublicKey is that key, so a device can tell whether the key it holds
+	// is the one the server seals to.
+	HasInboxKey    bool             `json:"hasInboxKey"`
+	InboxPublicKey []byte           `json:"inboxPublicKey,omitempty"`
+	Connections    []BankConnection `json:"connections,omitempty"`
 	// EnrollmentsUsed and EnrollmentsLimit are the server's count of bank logins
 	// ever created and Teller's limit for its environment (0 means no limit).
 	EnrollmentsUsed  int `json:"enrollmentsUsed"`
@@ -87,6 +94,12 @@ type SetBankInboxKeyResponse struct{}
 // StartBankLinkRequest begins a Teller Connect session.
 type StartBankLinkRequest struct {
 	BankWorkspace
+	// UseLastConnections confirms linking a new bank when only a few of
+	// Teller's enrollments are left. Repairing an existing login never needs it.
+	UseLastConnections bool `json:"useLastConnections,omitempty"`
+	// RepairEnrollmentID names the login Teller Connect will repair; repairing
+	// reuses the enrollment and spends none.
+	RepairEnrollmentID string `json:"repairEnrollmentId,omitempty"`
 }
 
 // StartBankLinkResponse carries what Teller Connect needs.
@@ -148,6 +161,10 @@ type AckBankInboxResponse struct {
 type RefreshBankNowRequest struct {
 	BankWorkspace
 	EnrollmentID string `json:"enrollmentId,omitempty"`
+	// FullHistory fetches the bank's whole history again instead of only what
+	// is new, for an account linked after its bank was connected. Importing it
+	// again changes nothing that is already there.
+	FullHistory bool `json:"fullHistory,omitempty"`
 }
 
 // RefreshBankNowResponse reports how many connections were fetched.

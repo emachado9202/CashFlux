@@ -18,15 +18,20 @@ var ErrWrongAccount = errors.New("bankfeed: transaction belongs to another bank 
 
 // Sign convention.
 //
-// Teller reports a transaction's amount as a signed decimal string and does not
-// document which way the sign points. This package reads it in cash-flow sign
-// from the account holder's side, for every account type: negative is money
-// leaving (a purchase, a withdrawal), positive is money arriving (a deposit, a
-// refund, a card payment received). A credit balance is read as the amount owed,
-// positive. Both readings are checked against Teller's sandbox before the feed
-// is turned on (docs/TELLER_BANK_FEED.md, build step 1); if Teller points the
-// other way for credit accounts, creditSign below is the one place to change.
-const creditSign int64 = 1
+// Teller reports amounts as signed decimal strings and does not document which
+// way the sign points, for transactions or balances. This table is the one
+// place that says how they are read; each entry is 1 or -1 and turns Teller's
+// figure into cash-flow sign (negative is money leaving the household) or, for
+// a credit balance, into the amount owed. The values are checked against
+// Teller's sandbox before the feed is turned on (docs/TELLER_BANK_FEED.md,
+// build step 1).
+var tellerSigns = struct {
+	// DepositoryTxn and CreditTxn read a transaction's amount on a bank
+	// account and on a credit account.
+	DepositoryTxn, CreditTxn int64
+	// CreditBalanceOwed reads a credit account's balance as the amount owed.
+	CreditBalanceOwed int64
+}{DepositoryTxn: 1, CreditTxn: 1, CreditBalanceOwed: 1}
 
 // RecordID is the CashFlux id of the row that holds a bank transaction. It is
 // derived from the provider's id alone, so two devices importing the same
@@ -44,9 +49,9 @@ func CashFlowMinor(amount string, isCredit bool, currencyCode string) (int64, er
 		return 0, fmt.Errorf("bankfeed: amount %q: %w", amount, err)
 	}
 	if isCredit {
-		minor *= creditSign
+		return minor * tellerSigns.CreditTxn, nil
 	}
-	return minor, nil
+	return minor * tellerSigns.DepositoryTxn, nil
 }
 
 // Mapped is one bank transaction ready for the ledger, plus what the bank
@@ -112,7 +117,7 @@ func BankBalanceMinor(b TellerBalance, acc domain.Account, isCredit bool) (int64
 	}
 	if isCredit {
 		// Read as the amount owed; in stated terms a debt is negative.
-		minor = -minor * creditSign
+		minor = -minor * tellerSigns.CreditBalanceOwed
 	}
 	return minor * acc.InflowSign(), nil
 }

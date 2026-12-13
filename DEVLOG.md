@@ -1,3 +1,21 @@
+## 2026-12-13 — Bank feed: review fixes before the client
+
+An advisor review of steps 2 to 4 turned up these. All are fixed with tests:
+- **`CompleteLink` could burn an enrollment.** It asked Teller for accounts before storing anything, so a bank timeout dropped a token Teller already counted. The order is now: verify, store, then ask. The first fetch runs in the background (`async`, inline in tests). A test covers a link whose `Accounts` call fails.
+- **Budget guard.** `StartLink` refuses at the limit and needs `UseLastConnections` within 5 of it. `RepairEnrollmentID` is exempt and checked to exist.
+- **One floor per enrollment loses history** for an account linked later. `RefreshNow{FullHistory}` resets the floor; re-importing is idempotent by id. The client must also ack only after its changes are pushed.
+- **Inbox key race between devices.** `Status` returns `InboxPublicKey`. A key change clears the workspace inbox and refetches from the floor.
+- **Two rows with one `ExternalID` after a sync** happen when A adopts a typed row while B adds the feed row. `collapseDuplicates` keeps the adopted row first, then the smaller id, so every device agrees. A loser someone worked on stays. `byExternal` uses the same ordering.
+- **An adopted row now follows the bank like any bank row.** It takes the bank's date and description, and keeps its payee, category and source. Before, adoption kept the typed date and the next fetch moved it.
+- **Closed or unlinked accounts.** `PlanPayload` orchestrates an inbox item per linked account and skips both kinds. Reconciling an empty fetch would have deleted every pending row. `Reconcile` returns an empty plan for an unlinked account, avoiding a nil `BankLink` dereference.
+- **Signs are a per-type table** (`tellerSigns`: depository transactions, credit transactions, credit balance), still unverified until the sandbox pass.
+- **Entitlement.** BankFeed requests expose `WorkspaceOwner()`, so the interceptor treats a member's request to a shared workspace like the other owner-scoped calls.
+- **The logging interceptor** logs no request bodies, so the token in `CompleteLink` stays out of logs.
+- **Bridge test.** `TestBankFeedRegisteredOnGRPCBridge` drives Status and StartLink through the real bridge, codec and interceptors.
+- **`RefreshNow` is throttled** to once a minute per login.
+
+The spec now records the design as built: the inbox key held in the dataset, one item per login and the RPC names.
+
 ## 2026-12-13 — Bank feed, step 4b: server service, inbox and poller
 
 **Design change from the spec: one waiting item per bank login.** The spec had an inbox of items, each sealed per member. The implementation instead keeps an import floor on each enrollment:

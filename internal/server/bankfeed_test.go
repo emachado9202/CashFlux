@@ -108,6 +108,7 @@ func newBankFixture(t *testing.T) *bankFixture {
 		owner: mustLocalUser(t, store, "owner"), stranger: mustLocalUser(t, store, "stranger"),
 		now: time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC), ws: backendrpc.BankWorkspace{Workspace: "home"}}
 	f.svc.now = func() time.Time { return f.now }
+	f.svc.async = func(run func()) { run() }
 	if f.keys, err = bankfeed.GenerateInboxKeyPair(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestBankFeedLinksAndSealsTheFirstFetch(t *testing.T) {
 	f := newBankFixture(t)
 	conn := f.link()
 	if conn.EnrollmentID != "enr_1" || conn.Status != bankStatusActive || conn.Institution != "Chase" || len(conn.Accounts) != 1 ||
-		conn.Accounts[0].LastFour != "1234" || !conn.LastSuccessAt.Equal(f.now) {
+		conn.Accounts[0].LastFour != "1234" {
 		t.Fatalf("connection = %+v", conn)
 	}
 	items := f.inbox()
@@ -177,7 +178,7 @@ func TestBankFeedLinksAndSealsTheFirstFetch(t *testing.T) {
 	}
 
 	st, err := f.svc.Status(f.ctx(), backendrpc.BankFeedStatusRequest{BankWorkspace: f.ws})
-	if err != nil || !st.Enabled || !st.HasInboxKey || len(st.Connections) != 1 || st.EnrollmentsUsed != 1 {
+	if err != nil || !st.Enabled || !st.HasInboxKey || len(st.Connections) != 1 || st.EnrollmentsUsed != 1 || !st.Connections[0].LastSuccessAt.Equal(f.now) {
 		t.Fatalf("Status = %+v, %v", st, err)
 	}
 }
@@ -299,6 +300,10 @@ func TestBankFeedKeepsWorkspacesApart(t *testing.T) {
 		f.owner, f.ws.Workspace, f.stranger); err != nil {
 		t.Fatal(err)
 	}
+	if resp, err := f.svc.RefreshNow(authCtx(f.stranger), backendrpc.RefreshBankNowRequest{BankWorkspace: other}); err != nil || resp.Fetched != 0 {
+		t.Fatalf("a refresh right after a fetch = %+v, %v; want it skipped", resp, err)
+	}
+	f.now = f.now.Add(2 * bankRefreshMinGap)
 	if resp, err := f.svc.RefreshNow(authCtx(f.stranger), backendrpc.RefreshBankNowRequest{BankWorkspace: other}); err != nil || resp.Fetched != 1 {
 		t.Fatalf("member refresh = %+v, %v", resp, err)
 	}
@@ -375,5 +380,98 @@ func TestBankFeedWebhook(t *testing.T) {
 	e, _ := f.store.bankEnrollmentByID(context.Background(), "enr_1")
 	if e.Status != bankStatusNeedsSignin || e.StatusReason != "disconnected.credentials_invalid" {
 		t.Fatalf("enrollment after webhook = %+v", e)
+	}
+}
+
+// failingAccounts makes Accounts fail while everything else works.
+type failingAccounts struct{ *fakeTeller }
+
+func (failingAccounts) Accounts(context.Context, string) ([]bankfeed.TellerAccount, error) {
+	return nil, errors.New("bank timed out")
+}
+
+func TestBankFeedKeepsALinkTheBankDidNotAnswer(t *testing.T) {
+	f := newBankFixture(t)
+	f.svc.api = failingAccounts{f.api}
+	conn := f.link()
+	if conn.EnrollmentID != "enr_1" || conn.Status != bankStatusActive {
+		t.Fatalf("connection = %+v", conn)
+	}
+	if token, err := f.store.bankToken(context.Background(), "enr_1", []byte(f.svc.cfg.MasterKey)); err != nil || token != "token_1" {
+		t.Fatalf("token kept = %q, %v", token, err)
+	}
+	f.svc.api = f.api
+	f.now = f.now.Add(5 * time.Hour)
+	f.svc.pollDue(context.Background())
+	if items := f.inbox(); len(items) != 1 || len(items[0].Accounts) != 1 {
+		t.Fatalf("the next fetch did not pick the connection up: %+v", items)
+	}
+}
+
+func TestBankFeedGuardsTellersEnrollmentLimit(t *testing.T) {
+	f := newBankFixture(t)
+	f.svc.cfg.Teller.Env = tellerEnvDevelopment
+	for i := 0; i < tellerDevelopmentLimit-bankLowConnections; i++ {
+		if _, err := f.store.db.Exec(`INSERT INTO bank_enrollments(enrollment_id, owner_user_id, workspace_id, status, created_by, created_at)
+VALUES(?, 'someone', 'w', 'removed', 'someone', '')`, "old_"+string(rune('a'+i%26))+time.Duration(i).String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := func(req backendrpc.StartBankLinkRequest) error {
+		req.BankWorkspace = f.ws
+		_, err := f.svc.StartLink(f.ctx(), req)
+		return err
+	}
+	if err := start(backendrpc.StartBankLinkRequest{}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("near the limit without confirming: %v", err)
+	}
+	if err := start(backendrpc.StartBankLinkRequest{UseLastConnections: true}); err != nil {
+		t.Fatalf("near the limit, confirmed: %v", err)
+	}
+	for i := 0; i < bankLowConnections; i++ {
+		if _, err := f.store.db.Exec(`INSERT INTO bank_enrollments(enrollment_id, owner_user_id, workspace_id, status, created_by, created_at)
+VALUES(?, 'someone', 'w', 'removed', 'someone', '')`, "last_"+time.Duration(i).String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := start(backendrpc.StartBankLinkRequest{UseLastConnections: true}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if err := start(backendrpc.StartBankLinkRequest{RepairEnrollmentID: "missing"}); status.Code(err) != codes.NotFound {
+		t.Fatalf("repairing an unknown login: %v", err)
+	}
+}
+
+func TestBankFeedNewInboxKeyRefetchesAndFullHistoryResets(t *testing.T) {
+	f := newBankFixture(t)
+	f.link()
+	current, _ := f.svc.PullInbox(f.ctx(), backendrpc.PullBankInboxRequest{BankWorkspace: f.ws})
+	if _, err := f.svc.AckInbox(f.ctx(), backendrpc.AckBankInboxRequest{BankWorkspace: f.ws, IDs: []int64{current.Items[0].ID}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A device registers a different key: what waits is resealed for it.
+	f.now = f.now.Add(time.Hour)
+	if f.keys, _ = bankfeed.GenerateInboxKeyPair(); f.keys.Public == nil {
+		t.Fatal("no key")
+	}
+	if _, err := f.svc.SetInboxKey(f.ctx(), backendrpc.SetBankInboxKeyRequest{BankWorkspace: f.ws, PublicKey: f.keys.Public}); err != nil {
+		t.Fatal(err)
+	}
+	items := f.inbox()
+	if len(items) != 1 || items[0].From.IsZero() {
+		t.Fatalf("after a new key = %+v, want one item for the new key from the import floor", items)
+	}
+	st, _ := f.svc.Status(f.ctx(), backendrpc.BankFeedStatusRequest{BankWorkspace: f.ws})
+	if string(st.InboxPublicKey) != string(f.keys.Public) {
+		t.Fatal("Status does not report the key the server seals to")
+	}
+
+	// A newly linked account asks for the whole history again.
+	if resp, err := f.svc.RefreshNow(f.ctx(), backendrpc.RefreshBankNowRequest{BankWorkspace: f.ws, FullHistory: true}); err != nil || resp.Fetched != 1 {
+		t.Fatalf("full-history refresh = %+v, %v", resp, err)
+	}
+	if items := f.inbox(); len(items) != 1 || !items[0].From.IsZero() {
+		t.Fatalf("full-history item = %+v", items)
 	}
 }

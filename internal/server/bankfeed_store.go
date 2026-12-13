@@ -510,6 +510,24 @@ func (s *Store) ackBankInboxItem(ctx context.Context, ownerID, workspaceID strin
 	return true, nil
 }
 
+// clearBankInbox drops a workspace's waiting items, sealed to a key its
+// devices no longer hold.
+func (s *Store) clearBankInbox(ctx context.Context, ownerID, workspaceID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM bank_inbox WHERE owner_user_id = ? AND workspace_id = ?`, ownerID, workspaceID); err != nil {
+		return fmt.Errorf("server store: clear bank inbox: %w", err)
+	}
+	return nil
+}
+
+// resetBankImportFloor makes the next fetch of an enrollment cover the bank's
+// whole history again.
+func (s *Store) resetBankImportFloor(ctx context.Context, enrollmentID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE bank_enrollments SET import_floor = '' WHERE enrollment_id = ?`, enrollmentID); err != nil {
+		return fmt.Errorf("server store: reset bank import floor: %w", err)
+	}
+	return nil
+}
+
 // removeBankEnrollment forgets an enrollment's token, accounts and inbox. The
 // row stays, marked removed, because Teller counts every enrollment ever
 // created against the development limit and the count must survive.

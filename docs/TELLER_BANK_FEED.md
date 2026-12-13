@@ -1,6 +1,6 @@
 # Bank feed through Teller — spec (draft for owner approval)
 
-Status: **draft, 2026-12-13.** Nothing is built until the owner approves this document.
+Status: **approved 2026-12-13**; being built on `agent/teller-bank-feed`. The design notes below record where the build refined the first draft.
 
 ## Goal
 
@@ -26,11 +26,27 @@ keeps that promise for stored data:
 
 - The server talks to Teller, because Teller requires an mTLS client certificate and a browser
   cannot present one.
-- Fetched transactions are **sealed right away** with HPKE (X25519) to the public keys of the
-  workspace's members (`docs/SHARED_WORKSPACES.md`, account key pairs). The server stores only the
-  sealed items, in a **bank inbox**, and cannot read them afterwards.
+- Fetched transactions are **sealed right away** with HPKE (X25519) to the workspace's **inbox key**.
+  - Its public half is registered on the server (`SetInboxKey`).
+  - Its private half is kept in the household's encrypted data, so every household device can open
+    the items. An exported data file therefore holds that private key too. Whoever has the file
+    could open inbox items, but they would also need server access to get any.
+  - The server stores only the sealed items and cannot read them afterwards.
+- **One waiting item per bank login.** Each enrollment keeps an *import floor*:
+  - Every fetch covers `[floor − 10 days, today]`, or the full history while nothing has been
+    imported, and **replaces** the item waiting for that login.
+  - When a device imports an item and acknowledges it, the floor moves to the end of that item's
+    window.
+  - So the newest item always covers everything not yet imported, even if nobody opens the app
+    for weeks.
+  - `RefreshNow{FullHistory}` resets the floor. A device calls it when it links an account after
+    its bank was connected.
 - An unlocked app opens the inbox, writes the rows into the dataset as normal record changes, and
-  acknowledges them. Sync then carries them to every other device.
+  acknowledges them only after its changes have reached the server. Sync then carries them to every
+  other device.
+- If two devices each create an inbox key before they sync, the server reports the key it seals
+  to (`Status.InboxPublicKey`). A device holding a different key registers its own again. The
+  server then drops the items it can no longer open and fetches again from the floor.
 
 **Privacy change to accept:** bank data is in the server's memory in plaintext for the moment of each
 fetch. The Teller access tokens are stored on the server, encrypted under the server master key, as
@@ -128,12 +144,19 @@ device opens and unlocks.
   - `bank_enrollments`: workspace, enrollment id, encrypted token, institution, status, created by,
     `last_polled_at`.
   - `bank_accounts`: Teller account → workspace.
-  - `bank_inbox`: workspace, sealed item per recipient, created at, acknowledged at.
-  - Acknowledged items are purged after 7 days; unacknowledged ones after 60.
-- **RPC `BankFeedService`:** `StartLink`, `CompleteLink`, `ListConnections`, `ListBankAccounts`,
-  `PullInbox`, `AckInbox`, `RefreshNow`, `Disconnect`, `EnrollmentBudget`. Every method goes through
-  the existing auth interceptor and `resolveWorkspaceScope`. Any member with write access to the
-  workspace can link or refresh, so both spouses see and maintain the same connections.
+  - `bank_inbox`: at most one sealed item per enrollment, with the window it covers.
+  - `bank_inbox_keys`, `bank_link_nonces`.
+  - An enrollment is never deleted, only marked `removed` with its token wiped, so the count Teller
+    limits survives.
+- **RPC `cashflux.v2.BankFeed`:**
+  - methods: `Status`, `SetInboxKey`, `StartLink`, `CompleteLink`, `PullInbox`, `AckInbox`,
+    `RefreshNow`, `Disconnect`.
+  - Every method goes through the existing auth interceptor and `resolveWorkspaceScope`.
+  - Any member with write access to the workspace can link or refresh, so both spouses see and
+    maintain the same connections.
+- **The link is stored before the bank is asked anything.** Once Teller creates an enrollment it
+  counts against the limit, so a slow bank must never lose it. The first fetch runs in the
+  background.
 - **Background poller:** a ticker in the server process, like `StartBlobCleanup`.
   - One enrollment at a time.
   - Backs off on 429.
@@ -148,7 +171,8 @@ device opens and unlocks.
 - All development and automated tests run in Teller's **sandbox** (free, unlimited).
 - Repairs always reuse `enrollmentId`.
 - Settings shows "Bank connections used: N of 100".
-- The server refuses to start a new link when fewer than 5 remain, unless the person confirms.
+- The server refuses a new link once the limit is reached, and asks for confirmation when 5 or fewer
+  remain (`StartLink{UseLastConnections}`). A repair (`RepairEnrollmentID`) is always allowed.
 
 ## UI (built last)
 
