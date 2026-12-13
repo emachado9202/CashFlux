@@ -80,7 +80,7 @@ func bankRunApp(t *testing.T) *appstate.App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_chk", LinkedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	link := domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1", ExternalAccountID: "acc_chk", LinkedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 	if err := a.PutAccount(domain.Account{ID: "chk", Name: "Checking", OwnerID: "m1", Scope: domain.ScopeIndividual,
 		Class: domain.ClassAsset, Type: domain.TypeChecking, Currency: "USD", OpeningBalance: money.New(0, "USD"), BankLink: &link}); err != nil {
 		t.Fatal(err)
@@ -89,12 +89,12 @@ func bankRunApp(t *testing.T) *appstate.App {
 }
 
 func bankRunItem(accountID string) bankfeed.InboxPayload {
-	return bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", To: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
-		Accounts: []bankfeed.AccountFetch{{
-			Account: bankfeed.TellerAccount{ID: accountID, Type: "depository", Subtype: "checking", Currency: "USD", Status: "open"},
-			Transactions: []bankfeed.TellerTransaction{{ID: "txn_1", AccountID: accountID, Amount: "-4.50", Date: "2026-12-05",
-				Description: "COFFEE", Status: "posted"}},
-		}}}
+	return bankfeed.InboxPayload{Version: bankfeed.InboxVersion, EnrollmentID: "enr_1", Seq: 1, Full: true,
+		FetchedAt: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
+		Accounts: []bankfeed.BankAccountSnapshot{{AccountID: accountID, Type: "depository", Subtype: "checking",
+			Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}}},
+		Added: []bankfeed.PlaidTransaction{{TransactionID: "txn_1", AccountID: accountID, Amount: "4.50", ISOCurrencyCode: "USD",
+			Date: "2026-12-05", Name: "COFFEE"}}}
 }
 
 func TestBankFeedRun(t *testing.T) {

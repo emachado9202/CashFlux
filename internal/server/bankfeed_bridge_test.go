@@ -45,7 +45,7 @@ func TestBankFeedRegisteredOnGRPCBridge(t *testing.T) {
 	if err := conn.Invoke(ctx, backendrpc.MethodBankFeedStartLink, backendrpc.StartBankLinkRequest{BankWorkspace: ws}, &start, grpccodec.CallOptions()...); err != nil {
 		t.Fatalf("StartLink over bridge: %v", err)
 	}
-	if start.Nonce == "" || start.ApplicationID != "app_test" {
+	if start.SessionID == "" || start.LinkToken == "" {
 		t.Fatalf("StartLink = %+v", start)
 	}
 

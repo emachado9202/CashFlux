@@ -13,7 +13,7 @@ import (
 func TestBankFeedFieldsRoundTripThroughJSON(t *testing.T) {
 	linked := time.Date(2026, 12, 13, 15, 4, 5, 0, time.UTC)
 	acc := Account{ID: "chk", Name: "Checking", BankLink: &BankLink{
-		Provider: BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_1", LinkedAt: linked,
+		Provider: BankProviderPlaid, EnrollmentID: "item_1", ExternalAccountID: "acc_1", LinkedAt: linked,
 	}}
 	raw, err := json.Marshal(acc)
 	if err != nil {
@@ -62,8 +62,8 @@ func TestIsLinkedAndIsFromBank(t *testing.T) {
 		want bool
 	}{
 		{"no link", Account{}, false},
-		{"empty link", Account{BankLink: &BankLink{Provider: BankProviderTeller}}, false},
-		{"linked", Account{BankLink: &BankLink{Provider: BankProviderTeller, ExternalAccountID: "acc_1"}}, true},
+		{"empty link", Account{BankLink: &BankLink{Provider: BankProviderPlaid}}, false},
+		{"linked", Account{BankLink: &BankLink{Provider: BankProviderPlaid, ExternalAccountID: "acc_1"}}, true},
 	} {
 		if got := tc.acc.IsLinked(); got != tc.want {
 			t.Errorf("%s: IsLinked = %v, want %v", tc.name, got, tc.want)
@@ -92,7 +92,7 @@ func TestBankFeedSourceAndProvider(t *testing.T) {
 	if AllTxnSources[len(AllTxnSources)-1] != TxnSourceBankFeed {
 		t.Fatalf("AllTxnSources does not list the bank feed: %v", AllTxnSources)
 	}
-	if !BankProviderTeller.Valid() || !BankProviderPlaid.Valid() || BankProvider("simplefin").Valid() {
+	if !BankProviderPlaid.Valid() || BankProvider("mx").Valid() || BankProvider("simplefin").Valid() {
 		t.Fatal("BankProvider.Valid is wrong")
 	}
 }

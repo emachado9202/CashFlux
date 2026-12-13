@@ -22,9 +22,9 @@ func TestLinkingRefusesABankAccountAlreadyLinked(t *testing.T) {
 		want error
 	}{
 		{"taken by checking", bankChecking, ErrBankAccountLinked},
-		{"no bank account", domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1"}, ErrBankLinkInvalid},
+		{"no bank account", domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1"}, ErrBankLinkInvalid},
 		{"unknown provider", domain.BankLink{Provider: "mx", EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, ErrBankLinkInvalid},
-		{"free", domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, nil},
+		{"free", domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -51,20 +51,20 @@ func TestLinkingRefusesABankAccountAlreadyLinked(t *testing.T) {
 func TestCreateAccountFromBank(t *testing.T) {
 	cases := []struct {
 		name      string
-		acct      bankfeed.TellerAccount
+		acct      bankfeed.BankAccountSnapshot
 		wantType  domain.AccountType
 		wantClass domain.AccountClass
 		wantErr   error
 	}{
-		{"checking", bankfeed.TellerAccount{ID: "acc_1", Name: "Everyday", Type: "depository", Subtype: "checking", Currency: "usd", LastFour: "1234"},
+		{"checking", bankfeed.BankAccountSnapshot{AccountID: "acc_1", Name: "Everyday", Type: "depository", Subtype: "checking", Mask: "1234", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "usd"}},
 			domain.TypeChecking, domain.ClassAsset, nil},
-		{"savings", bankfeed.TellerAccount{ID: "acc_2", Name: "Rainy day", Type: "depository", Subtype: "savings", Currency: "USD", LastFour: "5678"},
+		{"savings", bankfeed.BankAccountSnapshot{AccountID: "acc_2", Name: "Rainy day", Type: "depository", Subtype: "savings", Mask: "5678", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			domain.TypeSavings, domain.ClassAsset, nil},
-		{"credit card", bankfeed.TellerAccount{ID: "acc_3", Name: "Rewards card", Type: "credit", Subtype: "credit_card", Currency: "USD", LastFour: "9012"},
+		{"credit card", bankfeed.BankAccountSnapshot{AccountID: "acc_3", Name: "Rewards card", Type: "credit", Subtype: "credit card", Mask: "9012", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			domain.TypeCreditCard, domain.ClassLiability, nil},
-		{"unknown kind", bankfeed.TellerAccount{ID: "acc_4", Name: "Brokerage", Type: "investment", Currency: "USD"},
+		{"unknown kind", bankfeed.BankAccountSnapshot{AccountID: "acc_4", Name: "Brokerage", Type: "investment", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			"", "", ErrBankAccountType},
-		{"already linked", bankfeed.TellerAccount{ID: "acc_chk", Name: "Again", Type: "depository", Currency: "USD"},
+		{"already linked", bankfeed.BankAccountSnapshot{AccountID: "acc_chk", Name: "Again", Type: "depository", Balances: bankfeed.PlaidBalances{ISOCurrencyCode: "USD"}},
 			"", "", ErrBankAccountLinked},
 	}
 	for _, c := range cases {
@@ -78,11 +78,11 @@ func TestCreateAccountFromBank(t *testing.T) {
 				return
 			}
 			stored, ok, _ := a.Store().GetAccount(ac.ID)
-			if !ok || stored.Type != c.wantType || stored.Class != c.wantClass || stored.Mask != c.acct.LastFour ||
+			if !ok || stored.Type != c.wantType || stored.Class != c.wantClass || stored.Mask != c.acct.Mask ||
 				stored.Institution != "Chase" || stored.Currency != "USD" || stored.Name != c.acct.Name {
 				t.Fatalf("account = %+v", stored)
 			}
-			if !stored.IsLinked() || stored.BankLink.EnrollmentID != "enr_9" || stored.BankLink.ExternalAccountID != c.acct.ID {
+			if !stored.IsLinked() || stored.BankLink.EnrollmentID != "enr_9" || stored.BankLink.ExternalAccountID != c.acct.AccountID {
 				t.Fatalf("link = %+v", stored.BankLink)
 			}
 			if stored.IsLiability() && stored.LiabilitySign != domain.LiabilityNegativeOwed {

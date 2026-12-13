@@ -1,3 +1,25 @@
+## 2026-12-13: Bank feed on Plaid, the switch: server, inbox v2 and Teller removed
+
+The connector and the planner landed additively in the two commits before; this one builds the server part of `docs/BANK_FEED_PLAID.md`, switches the inbox over and removes Teller, so every commit builds.
+
+- **Deliberate deviations from the spec.**
+  - **`EnrollmentID` keeps its name** and now holds Plaid's `item_id`; the server tables keep theirs. The spec said "rename"; renaming would have touched every client file for no behaviour.
+  - **Teller is removed here, not in step 1**, so the two additive commits before this one still built and passed.
+  - **The full flag's column is `is_full`**: `full` is an SQL keyword.
+  - **Migration 25 is rewritten in place** (`CurrentServerSchemaVersion` stays 25). A database that ran the unreleased Teller migration 25 must be recreated; none is in production.
+- **Inbox v2 (`InboxVersion = 2`).** One item per stored poll: `{EnrollmentID, Institution, Seq, Full, FetchedAt, Accounts, Added, Modified, Removed}`. Amounts and balances stay `json.Number`; a missing balance stays missing (`*json.Number`). `PlanPayload` groups rows by account, applies `Full` only to accounts the item lists, and reports unlinked accounts stamped with their login. The closed-account notion is gone: Plaid does not report it.
+- **The server's change stream.**
+  - Each login row holds the Plaid cursor, the last seq and a keyed fingerprint (HMAC under the master key) of its accounts and balances. `appendBankStream` stores the sealed item and moves cursor and seq in one SQL transaction, by compare-and-set on the inbox key, the cursor and the seq: a key change or another fetch in between drops this fetch instead of losing changes.
+  - An item is sealed when the fetch is full, holds changes, or the fingerprint changed. A full item deletes the login's older waiting items. Acknowledging deletes. Pull orders by login, then seq.
+  - Full fetch triggers: no cursor yet, `RefreshNow{FullHistory}`, a new inbox key (which also resets every cursor and drops what waited), or a backlog of more than 200 items or older than 60 days.
+  - A full fetch while Plaid says `NOT_READY` stores nothing, cursor included, so an empty history is never sealed as one.
+  - No inbox key yet: Plaid is not asked at all, so the cursor never moves past changes nobody received.
+- **Link sessions.** `StartLink` creates the link token (update mode with the stored token for a repair, never counted) and a single-use session stored with its repair target. `CompleteLink` reads the session without consuming it; the exchange happens next, and the session is marked used in the same transaction that stores the login, so a failed exchange can be retried and a repeated call answers with the stored login. `/accounts/get` after the link is not fatal; the first fetch runs in the background. Plaid's `client_user_id` is an HMAC of owner and workspace.
+- **Webhook `POST /v1/bankfeed/plaid/webhook`.** Verified first (401 otherwise; 404 while the feed is off). `SYNC_UPDATES_AVAILABLE` fetches now; `ITEM_LOGIN_REQUIRED` marks `needs_signin`; `LOGIN_REPAIRED` reactivates and fetches; `PENDING_DISCONNECT` keeps the login active with a reason; `USER_PERMISSION_REVOKED` removes it (token wiped, still counted). An unknown item answers 200.
+- **Config fix found on the way.** `LoadConfig` set the old provider's settings after `Validate`, so they were never validated at start. The Plaid settings are read before `Validate`, which now refuses inconsistent ones.
+- **Client, mechanical only (steps 4–5 still to do).** `TellerAccount` → `BankAccountSnapshot` across appstate, bankfeedview, screens and app; `bankfeedview.TellerAccount` → `BankAccountFor`; the screen's `CreateAccount` now takes the institution, which the snapshot no longer carries; `completeBankLink` drops its own "is it listed?" retry, since the server is idempotent now. Client tests were moved to v2 payloads; none is skipped.
+- **Logging.** Ids, counts and Plaid error codes only; never tokens, amounts, names or descriptions.
+
 ## 2026-12-13: Bank feed on Plaid, step 2: mapping and the change-stream planner
 
 Additive again: nothing reads it until the switch in step 3.

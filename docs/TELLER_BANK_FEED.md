@@ -2,6 +2,11 @@
 
 Status: **approved 2026-12-13**; being built on `agent/teller-bank-feed`. The design notes below record where the build refined the first draft.
 
+> **Provider superseded (2026-12-13).** Teller closed sign-up, so the feed now uses Plaid; see
+> [`BANK_FEED_PLAID.md`](./BANK_FEED_PLAID.md). Its connector, settings, fetch window, inbox
+> payload and webhook replace the Teller parts of this document. Everything else here still
+> stands.
+
 ## Goal
 
 Each person in the household links a CashFlux account to its real bank account once. From then on, the

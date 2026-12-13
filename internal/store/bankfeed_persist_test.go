@@ -16,9 +16,9 @@ func TestBankFeedFieldsRoundTrip(t *testing.T) {
 	ds := Dataset{
 		Accounts: []domain.Account{{ID: "chk", Name: "Checking", Class: domain.ClassAsset, Type: domain.TypeChecking, Currency: "USD",
 			OpeningBalance: money.New(0, "USD"), BankLink: &domain.BankLink{
-				Provider: domain.BankProviderTeller, EnrollmentID: "enr_1", ExternalAccountID: "acc_1", LinkedAt: linkedAt,
+				Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1", ExternalAccountID: "acc_1", LinkedAt: linkedAt,
 			}}},
-		Transactions: []domain.Transaction{{ID: "bank-teller-txn_1", AccountID: "chk", Date: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
+		Transactions: []domain.Transaction{{ID: "bank-plaid-txn_1", AccountID: "chk", Date: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
 			Desc: "SHELL", Amount: money.New(-3000, "USD"), Source: domain.TxnSourceBankFeed, ExternalID: "txn_1", Pending: true}},
 	}
 	exported, err := Export(ds)
@@ -46,7 +46,7 @@ func TestBankFeedFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("snapshot: %v", err)
 	}
 	link := snap.Accounts[0].BankLink
-	if link == nil || link.ExternalAccountID != "acc_1" || link.EnrollmentID != "enr_1" || !link.LinkedAt.Equal(linkedAt) || link.Provider != domain.BankProviderTeller {
+	if link == nil || link.ExternalAccountID != "acc_1" || link.EnrollmentID != "enr_1" || !link.LinkedAt.Equal(linkedAt) || link.Provider != domain.BankProviderPlaid {
 		t.Fatalf("bank link = %+v", link)
 	}
 	txn := snap.Transactions[0]
@@ -56,7 +56,7 @@ func TestBankFeedFieldsRoundTrip(t *testing.T) {
 }
 
 func TestBankFeedFieldsRoundTripThroughCSV(t *testing.T) {
-	in := []domain.Transaction{{ID: "bank-teller-txn_1", AccountID: "chk", Date: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
+	in := []domain.Transaction{{ID: "bank-plaid-txn_1", AccountID: "chk", Date: time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
 		Desc: "SHELL", Amount: money.New(-3000, "USD"), Source: domain.TxnSourceBankFeed, ExternalID: "txn_1", Pending: true}}
 	data, err := TransactionsToCSV(in)
 	if err != nil {

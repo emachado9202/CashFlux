@@ -74,9 +74,10 @@ type BankFeedService interface {
 	// LinkAccount links an existing account to a bank account.
 	LinkAccount(accountID string, link domain.BankLink) error
 	// CreateAccount adds an account for a bank account and links it.
-	CreateAccount(acct bankfeed.TellerAccount, ownerMemberID string) (domain.Account, error)
+	// institution names the bank the account is held at.
+	CreateAccount(acct bankfeed.BankAccountSnapshot, institution, ownerMemberID string) (domain.Account, error)
 	// LastUnlinked are the bank accounts recent imports found unlinked.
-	LastUnlinked() []bankfeed.TellerAccount
+	LastUnlinked() []bankfeed.BankAccountSnapshot
 	// DriftNotes are the accounts whose balance differs from the bank's.
 	DriftNotes() []bankfeedview.DriftNote
 	// KnownConnections are the bank logins the server last listed, for naming
@@ -292,7 +293,7 @@ func BankConnectionsCard() ui.Node {
 		})
 	}
 	onLink := func(item bankfeedview.UnlinkedAccount, accountID string) {
-		link := domain.BankLink{Provider: domain.BankProviderTeller, EnrollmentID: item.EnrollmentID, ExternalAccountID: item.Account.ID}
+		link := domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: item.EnrollmentID, ExternalAccountID: item.Account.AccountID}
 		if err := svc.LinkAccount(accountID, link); err != nil {
 			uistate.PostNotice(bankLinkError(err), true)
 			return
@@ -301,7 +302,7 @@ func BankConnectionsCard() ui.Node {
 		bump()
 	}
 	onCreate := func(item bankfeedview.UnlinkedAccount, owner string) {
-		ac, err := svc.CreateAccount(item.Account, owner)
+		ac, err := svc.CreateAccount(item.Account, item.Institution, owner)
 		if err != nil {
 			uistate.PostNotice(bankLinkError(err), true)
 			return
@@ -352,7 +353,7 @@ func BankConnectionsCard() ui.Node {
 			If(len(unlinked) > 0, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked"),
 				H4(css.Class(tw.FontSM, tw.FontSemibold), uistate.T("bankfeed.unlinkedTitle")),
 				P(css.Class(tw.FontSM, tw.TextDim), uistate.T("bankfeed.unlinkedIntro")),
-				Div(css.Class("setting-rows"), MapKeyed(unlinked, func(u bankfeedview.UnlinkedAccount) any { return u.Account.ID }, func(u bankfeedview.UnlinkedAccount) ui.Node {
+				Div(css.Class("setting-rows"), MapKeyed(unlinked, func(u bankfeedview.UnlinkedAccount) any { return u.Account.AccountID }, func(u bankfeedview.UnlinkedAccount) ui.Node {
 					return ui.CreateElement(bankUnlinkedRow, bankUnlinkedRowProps{Item: u, Candidates: bankfeedview.LinkCandidates(u.Account, accounts, base),
 						Members: members, CanEdit: canEdit, OnLink: onLink, OnCreate: onCreate})
 				})),
@@ -398,7 +399,7 @@ func bankConnectionRow(p bankConnectionRowProps) ui.Node {
 	}
 	labels := make([]string, 0, len(p.Conn.Accounts))
 	for _, b := range p.Conn.Accounts {
-		labels = append(labels, phraseText(bankfeedview.BankAccountLabel(bankfeedview.TellerAccount(b, p.Conn))))
+		labels = append(labels, phraseText(bankfeedview.BankAccountLabel(bankfeedview.BankAccountFor(b, p.Conn))))
 	}
 	var meta ui.Node
 	if len(labels) > 0 {
@@ -458,15 +459,15 @@ func bankUnlinkedRow(p bankUnlinkedRowProps) ui.Node {
 	if len(p.Candidates) > 0 {
 		linkControls = Div(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, "flex-wrap"),
 			uiw.SelectInput(uiw.SelectInputProps{Options: options, Selected: selected, OnChange: func(v string) { choice.Set(v) },
-				AriaLabel: uistate.T("bankfeed.linkToAria", title), TestID: "bank-link-pick-" + p.Item.Account.ID}),
-			uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.linkButton"), Class: "btn-sm", TestID: "bank-link-" + p.Item.Account.ID,
+				AriaLabel: uistate.T("bankfeed.linkToAria", title), TestID: "bank-link-pick-" + p.Item.Account.AccountID}),
+			uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.linkButton"), Class: "btn-sm", TestID: "bank-link-" + p.Item.Account.AccountID,
 				AriaLabel: uistate.T("bankfeed.linkToAria", title), Disabled: !p.CanEdit || !valid,
 				OnClick: func() { p.OnLink(p.Item, choice.Get()) }}),
 		)
 	} else {
-		linkControls = Span(css.Class(tw.FontXS, tw.TextDim), uistate.T("bankfeed.noCandidates", strings.ToUpper(p.Item.Account.Currency)))
+		linkControls = Span(css.Class(tw.FontXS, tw.TextDim), uistate.T("bankfeed.noCandidates", strings.ToUpper(p.Item.Account.Currency())))
 	}
-	return Div(css.Class("bank-unlinked-row", tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked-"+p.Item.Account.ID),
+	return Div(css.Class("bank-unlinked-row", tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked-"+p.Item.Account.AccountID),
 		Div(css.Class(tw.FontMD, tw.FontSemibold), title),
 		Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
 			Span(css.Class(tw.FontSM), linkLabel),
@@ -474,8 +475,8 @@ func bankUnlinkedRow(p bankUnlinkedRowProps) ui.Node {
 		),
 		Div(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, "flex-wrap"),
 			uiw.SelectInput(uiw.SelectInputProps{Options: ownerSelectOptions(p.Members, owner.Get()), Selected: owner.Get(),
-				OnChange: func(v string) { owner.Set(v) }, AriaLabel: uistate.T("bankfeed.ownerAria", title), TestID: "bank-owner-" + p.Item.Account.ID}),
-			uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.addNew"), Class: "btn-sm", TestID: "bank-create-" + p.Item.Account.ID,
+				OnChange: func(v string) { owner.Set(v) }, AriaLabel: uistate.T("bankfeed.ownerAria", title), TestID: "bank-owner-" + p.Item.Account.AccountID}),
+			uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.addNew"), Class: "btn-sm", TestID: "bank-create-" + p.Item.Account.AccountID,
 				AriaLabel: uistate.T("bankfeed.addNewAria", title), Disabled: !p.CanEdit,
 				OnClick: func() { p.OnCreate(p.Item, owner.Get()) }}),
 		),

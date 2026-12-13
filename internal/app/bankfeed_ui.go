@@ -37,7 +37,7 @@ var _ screens.BankFeedService = bankFeedUI{}
 var bankFeedRecent struct {
 	mu       sync.Mutex
 	app      *appstate.App
-	unlinked []bankfeed.TellerAccount
+	unlinked []bankfeed.BankAccountSnapshot
 	drift    []bankfeedview.DriftNote
 	conns    []backendrpc.BankConnection
 }
@@ -66,11 +66,11 @@ func recordBankImports(app *appstate.App, imports []appstate.BankImportResult) {
 	bankFeedRecent.drift = bankfeedview.MergeDrift(bankFeedRecent.drift, fresh, imports)
 }
 
-func (bankFeedUI) LastUnlinked() []bankfeed.TellerAccount {
+func (bankFeedUI) LastUnlinked() []bankfeed.BankAccountSnapshot {
 	bankFeedRecent.mu.Lock()
 	defer bankFeedRecent.mu.Unlock()
 	bankRecentForLocked(appstate.Default)
-	return append([]bankfeed.TellerAccount(nil), bankFeedRecent.unlinked...)
+	return append([]bankfeed.BankAccountSnapshot(nil), bankFeedRecent.unlinked...)
 }
 
 func (bankFeedUI) DriftNotes() []bankfeedview.DriftNote {
@@ -150,8 +150,8 @@ func (bankFeedUI) LinkAccount(accountID string, link domain.BankLink) error {
 	return LinkBankAccount(accountID, link)
 }
 
-func (bankFeedUI) CreateAccount(acct bankfeed.TellerAccount, ownerMemberID string) (domain.Account, error) {
-	return CreateAccountFromBank(acct, acct.EnrollmentID, acct.Institution.Name, ownerMemberID)
+func (bankFeedUI) CreateAccount(acct bankfeed.BankAccountSnapshot, institution, ownerMemberID string) (domain.Account, error) {
+	return CreateAccountFromBank(acct, acct.EnrollmentID, institution, ownerMemberID)
 }
 
 // rpcCode is the status code of a server error, or "".
@@ -235,9 +235,9 @@ func logBankConnect(msg string, err error) {
 }
 
 // completeBankLink stores the new login on the server and fetches it. A call
-// the network lost is tried again with the same answer: the server uses up the
-// session only once it has it, and losing the answer would cost one of the
-// server's limited bank connections.
+// the network lost is tried again with the same session: the server answers a
+// session it already completed with the login it made, so a lost answer never
+// costs one of the server's limited bank connections.
 func completeBankLink(req backendrpc.CompleteBankLinkRequest) screens.BankConnectResult {
 	result := screens.BankConnectResult{Outcome: screens.BankConnectFailed, Institution: req.Institution}
 	var err error
@@ -256,39 +256,17 @@ func completeBankLink(req backendrpc.CompleteBankLinkRequest) screens.BankConnec
 			}
 			break
 		}
-		code := rpcCode(err)
-		if code == "PermissionDenied" || code == "InvalidArgument" {
-			// A retry after a reply the network lost finds the session used:
-			// the login is stored if the server lists it.
-			if attempt > 0 && bankLoginListed(req.BankWorkspace, req.EnrollmentID) {
-				result.Outcome, err = screens.BankConnected, nil
-			}
+		if code := rpcCode(err); code == "PermissionDenied" || code == "InvalidArgument" || code == "NotFound" {
 			break
 		}
 	}
 	if err != nil {
 		if app := appstate.Default; app != nil {
-			app.Log().Warn("bank connection could not be completed", "enrollment", req.EnrollmentID, "err", err)
+			app.Log().Warn("bank connection could not be completed", "err", err)
 		}
 	}
 	if result.Outcome == screens.BankConnected {
 		RefreshBankNow()
 	}
 	return result
-}
-
-// bankLoginListed reports whether the server lists the bank login.
-func bankLoginListed(ws backendrpc.BankWorkspace, enrollmentID string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	st, err := bankFeedRPC{}.Status(ctx, backendrpc.BankFeedStatusRequest{BankWorkspace: ws})
-	if err != nil {
-		return false
-	}
-	for _, c := range st.Connections {
-		if c.EnrollmentID == enrollmentID {
-			return true
-		}
-	}
-	return false
 }

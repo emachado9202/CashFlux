@@ -16,59 +16,48 @@ import (
 // either date.
 const MatchWindowDays = 3
 
-// Fetch is one fetch of one bank account.
-type Fetch struct {
-	// Account is the linked CashFlux account.
-	Account domain.Account
-	// Incoming are the fetched rows, already mapped with MapTransaction.
-	Incoming []Mapped
-	// From and To bound the days the fetch covered, inclusive. A pending bank row
-	// dated inside them that the bank no longer returns has been dropped by the
-	// bank. A zero From means the fetch was the account's full history.
-	From, To time.Time
-}
-
-// Update is an existing row rewritten by the fetch.
+// Update is an existing row rewritten by an inbox item.
 type Update struct {
 	Before, After domain.Transaction
 	// Adopted is true when the row was already in the ledger (typed by hand or
 	// imported from a file) and the bank row was recognised as the same purchase:
 	// it keeps its id and gains the bank's id.
 	Adopted bool
-	// Detached is true when the bank dropped the pending row a ledger row had
+	// Detached is true when the bank removed the bank row a ledger row had
 	// adopted: the row stays, as the person's own again.
 	Detached bool
 }
 
 // Replace is a pending bank row the bank reissued under a new id when it
-// posted. The old row is deleted and the new one added with everything the
-// household had added to the old one (category, payee, note, tags, members).
+// posted, usually because Plaid's posted row names it as its
+// pending_transaction_id. The old row is deleted and the new one added with
+// everything the household had added to the old one (category, payee, note,
+// tags, splits, members, attachments, review).
 type Replace struct {
 	Old domain.Transaction
 	New Mapped
 }
 
-// Plan is what one fetch changes in the ledger. Applying it is the caller's job,
+// Plan is what one inbox item changes on one account. Applying it is the caller's job,
 // as one commit, so it syncs as ordinary record changes.
 type Plan struct {
 	// Add are bank rows the ledger does not have. They have no category yet.
 	Add []Mapped
 	// Update are rows whose bank-owned fields changed, rows adopted as bank rows,
-	// and adopted rows released because the bank dropped them.
+	// and adopted rows released because the bank removed them.
 	Update []Update
 	// Replace are pending rows the bank reissued under a new id.
 	Replace []Replace
-	// Delete are pending bank rows the bank dropped.
+	// Delete are bank rows the bank removed.
 	Delete []domain.Transaction
-	// Keep are pending bank rows the bank dropped but someone has worked on (a
-	// note, tags, a split, an attachment, a review). They stay, for a person to
-	// decide.
+	// Keep are bank rows the bank removed but someone has worked on (a note, a
+	// split, an attachment). They stay, for a person to decide.
 	Keep []domain.Transaction
 	// Duplicates are rows deleted because another row already holds the same
 	// bank transaction: two devices that imported before syncing can each have
 	// written one.
 	Duplicates []domain.Transaction
-	// Unchanged counts fetched rows the ledger already had exactly.
+	// Unchanged counts rows in the item the ledger already had exactly.
 	Unchanged int
 }
 
@@ -78,70 +67,131 @@ func (p Plan) Empty() bool {
 		len(p.Keep) == 0 && len(p.Duplicates) == 0
 }
 
-// Reconcile decides what a fetch changes, given the account's rows already in
-// the ledger. It is deterministic: the same fetch and ledger give the same plan
-// on every device, which keeps two devices that import the same fetch from
-// writing different records.
+// Changes is what one inbox item says about one linked account: Plaid's
+// change stream, already mapped.
+type Changes struct {
+	// Account is the linked CashFlux account.
+	Account domain.Account
+	// Upserts are the item's added and modified rows on the account, mapped
+	// with MapPlaidTransaction. Both mean "the bank holds this row now"; the
+	// ledger may or may not have it yet.
+	Upserts []Mapped
+	// Removed are the bank's ids of rows the bank removed from the account.
+	Removed []string
+	// Full is true when the item is the bank's whole current history (a sync
+	// from an empty cursor) rather than the changes since the last item.
+	Full bool
+}
+
+// PlanChanges decides what one item changes on one account, given the rows
+// already in the ledger. It is deterministic: the same item and ledger give
+// the same plan on every device, and applying an item twice changes nothing
+// the second time.
 //
-// Each fetched row is matched, in order:
+// Each upserted row is matched, in order:
 //  1. by the bank's id, to the bank row already holding it. Its bank-owned
 //     fields (amount, date, description, pending) follow the bank; the
-//     household's own edits (category, payee, note, tags, splits) are kept.
-//  2. to a pending row the bank dropped in this fetch, with the same payee and a
-//     date within MatchWindowDays: the bank reissued it under a new id when it
-//     posted, often with a new amount (a tip). The household's edits carry over.
-//  3. by content, to one row the bank did not write (same amount and payee, a
-//     date within MatchWindowDays). It keeps its id, its source and the
-//     household's edits, gains the bank's id, and from then on follows the bank
-//     like any bank row, so history imported from a file or typed by hand is
-//     not counted twice.
-//  4. otherwise it is added.
+//     household's own edits (category, payee, note, tags, splits, members,
+//     attachments, reviewed) are kept.
+//  2. when it is a posted row naming the pending row it replaces
+//     (ReplacesPending), to that pending row; these links are settled before
+//     any other row is matched. The posted row takes over with
+//     everything the household added. The new record id is the posted
+//     row's, unless the pending row was a ledger row that had adopted the
+//     bank's id, which keeps its own.
+//  3. to a pending row the bank removed in this item, with the same payee and
+//     a date within MatchWindowDays, for banks that do not link the two.
+//  4. by content, to one row the bank did not write (same amount and payee, a
+//     date within MatchWindowDays, not a balance checkpoint). It keeps its
+//     id, its source and the household's edits and gains the bank's id, so
+//     history imported from a file or typed by hand is not counted twice.
+//  5. otherwise it is added.
 //
-// Any other pending row inside the fetched days that the bank no longer returns
-// is deleted, or kept for review when someone has worked on it. A dropped row
-// that had adopted a ledger row releases it instead.
-func Reconcile(f Fetch, existing []domain.Transaction) Plan {
+// A removed row is deleted, or kept for review when someone has worked on it
+// (a note, a split, an attachment). A removed row that had adopted a ledger
+// row releases it instead. A removed id the ledger never had changes nothing.
+//
+// A Full item also removes every bank row on the account that it does not
+// hold, but only rows dated on or after the oldest row it holds for the
+// account: Plaid prepares a login's history in stages and keeps a limited
+// window, so a short or empty full set must never read as older rows gone.
+func PlanChanges(c Changes, existing []domain.Transaction) Plan {
 	var plan Plan
-	if !f.Account.IsLinked() {
+	if !c.Account.IsLinked() {
 		return plan
 	}
-	existing, plan.Duplicates = collapseDuplicates(f.Account, existing)
-	incoming := sortedMapped(f.Incoming)
-	fetched := map[string]bool{}
-	for _, m := range incoming {
-		fetched[m.Transaction.ExternalID] = true
+	acc := c.Account
+	existing, plan.Duplicates = collapseDuplicates(acc, existing)
+
+	upserts := latestByExternalID(c.Upserts)
+	held := map[string]bool{}
+	for _, m := range upserts {
+		held[m.Transaction.ExternalID] = true
 	}
 
 	byExternal := map[string]domain.Transaction{}
-	var candidates, dropped []domain.Transaction
+	var candidates []domain.Transaction
 	for _, t := range existing {
-		if t.AccountID != f.Account.ID {
+		if t.AccountID != acc.ID {
 			continue
 		}
-		switch {
-		case t.ExternalID == "":
+		if t.ExternalID == "" {
 			if !t.IsBalanceCheckpoint() {
 				candidates = append(candidates, t)
 			}
-		case !fetched[t.ExternalID] && t.Pending && covers(f, t.Date):
-			dropped = append(dropped, t)
-		default:
-			if cur, ok := byExternal[t.ExternalID]; !ok || survivesOver(t, cur, f.Account) {
-				byExternal[t.ExternalID] = t
-			}
+			continue
+		}
+		if cur, ok := byExternal[t.ExternalID]; !ok || survivesOver(t, cur, acc) {
+			byExternal[t.ExternalID] = t
 		}
 	}
 	sortTransactions(candidates)
-	sortTransactions(dropped)
 
-	seen := map[string]bool{}
+	removed := map[string]bool{}
+	for _, id := range c.Removed {
+		if !held[id] {
+			removed[id] = true
+		}
+	}
+	if c.Full {
+		if oldest, ok := oldestDate(upserts); ok {
+			for ext, t := range byExternal {
+				if !held[ext] && !t.Date.Before(oldest) {
+					removed[ext] = true
+				}
+			}
+		}
+	}
+	var gone, gonePending []domain.Transaction
+	for ext := range removed {
+		if t, ok := byExternal[ext]; ok {
+			gone = append(gone, t)
+			if t.Pending {
+				gonePending = append(gonePending, t)
+			}
+		}
+	}
+	sortTransactions(gone)
+	sortTransactions(gonePending)
+
+	// Explicit pending links go first, so a guess for another row can never
+	// take a pending row the bank says a posted row replaces.
 	taken := map[string]bool{}
-	for _, m := range incoming {
-		in := m.Transaction
-		if seen[in.ExternalID] {
+	done := map[string]bool{}
+	for _, m := range upserts {
+		if _, ok := byExternal[m.Transaction.ExternalID]; ok {
 			continue
 		}
-		seen[in.ExternalID] = true
+		if old, ok := replacedPending(m, byExternal, held, taken); ok {
+			plan.takeOver(old, m, acc, taken)
+			done[m.Transaction.ExternalID] = true
+		}
+	}
+	for _, m := range upserts {
+		in := m.Transaction
+		if done[in.ExternalID] {
+			continue
+		}
 		if cur, ok := byExternal[in.ExternalID]; ok {
 			after := followBank(cur, in)
 			if sameBankFields(cur, after) {
@@ -151,16 +201,8 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 			plan.Update = append(plan.Update, Update{Before: cur, After: after})
 			continue
 		}
-		if old, ok := match(in, dropped, taken, false); ok {
-			taken[old.ID] = true
-			after := followBank(old, in)
-			after.ExternalID = in.ExternalID
-			if !wasAdopted(old, f.Account) {
-				after.ID = in.ID
-				plan.Replace = append(plan.Replace, Replace{Old: old, New: Mapped{Transaction: after, CategoryHint: m.CategoryHint}})
-				continue
-			}
-			plan.Update = append(plan.Update, Update{Before: old, After: after, Adopted: true})
+		if old, ok := match(in, gonePending, taken, false); ok {
+			plan.takeOver(old, m, acc, taken)
 			continue
 		}
 		if cur, ok := match(in, candidates, taken, true); ok {
@@ -173,10 +215,10 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 		plan.Add = append(plan.Add, m)
 	}
 
-	for _, cur := range dropped {
+	for _, cur := range gone {
 		switch {
 		case taken[cur.ID]:
-		case wasAdopted(cur, f.Account):
+		case wasAdopted(cur, acc):
 			after := cur
 			after.ExternalID, after.Pending = "", false
 			plan.Update = append(plan.Update, Update{Before: cur, After: after, Detached: true})
@@ -187,6 +229,63 @@ func Reconcile(f Fetch, existing []domain.Transaction) Plan {
 		}
 	}
 	return plan
+}
+
+// replacedPending finds the pending row m names as the one it replaces, when
+// the ledger holds it, the bank no longer does, and nothing took it yet.
+func replacedPending(m Mapped, byExternal map[string]domain.Transaction, held, taken map[string]bool) (domain.Transaction, bool) {
+	if m.ReplacesPending == "" || held[m.ReplacesPending] {
+		return domain.Transaction{}, false
+	}
+	old, ok := byExternal[m.ReplacesPending]
+	if !ok || taken[old.ID] {
+		return domain.Transaction{}, false
+	}
+	return old, true
+}
+
+// takeOver records the posted row m taking over the pending row old, with
+// everything the household added to it.
+func (p *Plan) takeOver(old domain.Transaction, m Mapped, acc domain.Account, taken map[string]bool) {
+	taken[old.ID] = true
+	in := m.Transaction
+	after := followBank(old, in)
+	after.ExternalID = in.ExternalID
+	if wasAdopted(old, acc) {
+		p.Update = append(p.Update, Update{Before: old, After: after, Adopted: true})
+		return
+	}
+	after.ID = in.ID
+	p.Replace = append(p.Replace, Replace{Old: old, New: Mapped{Transaction: after, CategoryHint: m.CategoryHint}})
+}
+
+// latestByExternalID keeps the last word on each bank id (a modification
+// listed after the addition) and sorts the result by date, then id.
+func latestByExternalID(in []Mapped) []Mapped {
+	last := map[string]int{}
+	for i, m := range in {
+		last[m.Transaction.ExternalID] = i
+	}
+	out := make([]Mapped, 0, len(last))
+	for i, m := range in {
+		if last[m.Transaction.ExternalID] == i {
+			out = append(out, m)
+		}
+	}
+	return sortedMapped(out)
+}
+
+func oldestDate(ms []Mapped) (time.Time, bool) {
+	if len(ms) == 0 {
+		return time.Time{}, false
+	}
+	oldest := ms[0].Transaction.Date
+	for _, m := range ms[1:] {
+		if m.Transaction.Date.Before(oldest) {
+			oldest = m.Transaction.Date
+		}
+	}
+	return oldest, true
 }
 
 // collapseDuplicates keeps one row per bank transaction on acc and returns the
@@ -301,13 +400,6 @@ func sameName(names []string, others ...string) bool {
 // drops, and leave two copies of a bank transaction after a sync.
 func workedOn(t domain.Transaction) bool {
 	return t.Note != "" || len(t.Splits) > 0 || len(t.Attachments) > 0
-}
-
-func covers(f Fetch, day time.Time) bool {
-	if !f.To.IsZero() && day.After(f.To) {
-		return false
-	}
-	return f.From.IsZero() || !day.Before(f.From)
 }
 
 func dayGap(a, b time.Time) int {

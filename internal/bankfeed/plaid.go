@@ -169,3 +169,11 @@ func currencyCode(iso, unofficial string) string {
 	}
 	return strings.ToUpper(strings.TrimSpace(unofficial))
 }
+
+func parseDay(s string) (time.Time, error) {
+	d, err := time.Parse(time.DateOnly, strings.TrimSpace(s))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bankfeed: date %q: %w", s, err)
+	}
+	return d, nil
+}

@@ -17,12 +17,14 @@ func TestInboxSealsForTheHouseholdOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger := "120.50"
-	payload := InboxPayload{EnrollmentID: "enr_1", Institution: "Chase", To: time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC),
+	current := json.Number("120.50")
+	payload := InboxPayload{EnrollmentID: "item_1", Institution: "Chase", Seq: 7, Full: true,
 		FetchedAt: time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC),
-		Accounts: []AccountFetch{{Account: TellerAccount{ID: "acc_1", Type: "depository"},
-			Transactions: []TellerTransaction{{ID: "txn_1", AccountID: "acc_1", Amount: "-1.00", Date: "2026-12-12", Status: "posted"}},
-			Balance:      &TellerBalance{AccountID: "acc_1", Ledger: &ledger}}}}
+		Accounts: []BankAccountSnapshot{{AccountID: "acc_1", Type: PlaidTypeDepository, Mask: "0000",
+			Balances: PlaidBalances{Current: &current, ISOCurrencyCode: "USD"}}},
+		Added:    []PlaidTransaction{{TransactionID: "t1", AccountID: "acc_1", Amount: "1.00", Date: "2026-12-12", Name: "X"}},
+		Modified: []PlaidTransaction{{TransactionID: "t2", AccountID: "acc_1", Amount: "-2.50", Date: "2026-12-11", Pending: true}},
+		Removed:  []RemovedTransaction{{TransactionID: "t0", AccountID: "acc_1"}}}
 	enc, ct, err := SealInbox(keys.Public, "u1", "ws1", payload)
 	if err != nil {
 		t.Fatal(err)

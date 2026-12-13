@@ -110,7 +110,7 @@ func LinkBankAccount(accountID string, link domain.BankLink) error {
 // CreateAccountFromBank creates and links an account for a bank account
 // (appstate.App.CreateAccountFromBank) and fetches its whole history when the
 // server may already have imported past it.
-func CreateAccountFromBank(acct bankfeed.TellerAccount, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
+func CreateAccountFromBank(acct bankfeed.BankAccountSnapshot, enrollmentID, institution, ownerMemberID string) (domain.Account, error) {
 	app := appstate.Default
 	if app == nil {
 		return domain.Account{}, appstate.ErrDurabilityUnavailable

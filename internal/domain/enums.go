@@ -587,7 +587,7 @@ const (
 	// TxnSourceAssistant is a row created by the in-app AI assistant (chat agent).
 	TxnSourceAssistant TxnSource = "assistant"
 	// TxnSourceBankFeed is a row fetched from the bank through a bank feed
-	// (docs/TELLER_BANK_FEED.md). It is booked in the account's own sign.
+	// (docs/BANK_FEED_PLAID.md). It is booked in the account's own sign.
 	TxnSourceBankFeed TxnSource = "bank_feed"
 )
 

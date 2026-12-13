@@ -192,15 +192,15 @@ func RefusalFor(code string) StartRefusal {
 type UnlinkedAccount struct {
 	EnrollmentID string
 	Institution  string
-	Account      bankfeed.TellerAccount
+	Account      bankfeed.BankAccountSnapshot
 }
 
 // Unlinked lists the bank accounts that still need a CashFlux account: the
 // accounts the server lists for each connection plus the ones the last import
-// reported (fromImport), minus closed accounts and the ones an account in the
+// reported (fromImport), minus the ones an account in the
 // dataset already links. Accounts of a login the server no longer lists are
 // left out: linking them would feed nothing. Sorted by bank, then name.
-func Unlinked(conns []backendrpc.BankConnection, fromImport []bankfeed.TellerAccount, accounts []domain.Account) []UnlinkedAccount {
+func Unlinked(conns []backendrpc.BankConnection, fromImport []bankfeed.BankAccountSnapshot, accounts []domain.Account) []UnlinkedAccount {
 	linked := map[string]bool{}
 	for _, a := range accounts {
 		if a.IsLinked() {
@@ -210,15 +210,12 @@ func Unlinked(conns []backendrpc.BankConnection, fromImport []bankfeed.TellerAcc
 	institutions := map[string]string{}
 	seen := map[string]bool{}
 	var out []UnlinkedAccount
-	add := func(enrollmentID, institution string, acct bankfeed.TellerAccount) {
-		if acct.ID == "" || seen[acct.ID] || linked[acct.ID] || acct.Status == "closed" {
+	add := func(enrollmentID, institution string, acct bankfeed.BankAccountSnapshot) {
+		if acct.AccountID == "" || seen[acct.AccountID] || linked[acct.AccountID] {
 			return
 		}
-		seen[acct.ID] = true
+		seen[acct.AccountID] = true
 		acct.EnrollmentID = enrollmentID
-		if acct.Institution.Name == "" {
-			acct.Institution.Name = institution
-		}
 		out = append(out, UnlinkedAccount{EnrollmentID: enrollmentID, Institution: institution, Account: acct})
 	}
 	for _, c := range conns {
@@ -227,16 +224,13 @@ func Unlinked(conns []backendrpc.BankConnection, fromImport []bankfeed.TellerAcc
 		}
 		institutions[c.EnrollmentID] = c.Institution
 		for _, b := range c.Accounts {
-			add(c.EnrollmentID, c.Institution, TellerAccount(b, c))
+			add(c.EnrollmentID, c.Institution, BankAccountFor(b, c))
 		}
 	}
 	for _, acct := range fromImport {
 		institution, ok := institutions[acct.EnrollmentID]
 		if !ok {
 			continue
-		}
-		if acct.Institution.Name != "" {
-			institution = acct.Institution.Name
 		}
 		add(acct.EnrollmentID, institution, acct)
 	}
@@ -247,18 +241,18 @@ func Unlinked(conns []backendrpc.BankConnection, fromImport []bankfeed.TellerAcc
 		if out[i].Account.Name != out[j].Account.Name {
 			return out[i].Account.Name < out[j].Account.Name
 		}
-		return out[i].Account.ID < out[j].Account.ID
+		return out[i].Account.AccountID < out[j].Account.AccountID
 	})
 	return out
 }
 
-// TellerAccount turns an account the server lists for a connection into the
-// bank account appstate.CreateAccountFromBank takes.
-func TellerAccount(b backendrpc.BankAccount, c backendrpc.BankConnection) bankfeed.TellerAccount {
-	return bankfeed.TellerAccount{
-		ID: b.AccountID, EnrollmentID: c.EnrollmentID, Name: b.Name, Type: b.Type, Subtype: b.Subtype,
-		Currency: b.Currency, LastFour: b.LastFour, Status: b.Status,
-		Institution: bankfeed.TellerInstitution{Name: c.Institution},
+// BankAccountFor turns an account the server lists for a connection into the
+// bank account appstate.CreateAccountFromBank takes. It carries no balance:
+// the first import brings that.
+func BankAccountFor(b backendrpc.BankAccount, c backendrpc.BankConnection) bankfeed.BankAccountSnapshot {
+	return bankfeed.BankAccountSnapshot{
+		AccountID: b.AccountID, EnrollmentID: c.EnrollmentID, Name: b.Name, Type: b.Type, Subtype: b.Subtype,
+		Mask: b.LastFour, Balances: bankfeed.PlaidBalances{ISOCurrencyCode: b.Currency},
 	}
 }
 
@@ -266,8 +260,8 @@ func TellerAccount(b backendrpc.BankAccount, c backendrpc.BankConnection) bankfe
 // that are not archived, not linked already, and kept in the bank account's
 // currency. An account stored without a currency counts as the household's
 // base currency. Sorted by name.
-func LinkCandidates(bank bankfeed.TellerAccount, accounts []domain.Account, baseCurrency string) []domain.Account {
-	want := strings.ToUpper(strings.TrimSpace(bank.Currency))
+func LinkCandidates(bank bankfeed.BankAccountSnapshot, accounts []domain.Account, baseCurrency string) []domain.Account {
+	want := bank.Currency()
 	base := strings.ToUpper(strings.TrimSpace(baseCurrency))
 	var out []domain.Account
 	for _, a := range accounts {
@@ -293,12 +287,12 @@ func LinkCandidates(bank bankfeed.TellerAccount, accounts []domain.Account, base
 }
 
 // BankAccountLabel names a bank account in a list: "Checking ··1234".
-func BankAccountLabel(acct bankfeed.TellerAccount) Phrase {
+func BankAccountLabel(acct bankfeed.BankAccountSnapshot) Phrase {
 	name := strings.TrimSpace(acct.Name)
 	if name == "" {
 		name = strings.TrimSpace(acct.Subtype)
 	}
-	if digits := strings.TrimSpace(acct.LastFour); digits != "" {
+	if digits := strings.TrimSpace(acct.Mask); digits != "" {
 		return phrase("bankfeed.accountWithDigits", name, digits)
 	}
 	return phrase("bankfeed.account", name)
@@ -354,7 +348,7 @@ func Summarize(results []appstate.BankImportResult) ImportSummary {
 		s.Added += r.Added()
 		s.Categorized += r.Categorized()
 		for _, u := range r.Unlinked {
-			unlinked[u.ID] = true
+			unlinked[u.AccountID] = true
 		}
 	}
 	s.Unlinked = len(unlinked)
@@ -486,18 +480,18 @@ func MergeDrift(prev, fresh []DriftNote, results []appstate.BankImportResult) []
 // MergeUnlinked keeps the bank accounts the imports reported as unlinked: the
 // bank logins a pass covered take that pass's list, and every other login
 // keeps its earlier one. Duplicates are dropped.
-func MergeUnlinked(prev []bankfeed.TellerAccount, results []appstate.BankImportResult) []bankfeed.TellerAccount {
+func MergeUnlinked(prev []bankfeed.BankAccountSnapshot, results []appstate.BankImportResult) []bankfeed.BankAccountSnapshot {
 	covered := map[string]bool{}
 	for _, r := range results {
 		covered[r.EnrollmentID] = true
 	}
 	seen := map[string]bool{}
-	var out []bankfeed.TellerAccount
-	keep := func(a bankfeed.TellerAccount) {
-		if a.ID == "" || seen[a.ID] {
+	var out []bankfeed.BankAccountSnapshot
+	keep := func(a bankfeed.BankAccountSnapshot) {
+		if a.AccountID == "" || seen[a.AccountID] {
 			return
 		}
-		seen[a.ID] = true
+		seen[a.AccountID] = true
 		out = append(out, a)
 	}
 	for _, a := range prev {

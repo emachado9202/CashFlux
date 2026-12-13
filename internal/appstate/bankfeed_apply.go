@@ -54,9 +54,7 @@ type BankImportResult struct {
 	// Accounts has one entry per linked account the item covered, by account id.
 	Accounts []BankAccountImport
 	// Unlinked are bank accounts in the item no CashFlux account is linked to.
-	Unlinked []bankfeed.TellerAccount
-	// Closed are bank accounts the bank reports closed; nothing changed on them.
-	Closed []bankfeed.TellerAccount
+	Unlinked []bankfeed.BankAccountSnapshot
 	// WorkflowsNotRun counts enabled "transaction added" workflows that need
 	// more than the row itself (dataset-wide figures, or a task that resolves
 	// itself) and so did not run on bank rows.
@@ -106,7 +104,7 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 		return result, fmt.Errorf("appstate: bank import: read transactions: %w", err)
 	}
 	plan := bankfeed.PlanPayload(p, accounts, txns)
-	result.Unlinked, result.Closed = plan.Unlinked, plan.Closed
+	result.Unlinked = plan.Unlinked
 	stored, err := a.storedRecords("accounts", "transactions")
 	if err != nil {
 		return result, err
@@ -375,5 +373,5 @@ func (a *App) logBankImport(r BankImportResult) {
 	a.log.Info("bank import applied", "enrollment", r.EnrollmentID, "accounts", len(r.Accounts),
 		"added", r.Added(), "categorized", r.Categorized(), "updated", updated, "removed", removed,
 		"keptForReview", kept, "duplicatesRemoved", duplicates, "skipped", skipped, "anchored", anchored,
-		"unlinked", len(r.Unlinked), "closed", len(r.Closed), "workflowsNotRun", r.WorkflowsNotRun)
+		"unlinked", len(r.Unlinked), "workflowsNotRun", r.WorkflowsNotRun)
 }
