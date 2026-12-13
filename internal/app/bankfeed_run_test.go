@@ -58,12 +58,22 @@ func (f *fakeBankServer) SetInboxKey(_ context.Context, req backendrpc.SetBankIn
 func (f *fakeBankServer) PullInbox(_ context.Context, req backendrpc.PullBankInboxRequest) (backendrpc.PullBankInboxResponse, error) {
 	*f.calls = append(*f.calls, "pull")
 	var resp backendrpc.PullBankInboxResponse
+	acked := map[int64]bool{}
+	for _, id := range f.acked {
+		acked[id] = true
+	}
 	for i, p := range f.items {
+		id := int64(i + 1)
+		if acked[id] {
+			// The server deletes what was acknowledged.
+			continue
+		}
 		enc, ct, err := bankfeed.SealInbox(f.key, f.sealOwner, req.Workspace, p)
 		if err != nil {
 			return resp, err
 		}
-		resp.Items = append(resp.Items, backendrpc.BankInboxItem{ID: int64(i + 1), EnrollmentID: p.EnrollmentID, Encapsulated: enc, Ciphertext: ct})
+		resp.Items = append(resp.Items, backendrpc.BankInboxItem{ID: id, EnrollmentID: p.EnrollmentID, Seq: p.Seq, Full: p.Full,
+			Encapsulated: enc, Ciphertext: ct})
 	}
 	return resp, nil
 }
@@ -112,13 +122,13 @@ func TestBankFeedRun(t *testing.T) {
 	}{
 		{name: "switched off", enabled: false, wantCalls: []string{"status"}},
 		{name: "imports, pushes, then acknowledges", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
-			wantCalls: []string{"status", "setkey", "refresh", "pull", "pushed", "ack"}, wantAcked: []int64{1}, wantRows: 1},
+			wantCalls: []string{"status", "synced", "setkey", "refresh", "pull", "pushed", "ack"}, wantAcked: []int64{1}, wantRows: 1},
 		{name: "keeps the item when the push fails", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "owner",
-			pushErr: pushFailed, wantCalls: []string{"status", "setkey", "refresh", "pull", "pushed"}, wantRows: 1, wantErr: true},
+			pushErr: pushFailed, wantCalls: []string{"status", "synced", "setkey", "refresh", "pull", "pushed"}, wantRows: 1, wantErr: true},
 		{name: "keeps an item that fed no linked account", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_unlinked")}, sealOwner: "owner",
-			wantCalls: []string{"status", "setkey", "refresh", "pull"}},
+			wantCalls: []string{"status", "synced", "setkey", "refresh", "pull"}},
 		{name: "skips an item sealed to another workspace", enabled: true, items: []bankfeed.InboxPayload{bankRunItem("acc_chk")}, sealOwner: "stranger",
-			wantCalls: []string{"status", "setkey", "refresh", "pull"}},
+			wantCalls: []string{"status", "synced", "setkey", "refresh", "pull"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -126,6 +136,7 @@ func TestBankFeedRun(t *testing.T) {
 			srv := &fakeBankServer{enabled: c.enabled, items: c.items, sealOwner: c.sealOwner, calls: &calls}
 			ledger := bankRunApp(t)
 			run := bankFeedRun{server: srv, ledger: ledger, workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
+				synced: func(context.Context) error { calls = append(calls, "synced"); return nil },
 				saved:  func(context.Context) error { return nil },
 				pushed: func(context.Context) error { calls = append(calls, "pushed"); return c.pushErr },
 				log:    slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -150,7 +161,8 @@ func TestBankFeedRunRegistersTheKeyOnlyWhenTheServerHoldsAnother(t *testing.T) {
 	var calls []string
 	srv := &fakeBankServer{enabled: true, calls: &calls}
 	run := bankFeedRun{server: srv, ledger: bankRunApp(t), workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
-		saved: func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
+		synced: func(context.Context) error { return nil },
+		saved:  func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
 		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	for range 2 {
 		if _, err := run.run(context.Background()); err != nil {
@@ -175,7 +187,8 @@ func TestBankFeedRunRetriesAHistoryRefetchUntilTheServerTakesIt(t *testing.T) {
 	backfills := &bankBackfills{}
 	backfills.add("enr_1")
 	run := bankFeedRun{server: srv, ledger: bankRunApp(t), workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
-		saved: func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
+		synced: func(context.Context) error { return nil },
+		saved:  func(context.Context) error { return nil }, pushed: func(context.Context) error { return nil },
 		backfills: backfills, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if _, err := run.run(context.Background()); err != nil {
 		t.Fatal(err)

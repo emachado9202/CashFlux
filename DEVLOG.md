@@ -1,3 +1,44 @@
+## 2026-12-13: Bank feed on Plaid, step 4: applying the change stream in order
+
+Follows `docs/BANK_FEED_PLAID.md` step 4.
+
+- **Sync before applying.** `bankFeedRun` gains a `synced` seam, called after `Status` and before the inbox key is made or anything is pulled. In the app it is `syncedForBankFeed`: `SyncOnce` must succeed and the engine must then report `PhaseSynced`, or the pass stops (`errBankFeedSyncUnhealthy`, logged at Info). This replaces the bare `SyncOnce` that ran before the pass.
+- **Ordering, pure (`bankfeed/stream.go`).** `NextStreamAction(pos, seq, full)`:
+  - a Full item always applies;
+  - with no position yet, a change item is a gap (the first item ever must be Full);
+  - `seq <= pos` is skipped (acknowledged, not applied);
+  - `pos+1` applies;
+  - anything else is a gap.
+
+  `PlanStream` runs it over one login's items in Seq order. After a gap only a Full item applies again; the change items in between wait for it.
+- **The position is synced data (`appstate/bankfeed_seq.go`).** Each position is its own appkv record, `cashflux:bankfeed:seq:<login>:<seq>`, valued with the seq. A login's position is the largest record.
+  - **Deviation from the brief** (one record per login). Two devices writing *different* values to one record would raise a sync conflict held for a person, since appkv clashes wait unless `sharedws.AppBookkeeping` lists the key, and that file is outside this task. With one record per value, records are only created or removed, so two devices can never write two values of one record. Server seqs never go down (`inbox_seq` is never reset, a key change resets only the cursor), so the largest record is always right.
+  - `RecordBankStreamPosition` writes the new record before it removes smaller ones, and never moves a position back.
+- **The pass (`app/bankfeed_run.go`).**
+  1. Items are opened and grouped by login, using the sealed `EnrollmentID`/`Seq`/`Full`. An envelope naming another login is dropped, and an unreadable item drops out, so the next item reads as a gap.
+  2. Each login applies its items in Seq order from its recorded position.
+     - Skipped items join the acknowledgement list, so they too wait for the push.
+     - An item that fed no linked account is neither recorded nor acknowledged, as before, because an account linked later still needs its history.
+     - A failed apply stops that login only.
+  3. On a gap, the pass calls `RefreshNow{EnrollmentID, FullHistory}` once. `bankGapRequests` remembers the request until a Full item of the login applies; if nothing arrives, it asks again after an hour, since a `NOT_READY` full fetch stores nothing. A refused call is retried next pass.
+  4. The import is saved (`saved`) **before** the positions are written. Positions are then written, pushed, and acknowledged. Saving first makes the import its own undo step. The position-only save that follows is then dropped by `filterCapturedChanges`, because `derivedKVKey` now covers `BankSeqPrefix`.
+     - Cut short after the import's save, the items stay unacknowledged and apply again idempotently.
+     - If a person's edit lands between the two saves, undoing that edit can move a position back. The next change item then reads as a gap and fetches the whole history, which re-imports harmlessly.
+- **Tests (native).**
+  - `bankfeed`: the decision table and `PlanStream`.
+  - `appstate`: positions (largest wins, never back, per login, records merge without a clash).
+  - `app` (`bankfeed_stream_test.go`):
+    - in-order apply;
+    - skip and acknowledge items already applied;
+    - a gap asks for the whole history once, applies nothing, retries after an hour, and the Full item resets the stream;
+    - the first item must be Full;
+    - a Full item resets a position that is ahead;
+    - no healthy sync means nothing is applied;
+    - an unlinked-only item is not recorded;
+    - two devices: A applies item 1 and acknowledges it after the push; B syncs, then applies item 2, which removes a row and posts a pending one. After the merge both devices hold the same rows with no ghost, the posted row keeps A's category, and A applies nothing again;
+    - adopting a typed row.
+- **Not verified here.** That `RequestDurable` really captures the import as an undo step before the position write. The capture runs only in wasm, and the gwc MCP server is unavailable.
+
 ## 2026-12-13: Bank feed on Plaid, the switch: server, inbox v2 and Teller removed
 
 The connector and the planner landed additively in the two commits before; this one builds the server part of `docs/BANK_FEED_PLAID.md`, switches the inbox over and removes Teller, so every commit builds.

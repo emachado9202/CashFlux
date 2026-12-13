@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
@@ -65,22 +66,71 @@ func (b *bankBackfills) done(enrollmentID string) {
 	delete(b.pending, enrollmentID)
 }
 
+// bankGapRetry is how long a login waits before its whole history is asked for
+// again after a gap: the server stores nothing while the bank is still
+// preparing the history, so the first request can bring nothing.
+const bankGapRetry = time.Hour
+
+// bankGapRequests remembers the bank logins whose stream has a gap and whose
+// whole history was asked for, so a pass does not ask again while the Full
+// item is on its way. A login is forgotten once a Full item of it applies.
+type bankGapRequests struct {
+	mu    sync.Mutex
+	asked map[string]time.Time
+}
+
+// due reports whether the login's whole history should be asked for now.
+func (g *bankGapRequests) due(enrollmentID string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at, ok := g.asked[enrollmentID]
+	return !ok || now.Sub(at) >= bankGapRetry
+}
+
+// requested records that the login's whole history was asked for at now.
+func (g *bankGapRequests) requested(enrollmentID string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.asked == nil {
+		g.asked = map[string]time.Time{}
+	}
+	g.asked[enrollmentID] = now
+}
+
+// resolved forgets a login once a Full item of it applied.
+func (g *bankGapRequests) resolved(enrollmentID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.asked, enrollmentID)
+}
+
 // bankFeedLedger is the household data the import routine reads and writes;
 // *appstate.App implements it.
 type bankFeedLedger interface {
 	EnsureBankInboxKey() (bankfeed.InboxKeyPair, error)
 	ApplyBankPayload(p bankfeed.InboxPayload) (appstate.BankImportResult, error)
+	BankStreamPosition(enrollmentID string) (bankfeed.StreamPosition, error)
+	RecordBankStreamPosition(enrollmentID string, seq int64) error
 }
 
-// bankFeedRun is one pass of the bank import: it registers the household's
-// inbox key when the server seals to another (or none), opens what waits in the
-// inbox, writes it into the household's data, and acknowledges an item only
-// once the changes it caused are on the server. Until then the server keeps the
-// item, and importing it again changes nothing, so a pass cut short loses
-// nothing.
+// bankFeedRun is one pass of the bank import: it syncs, registers the
+// household's inbox key when the server seals to another (or none), opens what
+// waits in the inbox, applies each login's items in Seq order into the
+// household's data, and acknowledges an item only once the changes it caused
+// are on the server. Until then the server keeps the item, and importing it
+// again changes nothing, so a pass cut short loses nothing.
+//
+// How far each login's stream was applied is kept in the synced dataset
+// (appstate.BankSeqPrefix), so a device skips what another device applied and
+// notices an item it never received. A gap applies nothing more of the login
+// and asks the server for its whole history as one Full item.
 type bankFeedRun struct {
 	server bankFeedServer
 	ledger bankFeedLedger
+	// synced runs a sync cycle and reports whether it pulled successfully. No
+	// item is applied without one, so rows and stream positions another device
+	// pushed are here first.
+	synced func(context.Context) error
 	// workspace addresses the workspace on the server. sealOwner is the user id
 	// of its owner, which, with the workspace id, every item is sealed to.
 	workspace backendrpc.BankWorkspace
@@ -94,7 +144,12 @@ type bankFeedRun struct {
 	pushed func(context.Context) error
 	// backfills, when set, are asked for before the inbox is read.
 	backfills *bankBackfills
-	log       *slog.Logger
+	// gaps, when set, remembers the logins whose whole history a gap asked
+	// for; without it every pass asks again.
+	gaps *bankGapRequests
+	// now is the clock for gaps; nil means time.Now.
+	now func() time.Time
+	log *slog.Logger
 }
 
 // bankFeedOutcome is what one pass did.
@@ -114,6 +169,9 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 	}
 	if !status.Enabled || len(status.Connections) == 0 {
 		return out, nil
+	}
+	if err := r.synced(ctx); err != nil {
+		return out, fmt.Errorf("bank feed waits for sync: %w", err)
 	}
 	key, err := r.ledger.EnsureBankInboxKey()
 	if err != nil {
@@ -144,26 +202,31 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 	}
 	var done []int64
 	var applyErr error
-	for _, item := range pulled.Items {
-		p, err := bankfeed.OpenInbox(key.Private, r.sealOwner, r.workspace.Workspace, item.Encapsulated, item.Ciphertext)
+	applied := map[string]int64{}
+	for _, stream := range r.openStreams(key, pulled.Items) {
+		reached, ids, err := r.applyStream(ctx, stream, &out)
+		done = append(done, ids...)
 		if err != nil {
-			r.log.Warn("bank inbox item could not be opened", "item", item.ID, "err", err)
-			continue
+			applyErr = errors.Join(applyErr, err)
 		}
-		res, err := r.ledger.ApplyBankPayload(p)
-		if err != nil {
-			applyErr = fmt.Errorf("import bank item %d: %w", item.ID, err)
-			break
-		}
-		out.Imports = append(out.Imports, res)
-		// An item that fed no linked account stays: acknowledging it would move
-		// the server past history an account linked later still needs.
-		if len(res.Accounts) > 0 {
-			done = append(done, item.ID)
+		if reached > 0 {
+			applied[stream.enrollmentID] = reached
 		}
 	}
 	if len(done) == 0 {
 		return out, applyErr
+	}
+	if len(applied) > 0 {
+		// The import is saved on its own first, so it undoes as one step and
+		// the positions below, saved apart, stay out of undo.
+		if err := r.saved(ctx); err != nil {
+			return out, errors.Join(applyErr, fmt.Errorf("save the bank import: %w", err))
+		}
+		for _, enrollmentID := range sortedKeys(applied) {
+			if err := r.ledger.RecordBankStreamPosition(enrollmentID, applied[enrollmentID]); err != nil {
+				return out, errors.Join(applyErr, fmt.Errorf("record how far the bank items were applied: %w", err))
+			}
+		}
 	}
 	if err := r.pushed(ctx); err != nil {
 		return out, errors.Join(applyErr, fmt.Errorf("bank items kept until this device's changes reach the server: %w", err))
@@ -175,6 +238,126 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 	out.Acked = acked.Acked
 	r.log.Info("bank feed pass done", "items", len(pulled.Items), "imported", len(out.Imports), "acked", out.Acked)
 	return out, applyErr
+}
+
+// bankStreamItem is one opened inbox item.
+type bankStreamItem struct {
+	id      int64
+	payload bankfeed.InboxPayload
+}
+
+// bankStream is one login's opened items, in Seq order.
+type bankStream struct {
+	enrollmentID string
+	items        []bankStreamItem
+}
+
+// openStreams opens the pulled items and groups them by login, logins sorted
+// and each login's items in Seq order. The Seq and Full that count are the
+// sealed ones. An item that cannot be opened is left out; the login's next
+// item then reads as a gap.
+func (r bankFeedRun) openStreams(key bankfeed.InboxKeyPair, items []backendrpc.BankInboxItem) []bankStream {
+	byLogin := map[string][]bankStreamItem{}
+	for _, item := range items {
+		p, err := bankfeed.OpenInbox(key.Private, r.sealOwner, r.workspace.Workspace, item.Encapsulated, item.Ciphertext)
+		if err != nil {
+			r.log.Warn("bank inbox item could not be opened", "item", item.ID, "err", err)
+			continue
+		}
+		if p.EnrollmentID == "" || (item.EnrollmentID != "" && p.EnrollmentID != item.EnrollmentID) {
+			r.log.Warn("bank inbox item names another login than its envelope", "item", item.ID)
+			continue
+		}
+		byLogin[p.EnrollmentID] = append(byLogin[p.EnrollmentID], bankStreamItem{id: item.ID, payload: p})
+	}
+	out := make([]bankStream, 0, len(byLogin))
+	for _, enrollmentID := range sortedKeys(byLogin) {
+		s := byLogin[enrollmentID]
+		sort.SliceStable(s, func(i, j int) bool { return s[i].payload.Seq < s[j].payload.Seq })
+		out = append(out, bankStream{enrollmentID: enrollmentID, items: s})
+	}
+	return out
+}
+
+// applyStream applies one login's items in order from the household's
+// recorded position. It returns the Seq of the last applied item that fed a
+// linked account (0 for none) and the ids to acknowledge once the changes are
+// on the server: those applied items and the items applied before.
+//
+// An item that fed no linked account is neither recorded nor acknowledged: an
+// account linked later still needs its history. A failed apply stops the
+// login; its remaining items wait for the next pass.
+func (r bankFeedRun) applyStream(ctx context.Context, s bankStream, out *bankFeedOutcome) (int64, []int64, error) {
+	pos, err := r.ledger.BankStreamPosition(s.enrollmentID)
+	if err != nil {
+		return 0, nil, fmt.Errorf("read how far bank login %s was applied: %w", s.enrollmentID, err)
+	}
+	entries := make([]bankfeed.StreamEntry, len(s.items))
+	for i, it := range s.items {
+		entries[i] = bankfeed.StreamEntry{Seq: it.payload.Seq, Full: it.payload.Full}
+	}
+	actions, _ := bankfeed.PlanStream(pos, entries)
+	var reached int64
+	var done []int64
+	gapAsked := false
+	for i, it := range s.items {
+		switch actions[i] {
+		case bankfeed.StreamSkip:
+			done = append(done, it.id)
+		case bankfeed.StreamGap:
+			if !gapAsked {
+				gapAsked = true
+				r.log.Info("bank stream has a gap; asking for the whole history", "enrollment", s.enrollmentID,
+					"seq", it.payload.Seq, "applied", pos.Seq, "known", pos.Known)
+				r.requestFullHistory(ctx, s.enrollmentID)
+			}
+		case bankfeed.StreamApply:
+			res, err := r.ledger.ApplyBankPayload(it.payload)
+			if err != nil {
+				return reached, done, fmt.Errorf("import bank item %d: %w", it.id, err)
+			}
+			out.Imports = append(out.Imports, res)
+			if it.payload.Full && r.gaps != nil {
+				r.gaps.resolved(s.enrollmentID)
+			}
+			if len(res.Accounts) > 0 {
+				done = append(done, it.id)
+				reached = it.payload.Seq
+			}
+		}
+	}
+	return reached, done, nil
+}
+
+// requestFullHistory asks the server for a login's whole history after a gap,
+// unless that was asked recently. A refused request is asked again next pass.
+func (r bankFeedRun) requestFullHistory(ctx context.Context, enrollmentID string) {
+	now := time.Now()
+	if r.now != nil {
+		now = r.now()
+	}
+	if r.gaps != nil && !r.gaps.due(enrollmentID, now) {
+		return
+	}
+	_, err := r.server.RefreshNow(ctx, backendrpc.RefreshBankNowRequest{BankWorkspace: r.workspace, EnrollmentID: enrollmentID, FullHistory: true})
+	switch {
+	case err == nil, rpcprotocol.IsCode(err, "NotFound"):
+		if r.gaps != nil {
+			r.gaps.requested(enrollmentID, now)
+		}
+	default:
+		r.log.Warn("bank history refetch after a gap failed; will retry", "enrollment", enrollmentID, "err", err)
+	}
+}
+
+// sortedKeys returns a map's keys in order.
+func sortedKeys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // requestBackfills asks the server for the whole history of every login
