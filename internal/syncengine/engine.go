@@ -1026,6 +1026,12 @@ func (e *Engine) pushLocked(ctx context.Context, cursor *WorkspaceCursor) (bool,
 	if err != nil {
 		return false, err
 	}
+	if resized, split := SplitOversizedOutbox(all); split {
+		if err := e.state.SaveOutbox(resized); err != nil {
+			return false, err
+		}
+		all = resized
+	}
 	var mine []OutboxEntry
 	for _, entry := range OutboxForScope(all, e.cfg.Scope) {
 		if entry.AckedSeq == 0 && entry.Kind == BatchKindRecords {

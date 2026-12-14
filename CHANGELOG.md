@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 
+- Sync no longer gets stuck on a big change. One large edit, such as a bank's whole history arriving at once, was sent as a single upload over the server's 1 MB limit, refused on every try, and blocked that device's sync ("change blob exceeds configured size limit"). Big edits now go up as several smaller uploads, and one already stuck is split on the next sync.
 - The assistant works with Claude again. Claude rejected every assistant request because four of the assistant's tools (add a transaction, categorize transactions, record a goal contribution, complete a to-do) say "give this field or that one" with `anyOf` at the top of their input schema, which Claude does not allow there. For Claude that rule is now moved into the tool's description; the tools still check their own input.
 
 ## [2.6.0] - 2026-12-14

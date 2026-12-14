@@ -1,3 +1,11 @@
+## 2026-12-14: Big edits no longer block sync
+
+A phone stopped syncing with "append v2 changes: change blob exceeds configured size limit". The engine queues each save as one outbox entry and never splits it. Re-linking the Amex cards brought the whole history back in one apply, and that entry went over the server's 1 MiB `CASHFLUX_SERVER_V2_CHANGE_MAX_BYTES`. The server refuses the whole append, so the entry fails on every sync, forever.
+
+- **Production, right away:** raised the limit to 16 MiB in `/etc/cashflux/cashflux.env` (gRPC already allows 48 MiB) and recreated the server container.
+- **Client:** `EnqueueOutbox` now splits a records entry over `MaxRecordBatchBytes` (256 KiB of change JSON) into parts, in order. The first part keeps the ChangeID and the rest get `~2`, `~3`…, so the IDs are deterministic and a retry stays idempotent. `pushLocked` also splits entries already queued by older versions before it encodes them. Acked entries and whole-copy entries are left alone.
+- **Tests:** a size-limiting transport proves a 2.4 MB edit syncs and converges, including from an oversized entry queued the old way. Without the split, the test fails with the production error.
+
 ## 2026-12-14: Claude rejected the assistant's tools
 
 The first real assistant request on Claude failed: "tools.2.custom.input_schema: input_schema does not support oneOf, allOf, or anyOf at the top level". Four tools (`add_transaction`, `categorize_transactions`, `add_goal_contribution`, `complete_task`) state "account_id or account" with a top-level `anyOf`, which OpenAI accepts and Claude does not. The tool test used a mock server, so it never saw Anthropic's validation.

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -167,10 +168,79 @@ func EnqueueOutbox(entries []OutboxEntry, entry OutboxEntry) []OutboxEntry {
 			return entries
 		}
 	}
-	out := make([]OutboxEntry, len(entries)+1)
+	parts := SplitOutboxEntry(entry)
+	out := make([]OutboxEntry, len(entries), len(entries)+len(parts))
 	copy(out, entries)
-	out[len(entries)] = entry
-	return out
+	return append(out, parts...)
+}
+
+// MaxRecordBatchBytes is the most record JSON one outbox entry carries. The
+// server refuses a change blob over its size limit (1 MiB by default) and
+// encryption makes a blob larger than its plain text, so a big edit such as a
+// bank's full history is sent as several entries of at most this size.
+const MaxRecordBatchBytes = 256 << 10
+
+// SplitOutboxEntry splits a records entry whose changes add up to more than
+// MaxRecordBatchBytes into several entries, in order, each under the limit
+// (a single change larger than the limit travels alone). The first part keeps
+// the entry's ChangeID and the others add "~2", "~3"…, so splitting the same
+// entry again gives the same IDs and a retried append stays idempotent. Other
+// entries are returned unchanged.
+func SplitOutboxEntry(entry OutboxEntry) []OutboxEntry {
+	if entry.Kind != BatchKindRecords || entry.AckedSeq != 0 || len(entry.Changes) < 2 {
+		return []OutboxEntry{entry}
+	}
+	var groups [][]store.RecordChange
+	var cur []store.RecordChange
+	size := 0
+	for _, c := range entry.Changes {
+		n := recordChangeSize(c)
+		if len(cur) > 0 && size+n > MaxRecordBatchBytes {
+			groups = append(groups, cur)
+			cur, size = nil, 0
+		}
+		cur = append(cur, c)
+		size += n
+	}
+	groups = append(groups, cur)
+	if len(groups) == 1 {
+		return []OutboxEntry{entry}
+	}
+	parts := make([]OutboxEntry, len(groups))
+	for i, g := range groups {
+		part := entry
+		part.Changes = g
+		if i > 0 {
+			part.ChangeID = fmt.Sprintf("%s~%d", entry.ChangeID, i+1)
+		}
+		parts[i] = part
+	}
+	return parts
+}
+
+// SplitOversizedOutbox applies SplitOutboxEntry to every entry, keeping their
+// order, and reports whether any entry was split. It moves entries queued
+// before the split existed, which the server would refuse forever, out of the
+// way.
+func SplitOversizedOutbox(entries []OutboxEntry) ([]OutboxEntry, bool) {
+	out := make([]OutboxEntry, 0, len(entries))
+	split := false
+	for _, e := range entries {
+		parts := SplitOutboxEntry(e)
+		split = split || len(parts) > 1
+		out = append(out, parts...)
+	}
+	return out, split
+}
+
+// recordChangeSize is the size of a change's JSON; a change that cannot be
+// encoded counts as nothing here and fails later, at encoding.
+func recordChangeSize(c store.RecordChange) int {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return 0
+	}
+	return len(raw)
 }
 
 // RemoveOutboxByIDs drops acknowledged entries by ChangeID while leaving any
