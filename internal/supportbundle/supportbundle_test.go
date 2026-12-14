@@ -162,9 +162,10 @@ func TestRedactSeesSecretsInsideCompositeFields(t *testing.T) {
 		"request failed apiKey=sk-proj-abcdefghijkl",
 		"header Authorization=Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6",
 		"config: token:sk-proj-zzzzzzzzzzzz",
+		"claude rejected sk-ant-api03-Ab_cD-ef1234",
 	} {
 		got := Redact(msg)
-		if strings.Contains(got, "sk-proj") || strings.Contains(got, "eyJhbGci") {
+		if strings.Contains(got, "sk-proj") || strings.Contains(got, "sk-ant") || strings.Contains(got, "eyJhbGci") {
 			t.Errorf("Redact(%q) = %q — the secret survived", msg, got)
 		}
 	}

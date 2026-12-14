@@ -156,6 +156,11 @@ var redactTests = []struct {
 		want:  "key [REDACTED] saved",
 	},
 	{
+		name:  "claude key",
+		input: "key sk-ant-api03-Ab_cD-ef12 saved",
+		want:  "key [REDACTED] saved",
+	},
+	{
 		name:  "bearer token",
 		input: "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9",
 		want:  "Authorization: [REDACTED]",

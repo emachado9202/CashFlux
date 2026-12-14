@@ -28,7 +28,7 @@ func TestAIGatedSurfacesSaySoBeforeTheClick(t *testing.T) {
 			continue
 		}
 		// A file that never refuses on a missing key has no gate to announce.
-		if !strings.Contains(text, `OpenAIKey == ""`) {
+		if !checksDirectKey(text) {
 			continue
 		}
 		// The assistant itself is exempt: the WHOLE surface is the AI feature, and
@@ -77,7 +77,7 @@ func TestTheKeyGateIsCheckedTheSameWayEverywhere(t *testing.T) {
 		if !strings.HasPrefix(rel, "screens/") || strings.HasSuffix(rel, "_test.go") {
 			continue
 		}
-		if !strings.Contains(text, `OpenAIKey == ""`) || grandfathered[rel] {
+		if !checksDirectKey(text) || grandfathered[rel] {
 			continue
 		}
 		if !strings.Contains(text, "AIKeyConfigured()") {
@@ -97,7 +97,7 @@ func TestEveryGrandfatheredSurfaceChecksBothHalves(t *testing.T) {
 			continue
 		}
 		for _, line := range strings.Split(text, "\n") {
-			if !strings.Contains(line, `OpenAIKey == ""`) {
+			if !checksDirectKey(line) {
 				continue
 			}
 			// The condition must mention the backend on the same line, or the
@@ -112,4 +112,19 @@ func TestEveryGrandfatheredSurfaceChecksBothHalves(t *testing.T) {
 				rel, strings.TrimSpace(line))
 		}
 	}
+}
+
+// directKeyChecks are the spellings of "is there a direct key?": the original
+// OpenAI-only field test, and the provider-aware route check that replaced it
+// when Claude became selectable. Both must stay visible to these ratchets.
+var directKeyChecks = []string{`OpenAIKey == ""`, "!route.HasKey()", "route.HasKey() ||"}
+
+// checksDirectKey reports whether text tests for a direct AI key by hand.
+func checksDirectKey(text string) bool {
+	for _, c := range directKeyChecks {
+		if strings.Contains(text, c) {
+			return true
+		}
+	}
+	return false
 }

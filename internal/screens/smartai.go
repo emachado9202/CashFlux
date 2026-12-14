@@ -91,7 +91,7 @@ func sendSmartAIOn(c smartAIConn, model, effort string, req smartai.Request, onR
 func runSmartAI(c smartAIConn, req smartai.Request, onResult func(string), onError func(string)) {
 	req = inActiveLanguage(req)
 	fast, escalation := aiprovider.SmartModelID, aiprovider.SmartEscalationModelID
-	if !c.Backend {
+	if !c.Backend && c.Route.Provider != "" {
 		fast, escalation = c.Route.FastModel, c.Route.EscalationModel
 	}
 	sendSmartAIOn(c, fast, c.Route.FastEffort(), req, func(text string) {
@@ -486,6 +486,9 @@ func smartReceiptCard(props smartReceiptProps) ui.Node {
 			func(dataURL string) {
 				req := smartai.ReceiptOCR()
 				model := props.Conn.Route.FastModel
+				if model == "" {
+					model = aiprovider.SmartModelID
+				}
 				loading.Set(true)
 				errMsg.Set("")
 				answer.Set("")

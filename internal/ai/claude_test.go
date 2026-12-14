@@ -428,3 +428,23 @@ func TestClaudeModelsGroupAsReasoning(t *testing.T) {
 		t.Error("Claude models take a thinking level")
 	}
 }
+
+// TestOpenAIBodyUnchangedByOptionsPath proves that moving the smart features to
+// SendChatWithOptions does not change what OpenAI receives: the resolver passes
+// empty options for OpenAI, which must build exactly SendChat's body.
+func TestOpenAIBodyUnchangedByOptionsPath(t *testing.T) {
+	msgs := []Message{{Role: RoleSystem, Content: "be brief"}, {Role: RoleUser, Content: "hi"}}
+	for _, model := range []string{"gpt-5.4-mini", "gpt-5.5", "gpt-4o-mini"} {
+		plain, err := BuildRequest(model, msgs, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withOpts, err := BuildRequestWithOptions(model, msgs, ChatOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(plain) != string(withOpts) {
+			t.Errorf("%s: bodies differ\n plain: %s\n opts:  %s", model, plain, withOpts)
+		}
+	}
+}

@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 
+- After you switch AI provider, the assistant no longer sends a model remembered from the other provider (for chat titles and explanations as well as messages), and smart features built without a resolved route fall back to the default fast model instead of sending none. New tests: the Claude credential record survives a save-and-load round trip, `sk-ant-` keys are redacted from audit and support logs, and OpenAI request bodies are unchanged by the new options path. The AI key lint now recognises the provider-aware key check.
 - The droplet runbook now puts the Plaid settings in `/etc/cashflux/cashflux.env`, the file the server reads.
 
 ### Changed
@@ -20,6 +21,7 @@ and every commit updates this file under `Unreleased`.
 - Settings can now hold a choice of AI provider, a Claude API key, Claude main and fast model ids, and a fast model for OpenAI. The Claude key is treated exactly like the OpenAI key: it stays on this device in its own encrypted record (re-encrypted when App Lock changes), is never written into exports, backups, sync uploads or undo history, can never be planted by an imported file, and is hidden from the assistant's data tools. The provider and model choices are per person, so read-only members may change them. Nothing reads the new settings yet.
 - Every AI request in the browser now goes to Claude when it is given Anthropic's address, and to OpenAI otherwise, so screens pick a provider just by passing the resolved key, address and model. Two new calls, `SendChatWithOptions` and `SendVisionChatWithOptions`, carry a thinking level for the fast tier. Nothing selects Claude yet.
 - The AI layer can now talk to Claude through Anthropic's official Go SDK, though nothing calls it yet. It translates the app's chats, tools, JSON replies, pictures and PDFs into Claude's format, streams every answer, keeps Claude's thinking intact through the assistant's tool steps, resumes a long web search, and explains a refusal, a cut-off answer or a rejected key in plain English. A Claude refusal is retried on Anthropic's recommended fallback model for the models known to support it.
+
 
 
 

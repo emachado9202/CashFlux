@@ -92,6 +92,14 @@ func TestNewForEachProvider(t *testing.T) {
 		if c.Provider != provider || c.Key != "key" {
 			t.Errorf("%s: record = %+v", provider, c)
 		}
+		data, err := Marshal(c)
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", provider, err)
+		}
+		back, err := Parse(data)
+		if err != nil || back != c {
+			t.Fatalf("%s: round trip = %+v, %v", provider, back, err)
+		}
 		if StoreKey(provider) != "cashflux:cred:"+provider {
 			t.Errorf("%s: store key = %q", provider, StoreKey(provider))
 		}

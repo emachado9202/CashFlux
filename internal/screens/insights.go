@@ -154,6 +154,11 @@ func Insights() ui.Node {
 		_ = app.PutSettings(s)
 	}
 	model := modelSel.Get()
+	// A model picked before the provider was switched would be sent to the wrong
+	// service; fall back to the selected provider's own model.
+	if !route.Accepts(model) {
+		model = route.ModelOr(ai.DefaultModelID)
+	}
 	// Reasoning models (o-series, gpt-5.x) reject a non-default temperature on
 	// /chat/completions, so omit it (0 is dropped by omitempty) for them; other
 	// models get a mild 0.4. This keeps the chat working whatever model is picked.
@@ -471,13 +476,8 @@ func Insights() ui.Node {
 	run := func(hist []chatTurn) {
 		cancelCurrentSession()
 		requestModel := modelSel.Get()
-		if requestModel == "" {
+		if requestModel == "" || !route.Accepts(requestModel) {
 			requestModel = model
-		}
-		// A model picked before the provider was switched would be sent to the
-		// wrong service; fall back to the selected provider's own model.
-		if !useBackendAI && !route.Accepts(requestModel) {
-			requestModel = route.ModelOr(ai.DefaultModelID)
 		}
 		conversationID := convID.Get()
 		if conversationID == "" {
@@ -1113,7 +1113,7 @@ func Insights() ui.Node {
 				if c.TokenBudget > 0 {
 					uistate.SetAgentBudget(cid, c.TokenBudget)
 				}
-				if m := uistate.AgentModel(cid); m != "" && (useBackendAI || route.Accepts(m)) {
+				if m := uistate.AgentModel(cid); m != "" && route.Accepts(m) {
 					modelSel.Set(m)
 				}
 				convCreated.Set(c.CreatedAt)

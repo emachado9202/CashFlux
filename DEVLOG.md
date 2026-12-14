@@ -1,3 +1,14 @@
+## 2026-12-14: Claude provider, review fixes
+
+A review pass found three issues:
+- The stale-model guard covered only the send loop, not the `model` the title and explain paths use. It is now normalised once where it is read.
+- The exemption for the backend proxy was unnecessary: the proxy only runs on OpenAI routes, and the exemption let a remembered `claude-*` model reach it.
+- A zero-value `smartAIConn` would have sent an empty model.
+
+Added proof tests: `aicred` Marshal/Parse round trip for both providers, Claude key redaction in `auditlog` and `supportbundle`, and byte-identical OpenAI bodies for `SendChatWithOptions` with empty options. The screenlint key-gate ratchets matched only the literal `OpenAIKey == ""`, so moving to `route.HasKey()` would have hidden surfaces from them. They now recognise both spellings.
+
+`GOOS=js GOARCH=wasm go test ./internal/app ./internal/uistate` runs under Node via `go_js_wasm_exec` and passes. The App Lock AI-credential tests skip outside a real browser, which means the Claude record's lock rekey and recovery are not executed by any test here.
+
 ## 2026-12-14: Claude provider, step 5 (one route for every AI call)
 
 New pure package `internal/airoute`. `Resolve(Settings)` returns a `Route`: provider, key, base URL, main/fast/escalation models and effort. It also has `HasKey`, `ProxyAllowed`, `DefaultBaseURL`, `ModelOr`, `FastEffort`/`EscalationEffort` (`low` for Claude, blank for OpenAI so OpenAI request bodies stay byte-identical), `Accepts`, and setters that write to the selected provider's fields. It is table-tested, including "a Claude pick never lands in the OpenAI field".
