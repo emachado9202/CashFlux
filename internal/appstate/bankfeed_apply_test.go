@@ -292,6 +292,37 @@ func TestTheFirstImportAnchorsTheOpeningAndLaterOnesOnlyReportDrift(t *testing.T
 	}
 }
 
+func TestABankBalanceThatAgreesConfirmsTheAccountAtTheFetchTime(t *testing.T) {
+	a := bankApp(t)
+	rows := []bankfeed.PlaidTransaction{bankRow("txn_1", "-50.00", 5, "posted", "GAS", "")}
+	mustApply(t, a, bankPayload("1000.00", rows...))
+	acc, _, _ := a.Store().GetAccount("chk")
+	if !acc.BalanceAsOf.Equal(bankDay(12)) {
+		t.Fatalf("after the first item BalanceAsOf = %v, want the item's fetch time %v", acc.BalanceAsOf, bankDay(12))
+	}
+	later := bankPayload("1000.00", rows...)
+	later.Seq, later.FetchedAt = 2, bankDay(14)
+	mustApply(t, a, later)
+	acc, _, _ = a.Store().GetAccount("chk")
+	if !acc.BalanceAsOf.Equal(bankDay(14)) {
+		t.Fatalf("an agreeing later item: BalanceAsOf = %v, want %v", acc.BalanceAsOf, bankDay(14))
+	}
+	older := later
+	older.Seq, older.FetchedAt = 3, bankDay(13)
+	mustApply(t, a, older)
+	acc, _, _ = a.Store().GetAccount("chk")
+	if !acc.BalanceAsOf.Equal(bankDay(14)) {
+		t.Fatalf("an older fetch moved BalanceAsOf back to %v", acc.BalanceAsOf)
+	}
+	drifted := bankPayload("990.00", rows...)
+	drifted.Seq, drifted.FetchedAt = 4, bankDay(15)
+	res := mustApply(t, a, drifted)
+	acc, _, _ = a.Store().GetAccount("chk")
+	if res.Accounts[0].Drift == 0 || !acc.BalanceAsOf.Equal(bankDay(14)) {
+		t.Fatalf("a balance that disagrees confirmed the account: drift %d, BalanceAsOf %v", res.Accounts[0].Drift, acc.BalanceAsOf)
+	}
+}
+
 func TestRowWorkflowsRunOnBankRowsAndDatasetWideOnesDoNot(t *testing.T) {
 	a := bankApp(t)
 	for _, w := range []workflow.Workflow{

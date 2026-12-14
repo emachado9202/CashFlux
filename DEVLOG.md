@@ -1,3 +1,16 @@
+## 2026-12-13: Plaid sign-in tested in the browser (local)
+
+I ran the server and app on the Mac against Plaid's sandbox, with a local test account, a passcode and sync on. In Chrome, under Settings, Cloud, Bank connections, I chose Connect a bank, then Chase (sandbox OAuth: First Platypus Bank, user_good), and shared checking, savings, credit card and mortgage.
+
+**Confirmed:**
+- **Sign-in window.** It opens from the click. Plaid Link loads under the page's CSP. The bank's OAuth popup returns to Link despite COOP `same-origin-allow-popups`. The result reaches the app over BroadcastChannel, and the window closes itself.
+- **First import.** CompleteLink linked 4 accounts. The first inbox key went up at once, and the full fetch brought 344 rows (HISTORICAL_UPDATE_COMPLETE). Adding each bank account as a new account imported its rows.
+- **Balances.** They match the bank's exactly. Savings is 210, checking 110, the card owes 410 and the mortgage owes 56,302.06, all anchored.
+
+**Bug found and fixed.** Bank-fed accounts never set `BalanceAsOf`, so every one was flagged as out of date and nagged. `anchorBankAccount` now sets it to the item's `FetchedAt` when the balance agrees with the bank's (anchored, or zero drift). It uses the item's time, never the clock, so devices stay deterministic. It never moves backwards and is never set while the balance drifts. A new test, `TestABankBalanceThatAgreesConfirmsTheAccountAtTheFetchTime`, covers this.
+
+**Noted, by design:** the "cleared" figure on a bank account is the anchored opening plus rows the household marked cleared. Bank rows are not auto-cleared, so it looks odd next to the balance.
+
 ## 2026-12-13: Plaid sandbox check (owner's sandbox keys)
 
 I ran `go test -tags plaidsandbox -run PlaidSandboxLive ./internal/plaid` against sandbox.plaid.com (First Platypus Bank). The Item was removed afterwards.

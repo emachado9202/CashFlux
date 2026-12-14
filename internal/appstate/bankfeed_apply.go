@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/monstercameron/CashFlux/internal/auditview"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
@@ -182,7 +183,7 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 			post[next.ID] = next
 			ai.Added++
 		}
-		if err := a.anchorBankAccount(&w, ap, &ai, hadBankRows, post); err != nil {
+		if err := a.anchorBankAccount(&w, ap, &ai, hadBankRows, post, p.FetchedAt); err != nil {
 			return result, err
 		}
 		result.Accounts = append(result.Accounts, ai)
@@ -226,35 +227,41 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 // An account the bank has sent no rows for yet is anchored on every item that
 // brings its balance. Plaid often sends a loan or mortgage with a balance and
 // no transactions; its balance then follows the bank's.
-func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankAccountImport, hadBankRows bool, post map[string]domain.Transaction) error {
+//
+// When the account's balance agrees with the bank's, the balance counts as
+// confirmed at the item's FetchedAt, so a bank-fed account is not flagged as
+// out of date. The time comes from the item, never the clock, so every device
+// applying it writes the same record.
+func (a *App) anchorBankAccount(w *bankWrite, ap bankfeed.AccountPlan, ai *BankAccountImport, hadBankRows bool, post map[string]domain.Transaction, fetchedAt time.Time) error {
 	if !ap.HasBalance {
 		return nil
 	}
 	rows := make([]domain.Transaction, 0, len(post))
-	hasBankRows := false
 	for _, t := range post {
 		rows = append(rows, t)
-		hasBankRows = hasBankRows || t.ExternalID != ""
 	}
+	next := ap.Account
 	if !hadBankRows {
 		opening, err := bankfeed.AnchorOpening(ap.Account, ap.BankBalance, rows)
 		if err != nil {
 			return fmt.Errorf("appstate: bank import: anchor %q: %w", ap.Account.ID, err)
 		}
 		ai.Anchored, ai.HasDrift = true, true
-		if opening == ap.Account.OpeningBalance {
-			return nil
+		next.OpeningBalance = opening
+	} else {
+		drift, err := bankfeed.Drift(ap.Account, ap.BankBalance, rows)
+		if err != nil {
+			return fmt.Errorf("appstate: bank import: drift %q: %w", ap.Account.ID, err)
 		}
-		anchored := ap.Account
-		anchored.OpeningBalance = opening
-		return w.change("accounts", anchored.ID, anchored)
+		ai.Drift, ai.HasDrift = drift, true
 	}
-	drift, err := bankfeed.Drift(ap.Account, ap.BankBalance, rows)
-	if err != nil {
-		return fmt.Errorf("appstate: bank import: drift %q: %w", ap.Account.ID, err)
+	if ai.Drift == 0 && fetchedAt.After(next.BalanceAsOf) {
+		next.BalanceAsOf = fetchedAt.UTC()
 	}
-	ai.Drift, ai.HasDrift = drift, true
-	return nil
+	if next.OpeningBalance == ap.Account.OpeningBalance && next.BalanceAsOf.Equal(ap.Account.BalanceAsOf) {
+		return nil
+	}
+	return w.change("accounts", next.ID, next)
 }
 
 // categorizeBankRow files a new bank row the way other imports are filed: by
