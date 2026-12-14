@@ -170,6 +170,9 @@ func messageBytes(messages []ai.Message) (int, error) {
 		for _, reasoning := range message.ReasoningRaw {
 			total += len(reasoning)
 		}
+		for _, block := range message.ClaudeRaw {
+			total += len(block)
+		}
 	}
 	return total, nil
 }

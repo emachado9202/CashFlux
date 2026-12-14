@@ -1,3 +1,20 @@
+## 2026-12-14: Claude provider, step 2 (translation and SDK client)
+
+`internal/ai/claude.go` is the pure translation layer and `claude_client.go` the only code that calls Anthropic, using `anthropic-sdk-go/v2` v2.21.0 (now a direct dependency). The client builds and runs natively, so `claude_client_test.go` drives it against an `httptest` server that speaks Anthropic's SSE stream: plain chat with deltas, structured output, a two-tool round trip that replays the thinking signature verbatim, a 401, a refusal after partial text, a paused web search, the models list and cancellation.
+
+Decisions:
+- **One SDK type family.** Everything uses the `Beta*` types, so the refusal fallback (`server-side-fallback-2026-07-01`, `fallbacks: "default"`) is two fields on the same request rather than a second code path. It is applied in one function, `applyClaudeFallback`, and only for models the registry marks.
+- **Same request for every model.** No `thinking`, no temperature, `tool_choice: auto`, explicit `output_config.effort` (blank or unknown means medium), JSON via `output_config.format`. `max_tokens` is at least 32,000 because thinking counts against it; the importer's 4096 would truncate. Every call streams and accumulates, so a large allowance has no timeout risk.
+- **Thinking replay only inside the turn in progress.** `Message.ClaudeRaw` (json:"-", like `ReasoningRaw`) keeps the raw blocks. Assistant turns after the last user message replay them verbatim; earlier turns are rebuilt from text and tool calls, because history trimming and per-turn system context would break the byte-identical prefix those blocks need. Consecutive tool results become one user message; all system messages join the top-level `system`.
+- **Fallback echo rule.** If a turn contains a `fallback` block, thinking/tool_use blocks before it are dropped on replay and tool calls are read only after it.
+- **Schemas.** The app's schemas are shared with OpenAI, so unsupported keywords (`minimum`, `maxLength`, `maxItems`…) are stripped and objects are closed with `additionalProperties:false` for Claude only.
+- **Usage and cost.** Cache reads and writes are added to prompt tokens; multi-attempt calls sum `usage.iterations`. `EstimateCostUSD` prices Claude from the registry, and an unknown `claude*` id at Opus 5.5's price.
+- **Auth wording.** A 401 reads "Your Claude API key was rejected", and `IsAuthError` now recognises "api key was rejected".
+
+Surprise: SDK v2.21's `option.WithAPIKey` sends `Authorization: Bearer`, not `x-api-key`. The test asserts the key travels, not the header name.
+
+The wasm build grew from 108,590,919 to 119,430,125 bytes once the SDK was linked in.
+
 ## 2026-12-14: Claude as a second AI provider, step 1 (registry)
 
 Starting the approved Claude provider work, bottom-up. The `aiprovider` registry's Anthropic entry was stale (Claude 3.5 ids, `/v1` base URL meant for raw HTTP). It now carries `claude-opus-5-5` ($4/$20 per MTok → 400/2000 cents) and `claude-sonnet-5-5` ($2/$10 → 200/1000), the SDK base URL `https://api.anthropic.com`, and `FreeText: true` so the model ids can be settings rather than constants.

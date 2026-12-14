@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/monstercameron/CashFlux/internal/aiprovider"
 )
 
 // Role constants for chat messages.
@@ -40,6 +42,11 @@ type Message struct {
 	// models). It never serializes on the chat-completions path (json:"-") and is unused
 	// there; it only rides along in-memory during a Responses tool loop.
 	ReasoningRaw []json.RawMessage `json:"-"`
+	// ClaudeRaw carries a Claude assistant turn's content blocks exactly as Claude
+	// returned them — thinking blocks and their signatures included — so the next
+	// request of a tool loop can replay them verbatim, as Claude requires. Like
+	// ReasoningRaw it never serializes (json:"-") and only rides along in memory.
+	ClaudeRaw []json.RawMessage `json:"-"`
 }
 
 // ChatRequest is an OpenAI chat-completions request body.
@@ -118,12 +125,12 @@ func BuildRequestWithOptions(model string, messages []Message, opts ChatOptions)
 }
 
 // ReasoningModel reports whether a model id names a reasoning model — the gpt-5.x
-// family and the o-series. These think before they answer, which is why they need
+// family, the o-series and Claude. These think before they answer, which is why they need
 // an output budget large enough to cover the thinking AND the answer, and why they
 // reject a custom temperature.
 func ReasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6") ||
+	return strings.HasPrefix(m, "claude-") || strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6") ||
 		strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") ||
 		strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "o5")
 }
@@ -148,6 +155,14 @@ func EmptyReplyMessage(finishReason string) string {
 		return "The model used its whole response budget thinking and had no room left to answer. Try a lower thinking level, or ask a shorter question."
 	case FinishContentFilter:
 		return "The model's safety filter stopped this reply. Try rewording the question."
+	case StopMaxTokens:
+		return "The model ran out of room before it finished answering. Try a lower thinking level, a shorter question, or a smaller file."
+	case StopRefusal:
+		return "Claude declined to answer this request. Try rewording it, or pick a different model in Settings → AI."
+	case StopPauseTurn:
+		return "The web search took too many steps to finish. Try a narrower question."
+	case StopContextWindow:
+		return "This conversation is too long for the model. Start a new chat and try again."
 	default:
 		return "The model finished without writing an answer. Ask again — this usually clears on a retry."
 	}
@@ -310,13 +325,32 @@ func pricingFor(model string) (ModelPricing, bool) {
 }
 
 // EstimateCostUSD returns the approximate USD cost of a completion from its token
-// usage and model, with ok=false when the model's pricing isn't known.
+// usage and model, with ok=false when the model's pricing isn't known. Claude
+// models are priced from the provider registry; a Claude id the registry does
+// not know (a hand-typed newer model) is priced at the most expensive curated
+// Claude model, so the monthly spend cap errs on the side of protecting you.
 func EstimateCostUSD(model string, u Usage) (float64, bool) {
 	p, ok := pricingFor(model)
+	if !ok {
+		p, ok = claudePricing(model)
+	}
 	if !ok {
 		return 0, false
 	}
 	return float64(u.PromptTokens)/1e6*p.Input + float64(u.CompletionTokens)/1e6*p.Output, true
+}
+
+// claudePricing prices a Claude model id from the provider registry, in USD per
+// million tokens.
+func claudePricing(model string) (ModelPricing, bool) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude") {
+		return ModelPricing{}, false
+	}
+	m, _, ok := aiprovider.PricedModel(aiprovider.ProviderAnthropic, model)
+	if !ok {
+		return ModelPricing{}, false
+	}
+	return ModelPricing{Input: float64(m.InputCentsPerMTok) / 100, Output: float64(m.OutputCentsPerMTok) / 100}, true
 }
 
 // FormatCostUSD renders an estimated cost compactly and honestly: a true zero
@@ -396,7 +430,7 @@ func IsAuthError(msg string) bool {
 	if low == "" {
 		return false
 	}
-	for _, token := range []string{"didn't accept your api key", "invalid api key", "incorrect api key", "invalid_api_key", "unauthorized", "http 401", "authentication failed"} {
+	for _, token := range []string{"didn't accept your api key", "invalid api key", "incorrect api key", "invalid_api_key", "unauthorized", "http 401", "authentication failed", "api key was rejected"} {
 		if strings.Contains(low, token) {
 			return true
 		}
@@ -553,7 +587,8 @@ func GroupModelID(id string) ModelGroup {
 	}
 	if strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") ||
 		strings.HasPrefix(model, "o4") || strings.HasPrefix(model, "o5") ||
-		strings.HasPrefix(model, "gpt-5") || strings.HasPrefix(model, "gpt-6") {
+		strings.HasPrefix(model, "gpt-5") || strings.HasPrefix(model, "gpt-6") ||
+		strings.HasPrefix(model, "claude-") {
 		return ModelGroupReasoning
 	}
 	if strings.HasPrefix(model, "gpt-") || strings.HasPrefix(model, "chatgpt") {

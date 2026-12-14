@@ -14,6 +14,10 @@ and every commit updates this file under `Unreleased`.
 
 - The AI provider registry now lists Claude Opus 5.5 and Claude Sonnet 5.5 (replacing the old Claude 3.5 entries) with current prices, accepts any Claude model id typed by hand, and knows which models accept Anthropic's refusal fallback. It also names a default fast model per provider (gpt-5.4-mini for OpenAI, Claude Sonnet 5.5 for Claude). A model it doesn't know is priced like that provider's most expensive model, so the monthly AI spend cap still protects you. Nothing uses Claude yet.
 
+### Added
+
+- The AI layer can now talk to Claude through Anthropic's official Go SDK, though nothing calls it yet. It translates the app's chats, tools, JSON replies, pictures and PDFs into Claude's format, streams every answer, keeps Claude's thinking intact through the assistant's tool steps, resumes a long web search, and explains a refusal, a cut-off answer or a rejected key in plain English. A Claude refusal is retried on Anthropic's recommended fallback model for the models known to support it.
+
 
 ## [2.5.0] - 2026-12-14
 
