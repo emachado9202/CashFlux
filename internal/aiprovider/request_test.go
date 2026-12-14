@@ -33,7 +33,7 @@ func TestProfileFor(t *testing.T) {
 
 	// A non-OpenAI dialect (Anthropic) falls back to chat-completions over HTTPS.
 	anth, _ := Get("anthropic")
-	am, _ := anth.Model("claude-3-5-sonnet-latest")
+	am, _ := anth.Model(AnthropicMainModelID)
 	ap := anth.For(am, DefaultProfile())
 	if ap.API != APIChatCompletions || ap.Transport != TransportHTTPS {
 		t.Errorf("anthropic profile = %+v, want chat_completions over https", ap)

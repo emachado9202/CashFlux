@@ -10,6 +10,11 @@ package aiprovider
 // call escalates to the flagship reasoning model (gpt-5.5) run at LOW effort, so
 // the escalation buys capability without paying for full-effort reasoning.
 //
+// That is the OpenAI policy. When the household chooses Claude the same shape
+// holds with Claude ids: the fast tier is the configured fast model (Claude Sonnet
+// 5.5 by default, see DefaultFastModelID) and the escalation is the configured
+// main model, both at low effort.
+//
 // The package only models the policy (which model, which request profile) so it
 // stays pure and testable; the wasm/AI layer reads these to place the call and
 // decides when to escalate.

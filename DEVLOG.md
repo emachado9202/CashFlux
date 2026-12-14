@@ -1,3 +1,14 @@
+## 2026-12-14: Claude as a second AI provider, step 1 (registry)
+
+Starting the approved Claude provider work, bottom-up. The `aiprovider` registry's Anthropic entry was stale (Claude 3.5 ids, `/v1` base URL meant for raw HTTP). It now carries `claude-opus-5-5` ($4/$20 per MTok → 400/2000 cents) and `claude-sonnet-5-5` ($2/$10 → 200/1000), the SDK base URL `https://api.anthropic.com`, and `FreeText: true` so the model ids can be settings rather than constants.
+
+Decisions:
+- **Refusal fallback is a model capability**, `Capabilities.RefusalFallback`, true only for the two curated Claude models. A hand-typed id defaults to false, so the beta opt-in is never sent to a model that might reject it.
+- **Fast tier per provider.** `DefaultFastModelID` returns gpt-5.4-mini for OpenAI (unchanged) and Claude Sonnet 5.5 for Claude. `DefaultMainModelID` is blank for OpenAI on purpose: every OpenAI call site keeps the default it already had.
+- **Unknown models are priced high, not skipped.** `PricedModel` prices a free-text id at the provider's most expensive curated model. Under-pricing would let an unknown model spend past the monthly cap; over-pricing only makes the meter cautious.
+
+Next: the Claude translation and SDK layer in `internal/ai`.
+
 ## 2026-12-14 — Release v2.5.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.4.0 to 2.5.0, and the CHANGELOG's Unreleased section becomes [2.5.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

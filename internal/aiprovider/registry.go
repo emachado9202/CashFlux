@@ -9,7 +9,7 @@ package aiprovider
 // must be verified at build, not trusted as a contract.
 var registry = []Provider{
 	{
-		ID: "openai", Label: "OpenAI", Dialect: DialectOpenAI, Auth: AuthBearer,
+		ID: ProviderOpenAI, Label: "OpenAI", Dialect: DialectOpenAI, Auth: AuthBearer,
 		BaseURL: "https://api.openai.com/v1", KeyURL: "https://platform.openai.com/api-keys",
 		Models: []Model{
 			{ID: "gpt-5.5", Label: "GPT-5.5", InputCentsPerMTok: 200, OutputCentsPerMTok: 800,
@@ -63,13 +63,17 @@ var registry = []Provider{
 		},
 	},
 	{
-		ID: "anthropic", Label: "Anthropic (Claude)", Dialect: DialectAnthropic, Auth: AuthXAPIKey,
-		BaseURL: "https://api.anthropic.com/v1", KeyURL: "https://console.anthropic.com/settings/keys",
+		// Anthropic speaks its own Messages dialect through the official SDK, whose
+		// base URL has no /v1 suffix. It accepts free-text model ids so a newer Claude
+		// model can be chosen in Settings without a release. Prices are list prices in
+		// cents per million tokens.
+		ID: ProviderAnthropic, Label: "Anthropic (Claude)", Dialect: DialectAnthropic, Auth: AuthXAPIKey, FreeText: true,
+		BaseURL: "https://api.anthropic.com", KeyURL: "https://console.anthropic.com/settings/keys",
 		Models: []Model{
-			{ID: "claude-3-5-sonnet-latest", Label: "Claude 3.5 Sonnet", InputCentsPerMTok: 300, OutputCentsPerMTok: 1500,
-				Caps: Capabilities{Vision: true, Streaming: true, ToolUse: true, Structured: StructuredNone}},
-			{ID: "claude-3-5-haiku-latest", Label: "Claude 3.5 Haiku", InputCentsPerMTok: 80, OutputCentsPerMTok: 400,
-				Caps: Capabilities{Vision: true, Streaming: true, ToolUse: true, Structured: StructuredNone}},
+			{ID: AnthropicMainModelID, Label: "Claude Opus 5.5", InputCentsPerMTok: 400, OutputCentsPerMTok: 2000,
+				Caps: Capabilities{Vision: true, Streaming: true, ToolUse: true, Reasoning: true, Structured: StructuredJSONSchema, RefusalFallback: true}},
+			{ID: AnthropicFastModelID, Label: "Claude Sonnet 5.5", InputCentsPerMTok: 200, OutputCentsPerMTok: 1000,
+				Caps: Capabilities{Vision: true, Streaming: true, ToolUse: true, Reasoning: true, Structured: StructuredJSONSchema, RefusalFallback: true}},
 		},
 	},
 }

@@ -54,6 +54,11 @@ type Capabilities struct {
 	ToolUse    bool
 	Reasoning  bool // accepts a reasoning-effort parameter (a "thinking" model)
 	Structured Structured
+	// RefusalFallback is true only for models known to accept Anthropic's
+	// server-side refusal fallback (a declined request is re-served by a fallback
+	// model inside the same call). Unknown and free-text ids default to false, so
+	// the opt-in is never sent to a model that would reject it.
+	RefusalFallback bool
 }
 
 // Model is one selectable model on a provider, with indicative pricing in cents per

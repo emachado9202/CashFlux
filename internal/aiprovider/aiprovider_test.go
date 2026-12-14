@@ -57,14 +57,16 @@ func TestDialectAuthPairing(t *testing.T) {
 	}
 }
 
-func TestFreeTextOnlyOpenRouter(t *testing.T) {
+func TestFreeTextOnlyOpenRouterAndAnthropic(t *testing.T) {
 	for _, p := range Providers() {
-		if p.FreeText && p.ID != "openrouter" {
-			t.Errorf("%s: unexpected free-text provider (only the OpenRouter aggregator should be)", p.ID)
+		if p.FreeText && p.ID != "openrouter" && p.ID != "anthropic" {
+			t.Errorf("%s: unexpected free-text provider (only OpenRouter and Anthropic should be)", p.ID)
 		}
 	}
-	if or, _ := Get("openrouter"); !or.FreeText {
-		t.Error("openrouter should accept free-text model ids")
+	for _, id := range []string{"openrouter", "anthropic"} {
+		if p, _ := Get(id); !p.FreeText {
+			t.Errorf("%s should accept free-text model ids", id)
+		}
 	}
 }
 

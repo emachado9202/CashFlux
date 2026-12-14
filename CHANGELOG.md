@@ -10,6 +10,11 @@ and every commit updates this file under `Unreleased`.
 
 - The droplet runbook now puts the Plaid settings in `/etc/cashflux/cashflux.env`, the file the server reads.
 
+### Changed
+
+- The AI provider registry now lists Claude Opus 5.5 and Claude Sonnet 5.5 (replacing the old Claude 3.5 entries) with current prices, accepts any Claude model id typed by hand, and knows which models accept Anthropic's refusal fallback. It also names a default fast model per provider (gpt-5.4-mini for OpenAI, Claude Sonnet 5.5 for Claude). A model it doesn't know is priced like that provider's most expensive model, so the monthly AI spend cap still protects you. Nothing uses Claude yet.
+
+
 ## [2.5.0] - 2026-12-14
 
 ### Added
