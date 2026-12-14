@@ -364,7 +364,7 @@ test.describe("review strip", () => {
     await expect(app.getByTestId(`rhy-review-${slug}`)).toHaveCount(0);
   });
 
-  test("with no OpenAI key the Smart+ footer is one coherent disabled state", async ({ app }) => {
+  test("with no AI key the Smart+ footer is one coherent disabled state", async ({ app }) => {
     await nav(app, "/recurring");
     const optin = app.getByTestId("rhy-smartplus-optin");
     await expect(optin).toBeVisible();
@@ -375,7 +375,7 @@ test.describe("review strip", () => {
     await expect(optin).toHaveAttribute("aria-disabled", "true");
     const foot = app.locator("#sec-review .rhy-review-foot");
     await expect(foot).toHaveClass(/is-disabled/);
-    await expect(foot).toContainText(/needs your own openai key/i);
+    await expect(foot).toContainText(/needs your own openai or claude key/i);
     await expect(foot).toContainText(/tokens/i);
     await expect(foot.locator("a.link")).toHaveAttribute("href", /\/settings/);
     // The disabled label must not also quote the invitation copy.

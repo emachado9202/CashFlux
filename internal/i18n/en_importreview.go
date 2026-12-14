@@ -9,9 +9,9 @@ package i18n
 // the shared en.go.
 var importReviewKeys = Catalog{
 	// Inline OpenAI key setup on the PDF import screen.
-	"importReview.addKey":      "Add OpenAI key",
-	"importReview.keyPrivacy":  "Your key is used directly from this browser to send your PDF to OpenAI when you choose Read statement.",
-	"importReview.keyAria":     "OpenAI API key",
+	"importReview.addKey":      "Add AI key",
+	"importReview.keyPrivacy":  "Your key is used directly from this browser to send your PDF to your AI provider (OpenAI or Anthropic) when you choose Read statement.",
+	"importReview.keyAria":     "AI API key (OpenAI or Claude)",
 	"importReview.keyRemember": "Remember key on this device",
 	"importReview.keyChecking": "Checking key…",
 	"importReview.keySave":     "Save & verify key",

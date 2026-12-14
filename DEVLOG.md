@@ -1,3 +1,15 @@
+## 2026-12-14: Claude provider, step 6 (Settings → AI)
+
+Settings keeps a separate key state per provider, and both write through their own `aiCredentialSlot`. `onKey` reads the selected provider when it is called rather than at render, so a key typed just after a switch cannot land in the wrong slot. The OpenAI-only wrapper functions were removed now that nothing calls them.
+
+The pane gains a provider control in the mode card. While Claude is selected, the Claude key field is shown with the Console link and the claude.ai note, the base-URL override is hidden, and Server mode is disabled with a reason. Both the main and fast model pickers share a builder. With no live list they fall back to the provider's own defaults rather than GPT ids. The model fetch and its effect dependencies follow the route.
+
+The Insights proxy toggle now registers its click handler at a stable position before choosing a branch. With Claude selected it shows a plain line instead of a toggle that would do nothing.
+
+Copy: about 45 English strings that described "your OpenAI key" or "sent to OpenAI" now say OpenAI or Claude / your AI provider. Server-key strings stay OpenAI-only, because the server proxy is. Tests and the rhythm e2e regex that quoted the old wording were updated to match.
+
+New wasm test `TestAISettingsWithClaudeShowTheClaudeKeyAndSkipTheServer`. `GOOS=js GOARCH=wasm go test ./internal/app ./internal/screens` passes under Node. Nothing was checked in a real browser.
+
 ## 2026-12-14: Claude provider, review fixes
 
 A review pass found three issues:

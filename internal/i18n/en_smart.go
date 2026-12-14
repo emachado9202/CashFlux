@@ -125,7 +125,7 @@ var smartKeys = Catalog{
 
 	// AI feature controls.
 	"smart.aiTitle":             "Ask & analyze",
-	"smart.aiNeedsProvider":     "These AI features need an inference provider. Add an OpenAI key (or connect the hosted backend) in Settings to use them.",
+	"smart.aiNeedsProvider":     "These AI features need an inference provider. Add an OpenAI or Claude key (or connect the hosted backend) in Settings to use them.",
 	"smart.aiCostPrefix":        "about",
 	"smart.askTitle":            "Ask about your accounts",
 	"smart.askPlaceholder":      "e.g. Which account grew the most this year?",
@@ -166,7 +166,7 @@ var smartKeys = Catalog{
 	"smart.importPlaceholder":     "paste your CSV header row (e.g. Date,Description,Amount)",
 	"smart.receiptTitle":          "Scan a receipt",
 	"smart.receiptBtn":            "Snap or upload a receipt",
-	"smart.receiptNeedsKey":       "Receipt scanning needs an OpenAI key (vision). Add one in Settings.",
+	"smart.receiptNeedsKey":       "Receipt scanning needs an OpenAI or Claude key (vision). Add one in Settings.",
 }
 
 func init() {

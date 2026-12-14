@@ -18,9 +18,11 @@ and every commit updates this file under `Unreleased`.
 
 ### Added
 
+- Settings → AI has a provider choice: OpenAI or Claude. Claude gets its own key field with a "Get a key" link to the Anthropic Console, plus a note that a claude.ai subscription does not include API access. Both providers have main and fast model pickers that list the models your key can use and also take a typed model ID. Each provider keeps its own key, so switching never loses the other. "Remember my key" covers both keys. The OpenAI-compatible address and Server mode stay OpenAI-only, and while Claude is selected the assistant says it is using Claude directly. Help text, import disclosures and key prompts now name OpenAI or Claude where they describe the key.
 - Settings can now hold a choice of AI provider, a Claude API key, Claude main and fast model ids, and a fast model for OpenAI. The Claude key is treated exactly like the OpenAI key: it stays on this device in its own encrypted record (re-encrypted when App Lock changes), is never written into exports, backups, sync uploads or undo history, can never be planted by an imported file, and is hidden from the assistant's data tools. The provider and model choices are per person, so read-only members may change them. Nothing reads the new settings yet.
 - Every AI request in the browser now goes to Claude when it is given Anthropic's address, and to OpenAI otherwise, so screens pick a provider just by passing the resolved key, address and model. Two new calls, `SendChatWithOptions` and `SendVisionChatWithOptions`, carry a thinking level for the fast tier. Nothing selects Claude yet.
 - The AI layer can now talk to Claude through Anthropic's official Go SDK, though nothing calls it yet. It translates the app's chats, tools, JSON replies, pictures and PDFs into Claude's format, streams every answer, keeps Claude's thinking intact through the assistant's tool steps, resumes a long web search, and explains a refusal, a cut-off answer or a rejected key in plain English. A Claude refusal is retried on Anthropic's recommended fallback model for the models known to support it.
+
 
 
 

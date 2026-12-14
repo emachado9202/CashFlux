@@ -55,19 +55,7 @@ var (
 	aiCredentialSlots = []*aiCredentialSlot{openAICredential, anthropicCredential}
 )
 
-// queueAICredentialSave debounces a save of the OpenAI key.
-func queueAICredentialSave(key string, remember bool, done func(error)) {
-	openAICredential.queueSave(key, remember, done)
-}
-
-// cancelQueuedAICredentialSave drops a pending OpenAI key save.
-func cancelQueuedAICredentialSave() { openAICredential.cancelQueuedSave() }
-
-// saveAICredential stores the OpenAI key (see aiCredentialSlot.save).
-func saveAICredential(key string, remember bool, done func(error)) {
-	openAICredential.save(key, remember, done)
-}
-
+// queueSave debounces a save of this provider's key while it is being typed.
 func (c *aiCredentialSlot) queueSave(key string, remember bool, done func(error)) {
 	if c.timer != nil {
 		c.timer.Stop()
@@ -84,6 +72,7 @@ func (c *aiCredentialSlot) queueSave(key string, remember bool, done func(error)
 	})
 }
 
+// cancelQueuedSave drops a pending debounced save.
 func (c *aiCredentialSlot) cancelQueuedSave() {
 	if c.timer != nil {
 		c.timer.Stop()

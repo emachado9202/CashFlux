@@ -102,7 +102,7 @@ var reviewInboxKeys = Catalog{
 
 	// SMART+ scan strip (C504/C509) — scope and cost stated BEFORE the button.
 	"review.scanTitle":     "Let Smart+ suggest categories",
-	"review.scanNoKey":     "Smart+ reads the merchants your rules and history could not place, and suggests a category for each. It needs an OpenAI key, and it only ever runs when you ask.",
+	"review.scanNoKey":     "Smart+ reads the merchants your rules and history could not place, and suggests a category for each. It needs an OpenAI or Claude key, and it only ever runs when you ask.",
 	"review.scanConnect":   "Connect a key",
 	"review.scanNoGaps":    "Nothing left for Smart+ to do",
 	"review.scanNoGapsSub": "Your rules, history and the merchant list already covered every merchant here.",

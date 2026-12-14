@@ -1087,29 +1087,66 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 	settingsAtom := uistate.UseSettings()
 	goManageMembers := func() { settingsAtom.Set(uistate.SettingsTarget{}); nav.Navigate(uistate.RoutePath("/members")) }
 
-	curKey, curModel := "", ""
+	modelQuery := uic.UseState("")
+	// Each provider keeps its own key (state, settings field and device
+	// credential slot), so switching provider never loses or overwrites the other.
+	curOpenAIKey, curAnthropicKey, curModel, curFastModel := "", "", "", ""
+	curRoute := airoute.Route{Provider: aiprovider.ProviderOpenAI}
 	if a := appstate.Default; a != nil {
 		s := a.Settings()
-		curKey, curModel = s.OpenAIKey, s.OpenAIModel
+		curOpenAIKey, curAnthropicKey = s.OpenAIKey, s.AnthropicKey
+		curModel, curFastModel = airoute.ModelSetting(s), airoute.FastModelSetting(s)
+		curRoute = airoute.Resolve(s)
 	}
-	aiKey := uic.UseState(curKey)
+	openAIKeyState := uic.UseState(curOpenAIKey)
+	anthropicKeyState := uic.UseState(curAnthropicKey)
+	claudeSelected := curRoute.Claude()
+	activeKeyState := openAIKeyState
+	if claudeSelected {
+		activeKeyState = anthropicKeyState
+	}
 	onKey := func(v string) {
-		aiKey.Set(v)
-		if a := appstate.Default; a != nil {
-			s := a.Settings()
-			s.OpenAIKey = v
-			_ = a.PutSettings(s)
+		a := appstate.Default
+		if a == nil {
+			return
 		}
+		// The provider is read at call time, so the field always writes to the
+		// slot of the provider that is selected now.
+		slot, state := openAICredential, openAIKeyState
+		if airoute.Resolve(a.Settings()).Claude() {
+			slot, state = anthropicCredential, anthropicKeyState
+		}
+		state.Set(v)
+		s := a.Settings()
+		slot.set(&s, strings.TrimSpace(v))
+		_ = a.PutSettings(s)
 		// Entering a key opts into remembering it on this device. It is stored
 		// separately from workspace data, encrypted whenever App Lock is active.
 		remember := prefsAtom.Get().RememberAIKey || strings.TrimSpace(v) != ""
-		queueAICredentialSave(v, remember, func(err error) {
+		slot.queueSave(v, remember, func(err error) {
 			if err == nil && remember && !prefsAtom.Get().RememberAIKey {
 				persistRememberPreference(true)
 			}
 		})
 		// A newly configured key can now drive the lock-screen quote-of-the-day —
 		// generate + cache it right away so the user doesn't have to wait for a reload.
+		refreshDailyLockQuote()
+	}
+	onProvider := func(v string) {
+		a := appstate.Default
+		if a == nil {
+			return
+		}
+		s := a.Settings()
+		next := aiprovider.NormalizeProvider(v)
+		if aiprovider.NormalizeProvider(s.AIProvider) == next {
+			return
+		}
+		s.AIProvider = next
+		_ = a.PutSettings(s)
+		modelQuery.Set("")
+		bump()
+		uistate.RequestPersist()
 		refreshDailyLockQuote()
 	}
 	selectModel := func(v string) {
@@ -1119,7 +1156,19 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 		}
 		if a := appstate.Default; a != nil {
 			s := a.Settings()
-			s.OpenAIModel = v
+			airoute.SetModel(&s, v)
+			_ = a.PutSettings(s)
+		}
+		bump()
+	}
+	selectFastModel := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		if a := appstate.Default; a != nil {
+			s := a.Settings()
+			airoute.SetFastModel(&s, v)
 			_ = a.PutSettings(s)
 		}
 		bump()
@@ -1150,7 +1199,6 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 	modelsLoaded := uic.UseState(false)
 	modelsLoading := uic.UseState(false)
 	modelsErr := uic.UseState("")
-	modelQuery := uic.UseState("")
 	activeModelLookup := uic.UseRef((func())(nil))
 	fetchModels := func() func() {
 		if tab != "ai" || aiPrefs.AIDisabled {
@@ -1169,16 +1217,13 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 		if uistate.BackendAIActive(aiPrefs) {
 			return ai.FetchProxyModels(aiPrefs.ServerURL, uistate.EffectiveServerToken(aiPrefs.ServerToken), done, fail)
 		}
-		k := strings.TrimSpace(a.Settings().OpenAIKey)
-		baseURL := strings.TrimSpace(a.Settings().OpenAIBaseURL)
-		if k == "" && !aiprovider.IsLocalEndpoint(baseURL) {
+		route := airoute.Resolve(a.Settings())
+		local := !route.Claude() && aiprovider.IsLocalEndpoint(strings.TrimSpace(a.Settings().OpenAIBaseURL))
+		if route.Key == "" && !local {
 			modelsLoading.Set(false)
 			return nil
 		}
-		if baseURL == "" {
-			baseURL = ai.DefaultBaseURL
-		}
-		return ai.FetchModels(k, baseURL, done, fail)
+		return ai.FetchModels(route.Key, route.BaseURL, done, fail)
 	}
 	startModels := func() {
 		if cancel := activeModelLookup.Get(); cancel != nil {
@@ -1190,8 +1235,8 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 	onUseCustomModel := uic.UseEvent(func() {
 		selectModel(modelQuery.Get())
 	})
-	directKeyReady := len(strings.TrimSpace(aiKey.Get())) >= 20
-	localEndpointReady := aiprovider.IsLocalEndpoint(baseURLState.Get())
+	directKeyReady := len(strings.TrimSpace(activeKeyState.Get())) >= 20
+	localEndpointReady := !claudeSelected && aiprovider.IsLocalEndpoint(baseURLState.Get())
 	// Route changes, newly configured credentials, and unmounts cancel even a manual reload in progress.
 	uic.UseEffect(func() func() {
 		startModels()
@@ -1201,7 +1246,7 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 				activeModelLookup.Set(nil)
 			}
 		}
-	}, tab, aiPrefs.ServerURL, aiPrefs.ServerToken, aiPrefs.BackendDisabled, aiPrefs.AIDisabled, aiPrefs.AIProxyDisabled, directKeyReady, localEndpointReady)
+	}, tab, aiPrefs.ServerURL, aiPrefs.ServerToken, aiPrefs.BackendDisabled, aiPrefs.AIDisabled, aiPrefs.AIProxyDisabled, directKeyReady, localEndpointReady, curRoute.Provider)
 	// Optional web-search API key for the chat's web_search tool (paid/higher-limit
 	// access); kept on-device in its own localStorage entry.
 	wsKey := uic.UseState(uistate.LoadWebSearchKey())
@@ -1439,45 +1484,59 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 			savePrefs(p)
 		}),
 
-		AiKey: aiKey.Get(),
-		OnKey: onKey,
+		AiKey:      activeKeyState.Get(),
+		OnKey:      onKey,
+		Provider:   curRoute.Provider,
+		OnProvider: onProvider,
 		OnAIMode: func(mode string) {
 			p := prefsAtom.Get()
 			p.AIDisabled, p.AIProxyDisabled = applyAIMode(mode, p.AIDisabled, p.AIProxyDisabled)
 			savePrefs(p)
 		},
 		OnRememberKey: func(v bool) {
-			cancelQueuedAICredentialSave()
-			key := ""
-			if a := appstate.Default; a != nil {
-				key = a.Settings().OpenAIKey
+			a := appstate.Default
+			if a == nil {
+				return
 			}
-			saveAICredential(key, v, func(err error) {
-				if err != nil {
-					if appstate.Default != nil {
-						appstate.Default.Log().Error("update remembered OpenAI credential failed", "err", err)
+			// The remember choice covers every provider's key on this device:
+			// both records are saved (or removed) before the preference flips.
+			settings := a.Settings()
+			remaining := len(aiCredentialSlots)
+			failed := false
+			for _, slot := range aiCredentialSlots {
+				slot.cancelQueuedSave()
+				slot.save(slot.get(settings), v, func(err error) {
+					remaining--
+					if err != nil {
+						failed = true
+						a.Log().Error("update remembered AI credential failed", "provider", slot.provider, "err", err)
 					}
-					return
-				}
-				persistRememberPreference(v)
-			})
+					if remaining == 0 && !failed {
+						persistRememberPreference(v)
+					}
+				})
+			}
 		},
-		OnModel:          onModel,
-		OnModelSelect:    selectModel,
-		OnRefreshModels:  startModels,
-		CurModel:         curModel,
-		Models:           modelList.Get(),
-		ModelsLoaded:     modelsLoaded.Get(),
-		ModelQuery:       modelQuery.Get(),
-		OnModelQuery:     func(v string) { modelQuery.Set(v) },
-		OnUseCustomModel: onUseCustomModel,
-		OnReloadModels:   onReloadModels,
-		ModelsLoading:    modelsLoading.Get(),
-		ModelsErr:        modelsErr.Get(),
-		WsKey:            wsKey.Get(),
-		OnWsKey:          onWsKey,
-		BaseURL:          baseURLState.Get(),
-		OnBaseURL:        onBaseURL,
+		OnModel:           onModel,
+		OnModelSelect:     selectModel,
+		OnRefreshModels:   startModels,
+		CurModel:          curModel,
+		DefaultModel:      curRoute.ModelOr(ai.DefaultModelID),
+		CurFastModel:      curFastModel,
+		DefaultFastModel:  curRoute.FastModel,
+		OnFastModelSelect: selectFastModel,
+		Models:            modelList.Get(),
+		ModelsLoaded:      modelsLoaded.Get(),
+		ModelQuery:        modelQuery.Get(),
+		OnModelQuery:      func(v string) { modelQuery.Set(v) },
+		OnUseCustomModel:  onUseCustomModel,
+		OnReloadModels:    onReloadModels,
+		ModelsLoading:     modelsLoading.Get(),
+		ModelsErr:         modelsErr.Get(),
+		WsKey:             wsKey.Get(),
+		OnWsKey:           onWsKey,
+		BaseURL:           baseURLState.Get(),
+		OnBaseURL:         onBaseURL,
 
 		OnExportJSON:    func() { exportJSON(notify) },
 		OnExportCSV:     func() { exportCSV(notify) },

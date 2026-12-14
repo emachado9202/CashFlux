@@ -27,9 +27,9 @@ var aboutKeys = Catalog{
 	"about.cloudSyncControl": "You can turn sync off at any time and delete data from your backend independently of the app.",
 
 	// AI-key disclosure (C292).
-	"about.aiKeyOwnKey":   "AI features use OpenAI's API with your own API key (bring-your-own-key). CashFlux does not provide or proxy an API key.",
+	"about.aiKeyOwnKey":   "AI features use OpenAI's or Anthropic's (Claude) API with your own API key (bring-your-own-key). CashFlux does not provide or proxy an API key.",
 	"about.aiKeyStorage":  "Your key is stored only on this device (in the browser's local storage). It is never sent to a CashFlux server.",
-	"about.aiKeyUsage":    "Your key and only the relevant summary (not raw transactions) are sent directly from your browser to OpenAI, and only when you trigger an AI feature.",
+	"about.aiKeyUsage":    "Your key and only the relevant summary (not raw transactions) are sent directly from your browser to the AI provider you chose (OpenAI or Anthropic), and only when you trigger an AI feature.",
 	"about.aiKeySettings": "Add or remove your key in Settings → AI.",
 
 	// Version card.

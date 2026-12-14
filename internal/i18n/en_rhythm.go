@@ -51,13 +51,13 @@ var rhythmKeys = Catalog{
 	"rhythm.notRecurring":    "Not recurring",
 	"rhythm.seeEvidence":     "See transactions",
 	"rhythm.hideEvidence":    "Hide transactions",
-	"rhythm.lookDeeper":      "Look deeper with Smart+ — about %d tokens, on your OpenAI key",
-	"rhythm.lookDeeperNoKey": "Add an OpenAI key in Settings to look deeper with Smart+",
+	"rhythm.lookDeeper":      "Look deeper with Smart+ — about %d tokens, on your OpenAI or Claude key",
+	"rhythm.lookDeeperNoKey": "Add an OpenAI or Claude key in Settings to look deeper with Smart+",
 	// Disabled state: the button says what it would do, the sentence says why it
 	// can't and where to fix it — never an enabled-looking button beside a
 	// "you need a key" note.
 	"rhythm.lookDeeperLabel":    "Look deeper with Smart+",
-	"rhythm.lookDeeperNeedsKey": "Needs your own OpenAI key — about %d tokens for this scan.",
+	"rhythm.lookDeeperNeedsKey": "Needs your own OpenAI or Claude key — about %d tokens for this scan.",
 	"rhythm.lookDeeperSettings": "Add one in Settings",
 	"rhythm.lookDeeperBusy":     "Looking deeper…",
 	"rhythm.verifiedLocally":    "verified locally",

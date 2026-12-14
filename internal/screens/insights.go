@@ -1932,7 +1932,18 @@ func Insights() ui.Node {
 	// here hid the backend/OpenAI toggle from every hosted user.
 	backendConfigured := uistate.BackendConnectionActive(pr)
 	backendToggle := Fragment()
-	if backendConfigured {
+	// The click handler is registered at a stable position whichever branch shows,
+	// so switching provider while the assistant is open never shifts hooks.
+	toggleProxyClick := OnClick(toggleAIProxy)
+	switch {
+	case backendConfigured && route.Claude():
+		// The server's AI speaks only OpenAI, so with Claude selected there is no
+		// route to toggle — say so instead of offering a switch that does nothing.
+		backendToggle = Div(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, tw.Mb2, tw.FontXS, tw.TextFaint),
+			Attr("data-testid", "assistant-route-claude"),
+			Span(uistate.T("insights.usingClaude")),
+		)
+	case backendConfigured:
 		label := uistate.T("insights.usingOpenAI")
 		action := uistate.T("insights.useBackend")
 		if useBackendAI {
@@ -1941,7 +1952,7 @@ func Insights() ui.Node {
 		}
 		backendToggle = Div(css.Class(tw.Flex, tw.ItemsCenter, tw.Gap2, tw.Mb2, tw.FontXS, tw.TextFaint),
 			Span(label),
-			Button(css.Class(tw.Underline, tw.HoverOpacity100), Type("button"), OnClick(toggleAIProxy), action),
+			Button(css.Class(tw.Underline, tw.HoverOpacity100), Type("button"), toggleProxyClick, action),
 		)
 	}
 

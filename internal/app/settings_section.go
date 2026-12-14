@@ -348,24 +348,34 @@ type settingsRightProps struct {
 	// OnIdleCashBenchmarkAPR: AC15's idle-cash benchmark rate (percent, e.g. "4.5").
 	OnIdleCashBenchmarkAPR uic.Handler // UseEvent
 	// AI
-	AiKey            string
-	OnKey            func(string) // the field owns the hook (see uiw.fieldCore)
-	OnRememberKey    func(bool)
-	OnAIMode         func(string)
-	OnModel          uic.Handler // UseEvent
-	OnModelSelect    func(string)
-	OnRefreshModels  func()
-	CurModel         string
-	Models           []string // model ids from the selected AI route (empty = built-in defaults)
-	ModelsLoaded     bool
-	ModelQuery       string
-	OnModelQuery     func(string)
-	OnUseCustomModel uic.Handler
-	OnReloadModels   uic.Handler // UseEvent — refetch the model list
-	ModelsLoading    bool
-	ModelsErr        string
-	WsKey            string
-	OnWsKey          func(string)
+	// AiKey is the selected provider's key; OnKey writes to that provider's slot.
+	AiKey string
+	OnKey func(string) // the field owns the hook (see uiw.fieldCore)
+	// Provider is aiprovider.ProviderOpenAI or ProviderAnthropic.
+	Provider   string
+	OnProvider func(string)
+	// DefaultModel is the main model used when none is chosen (provider-aware).
+	DefaultModel string
+	// CurFastModel is the chosen fast model ("" = DefaultFastModel).
+	CurFastModel      string
+	DefaultFastModel  string
+	OnFastModelSelect func(string)
+	OnRememberKey     func(bool)
+	OnAIMode          func(string)
+	OnModel           uic.Handler // UseEvent
+	OnModelSelect     func(string)
+	OnRefreshModels   func()
+	CurModel          string
+	Models            []string // model ids from the selected AI route (empty = built-in defaults)
+	ModelsLoaded      bool
+	ModelQuery        string
+	OnModelQuery      func(string)
+	OnUseCustomModel  uic.Handler
+	OnReloadModels    uic.Handler // UseEvent — refetch the model list
+	ModelsLoading     bool
+	ModelsErr         string
+	WsKey             string
+	OnWsKey           func(string)
 	// AG18 — OpenAI-compatible base-URL override (Ollama/LM Studio/proxy).
 	BaseURL   string
 	OnBaseURL func(string)
@@ -399,6 +409,10 @@ type settingsRightProps struct {
 // model ID. Falls back to the raw ID for any future models not yet listed.
 func aiModelDisplayName(model string) string {
 	switch model {
+	case "claude-opus-5-5":
+		return "Claude Opus 5.5"
+	case "claude-sonnet-5-5":
+		return "Claude Sonnet 5.5"
 	case "", "gpt-6.2-sol":
 		// Covers "" (unset) and the default selection.
 		return "GPT-6.2 Sol"
@@ -425,10 +439,10 @@ func aiModelDisplayName(model string) string {
 // from OpenAI when available, else the built-in defaults. The current selection is
 // always included so a custom or older model stays visible even when it isn't in
 // the fetched list.
-func modelIDList(models []string, cur string) []string {
+func modelIDList(models []string, cur string, defaults []string) []string {
 	ids := models
 	if len(ids) == 0 {
-		ids = append([]string(nil), ai.DefaultModelIDs...)
+		ids = append([]string(nil), defaults...)
 	}
 	cur = strings.TrimSpace(cur)
 	if cur != "" {
@@ -440,6 +454,44 @@ func modelIDList(models []string, cur string) []string {
 		ids = append([]string{cur}, ids...)
 	}
 	return ai.SortModelIDs(ids, cur)
+}
+
+// modelPickerOptions builds the model picker's options: the live list (or the
+// provider's defaults while it loads), with the active model always present.
+func modelPickerOptions(models []string, loaded bool, active string, defaults []string) []ui.PickerOption {
+	all := modelIDList(models, active, defaults)
+	opts := make([]ui.PickerOption, 0, len(all))
+	for _, m := range all {
+		display := aiModelDisplayName(m)
+		secondary := modelGroupLabel(m)
+		if display != m {
+			secondary = m + " · " + secondary
+		}
+		if loaded && !containsModelID(models, m) {
+			secondary += " (" + uistate.T("settings.aiModelNotLatest") + ")"
+		}
+		opts = append(opts, ui.PickerOption{Value: m, Label: display, Secondary: secondary})
+	}
+	return opts
+}
+
+// firstNonEmpty returns the first of values that is not blank.
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// modelPickerLabel is the closed picker's label for the active model.
+func modelPickerLabel(models []string, loaded bool, active string) string {
+	label := modelGroupLabel(active) + " · " + aiModelDisplayName(active)
+	if loaded && !containsModelID(models, active) {
+		label += " (" + uistate.T("settings.aiModelNotLatest") + ")"
+	}
+	return label
 }
 
 func filterModelIDs(models []string, query string) []string {
@@ -644,16 +696,28 @@ func idleCashBenchmarkDisplay(apr float64) string {
 	return strconv.FormatFloat(apr, 'f', -1, 64)
 }
 
+// anthropicKeyURL is where a Claude API key is created (the Anthropic Console).
+func anthropicKeyURL() string {
+	p, _ := aiprovider.Get(aiprovider.ProviderAnthropic)
+	return p.KeyURL
+}
+
 // settingsAIPane renders the AI tab using the shared StatusHero, Pipeline, Card,
 // .card-grid-2, Callout, ToggleRow, Pill, and TextInput primitives — matching
 // the Cloud, Data, and Advanced tabs. Pure rendering helper — no hooks.
 func settingsAIPane(p settingsRightProps) uic.Node {
 	serverAvailable := uistate.BackendConnectionActive(p.Pr)
+	claude := aiprovider.NormalizeProvider(p.Provider) == aiprovider.ProviderAnthropic
 	mode := deriveAIMode(p.Pr.AIDisabled, p.Pr.AIProxyDisabled, serverAvailable)
+	// The server's AI speaks only OpenAI: with Claude selected, Server mode is
+	// never used (see uistate.BackendAIActive), so the pane shows the direct route.
+	if claude && mode == aiModeServer {
+		mode = aiModeOn
+	}
 	aiOff := mode == aiModeOff
 	serverAI := mode == aiModeServer
 	hasKey := strings.TrimSpace(p.AiKey) != ""
-	localEP := mode == aiModeOn && aiprovider.IsLocalEndpoint(p.BaseURL)
+	localEP := mode == aiModeOn && !claude && aiprovider.IsLocalEndpoint(p.BaseURL)
 	routeText := func(serverKey, directKey string, args ...any) string {
 		if serverAI {
 			return uistate.T(serverKey, args...)
@@ -710,6 +774,10 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 
 	destVal := uistate.T("ai1.pipelineOpenAI")
 	destSub := uistate.T("ai1.pipelineOpenAISub")
+	if claude {
+		destVal = uistate.T("ai1.pipelineAnthropic")
+		destSub = uistate.T("ai1.pipelineAnthropicSub")
+	}
 	destTone := ui.PipelineNeutral
 	switch {
 	case aiOff:
@@ -719,7 +787,7 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 		destVal = backendHost(p.Pr.ServerURL)
 		destSub = uistate.T("ai1.pipelineServerSub")
 		destTone = ui.PipelinePositive
-	case strings.TrimSpace(p.BaseURL) != "":
+	case !claude && strings.TrimSpace(p.BaseURL) != "":
 		destVal = backendHost(p.BaseURL)
 		if localEP {
 			destSub = uistate.T("ai1.pipelineLocalSub")
@@ -741,6 +809,10 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 		},
 	})
 
+	keyPlaceholder, keyTestID, keyExplainer := uistate.T("settings.aiKeyPlaceholder"), "settings-ai-device-key", uistate.T("settings.aiKeyExplainer")
+	if claude {
+		keyPlaceholder, keyTestID, keyExplainer = uistate.T("settings.aiAnthropicKeyPlaceholder"), "settings-ai-anthropic-key", uistate.T("settings.aiKeyExplainerClaude")
+	}
 	connectionCard := ui.Card(ui.CardProps{
 		TestID: "ai-connection-card",
 		Header: Div(css.Class("card-head"),
@@ -758,8 +830,16 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 				),
 				Fragment(
 					ui.TextInput(ui.TextFieldProps{Class: "set-input", Value: p.AiKey, OnInput: p.OnKey,
-						AriaLabel: uistate.T("settings.aiKeyPlaceholder"), Placeholder: uistate.T("settings.aiKeyPlaceholder"),
-						Extra: []any{Type("password"), Attr("data-testid", "settings-ai-device-key")}}),
+						AriaLabel: keyPlaceholder, Placeholder: keyPlaceholder,
+						Extra: []any{Type("password"), Attr("data-testid", keyTestID)}}),
+					// Claude keys come from the Anthropic Console; a claude.ai
+					// subscription is a different product and has no API access.
+					If(claude, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1), Attr("data-testid", "settings-ai-anthropic-help"),
+						A(Href(anthropicKeyURL()), Attr("target", "_blank"), Attr("rel", "noopener noreferrer"),
+							css.Class(tw.FontMD, tw.Underline), Attr("data-testid", "settings-ai-anthropic-key-link"),
+							uistate.T("settings.aiAnthropicGetKey")),
+						P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiAnthropicKeyNote")),
+					)),
 					If(!hasKey, ui.Callout(ui.CalloutProps{Tone: ui.CalloutInfo, Body: Span(uistate.T("settings.aiNoKey"))})),
 					Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
 						ui.ToggleRow(ui.ToggleRowProps{Label: uistate.T("settings.rememberKey"), On: p.Pr.RememberAIKey, OnChange: p.OnRememberKey}),
@@ -767,19 +847,20 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 					),
 					// AG18: point the app at any OpenAI-compatible endpoint (a local model or a
 					// proxy) — the honest "no key leaves the house" path. Blank = OpenAI direct.
-					Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2),
+					// Claude always talks to Anthropic, so the override is OpenAI-only.
+					If(!claude, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2),
 						Div(css.Class(tw.FontMD, tw.FontSemibold), uistate.T("settings.aiBaseUrlTitle")),
 						ui.TextInput(ui.TextFieldProps{Class: "set-input", Value: p.BaseURL, OnInput: p.OnBaseURL,
 							AriaLabel: uistate.T("settings.aiBaseUrlTitle"), Placeholder: uistate.T("settings.aiBaseUrlPlaceholder"),
 							Extra: []any{Attr("spellcheck", "false"), Attr("data-testid", "settings-ai-base-url")}}),
 						P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiBaseUrlHint")),
 						If(localEP, ui.Callout(ui.CalloutProps{Tone: ui.CalloutOK, Body: Span(uistate.T("settings.aiBaseUrlLocal"))})),
-					),
+					)),
 					ui.Callout(ui.CalloutProps{
 						Tone: ui.CalloutInfo,
 						Body: Fragment(
 							P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiKeyTrust")),
-							P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiKeyExplainer")),
+							P(css.Class(tw.FontXS, tw.TextDim), keyExplainer),
 						),
 					}),
 				),
@@ -787,31 +868,19 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 		),
 	})
 
-	allModels := modelIDList(p.Models, p.CurModel)
+	defaultModels := ai.DefaultModelIDs
+	if claude {
+		defaultModels = []string{aiprovider.AnthropicMainModelID, aiprovider.AnthropicFastModelID}
+	}
 	activeModelID := strings.TrimSpace(p.CurModel)
 	if activeModelID == "" {
-		activeModelID = ai.DefaultModelID
+		activeModelID = firstNonEmpty(p.DefaultModel, ai.DefaultModelID)
 	}
-	pickerOpts := make([]ui.PickerOption, 0, len(allModels))
-	for _, m := range allModels {
-		display := aiModelDisplayName(m)
-		secondary := modelGroupLabel(m)
-		if display != m {
-			secondary = m + " · " + secondary
-		}
-		if p.ModelsLoaded && !containsModelID(p.Models, m) {
-			secondary += " (" + uistate.T("settings.aiModelNotLatest") + ")"
-		}
-		pickerOpts = append(pickerOpts, ui.PickerOption{
-			Value:     m,
-			Label:     display,
-			Secondary: secondary,
-		})
-	}
-	selectedModelLabel := modelGroupLabel(activeModelID) + " · " + aiModelDisplayName(activeModelID)
-	if p.ModelsLoaded && !containsModelID(p.Models, activeModelID) {
-		selectedModelLabel += " (" + uistate.T("settings.aiModelNotLatest") + ")"
-	}
+	pickerOpts := modelPickerOptions(p.Models, p.ModelsLoaded, activeModelID, defaultModels)
+	selectedModelLabel := modelPickerLabel(p.Models, p.ModelsLoaded, activeModelID)
+	activeFastModelID := firstNonEmpty(strings.TrimSpace(p.CurFastModel), p.DefaultFastModel)
+	fastPickerOpts := modelPickerOptions(p.Models, p.ModelsLoaded, activeFastModelID, defaultModels)
+	selectedFastLabel := modelPickerLabel(p.Models, p.ModelsLoaded, activeFastModelID)
 	commitModel := p.OnModelSelect
 	var modelCountPill uic.Node
 	if len(p.Models) > 0 {
@@ -858,10 +927,27 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 				}),
 			),
 			P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiModelKindsHint")),
+			// The fast model runs the quick smart suggestions first; the main model
+			// steps in when the quick answer isn't good enough. Server mode keeps the
+			// server's own routing, so the choice applies to the direct route only.
+			If(!serverAI, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
+				ui.Picker(ui.PickerProps{
+					ID:            "settings-ai-fast-model-picker",
+					TestID:        "settings-ai-fast-model",
+					Label:         uistate.T("settings.aiFastModel"),
+					Placeholder:   uistate.T("settings.aiFastModelSearch"),
+					SelectedLabel: selectedFastLabel,
+					Options:       fastPickerOpts,
+					Searchable:    true,
+					OnCommit:      p.OnFastModelSelect,
+					OnCreate:      p.OnFastModelSelect,
+				}),
+				P(css.Class(tw.FontXS, tw.TextDim), uistate.T("settings.aiFastModelHint", aiModelDisplayName(p.DefaultFastModel))),
+			)),
 			ui.Callout(ui.CalloutProps{
 				Tone: modelCalloutTone,
 				Body: Fragment(
-					P(css.Class(tw.FontXS, tw.TextDim), routeText("settings.aiServerModelNote", "settings.aiModelNote", aiModelDisplayName(p.CurModel))),
+					P(css.Class(tw.FontXS, tw.TextDim), routeText("settings.aiServerModelNote", "settings.aiModelNote", aiModelDisplayName(activeModelID))),
 					If(len(p.Models) > 0, P(css.Class(tw.FontXS, tw.TextDim), routeText("settings.aiServerModelLive", "settings.aiModelLive", len(p.Models)))),
 					If(strings.TrimSpace(p.ModelsErr) != "", P(css.Class(tw.FontXS, tw.TextDim), routeText("settings.aiServerModelLoadFailed", "settings.aiModelLoadFailed"))),
 				),
@@ -899,6 +985,14 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 	if !serverAvailable {
 		serverTitle = uistate.T("ai1.modeServerNeedsCloud")
 	}
+	serverDisabled := !serverAvailable || claude
+	if claude {
+		serverTitle = uistate.T("ai1.modeServerOpenAIOnly")
+	}
+	providerSelected := aiprovider.ProviderOpenAI
+	if claude {
+		providerSelected = aiprovider.ProviderAnthropic
+	}
 	modeCard := ui.Card(ui.CardProps{
 		TestID: "ai-mode-card",
 		Header: Div(css.Class("card-head"),
@@ -906,9 +1000,24 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 		),
 		Body: ui.SettingList(
 			ui.SettingRow(ui.SettingRowProps{
+				Title:       uistate.T("ai1.providerRowTitle"),
+				Description: uistate.T("ai1.providerRowHint"),
+				Meta:        Span(uistate.T("ai1.providerSharedNote")),
+				Action: ui.Segmented(ui.SegmentedProps{
+					Label:    uistate.T("ai1.providerAria"),
+					Selected: providerSelected,
+					OnSelect: p.OnProvider,
+					Options: []ui.SegOption{
+						{Value: aiprovider.ProviderOpenAI, Label: uistate.T("ai1.providerOpenAI"), TestID: "settings-ai-provider-openai"},
+						{Value: aiprovider.ProviderAnthropic, Label: uistate.T("ai1.providerClaude"), TestID: "settings-ai-provider-claude"},
+					},
+				}),
+			}),
+			ui.SettingRow(ui.SettingRowProps{
 				Title:       uistate.T("ai1.modeRowTitle"),
 				Description: modeHint,
-				Meta:        If(!serverAvailable, Span(uistate.T("ai1.modeServerNeedsCloud"))),
+				Meta: IfElse(claude && serverAvailable, Span(uistate.T("ai1.modeServerOpenAIOnly")),
+					If(!serverAvailable, Span(uistate.T("ai1.modeServerNeedsCloud")))),
 				Action: ui.Segmented(ui.SegmentedProps{
 					Label:    uistate.T("ai1.modeAria"),
 					Selected: mode,
@@ -916,7 +1025,7 @@ func settingsAIPane(p settingsRightProps) uic.Node {
 					Options: []ui.SegOption{
 						{Value: aiModeOff, Label: uistate.T("ai1.modeOff"), TestID: "settings-ai-mode-off"},
 						{Value: aiModeOn, Label: uistate.T("ai1.modeOn"), TestID: "settings-ai-mode-on"},
-						{Value: aiModeServer, Label: uistate.T("ai1.modeServer"), TestID: "settings-ai-mode-server", Disabled: !serverAvailable, Title: serverTitle},
+						{Value: aiModeServer, Label: uistate.T("ai1.modeServer"), TestID: "settings-ai-mode-server", Disabled: serverDisabled, Title: serverTitle},
 					},
 				}),
 			}),

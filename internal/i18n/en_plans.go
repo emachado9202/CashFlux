@@ -11,7 +11,7 @@ var plansKeys = Catalog{
 	"plans.freeTagline":   "Everything on this device, forever.",
 	"plans.freeFeature1":  "Full budgeting, goals, and reports",
 	"plans.freeFeature2":  "Planning, debt payoff, and insights",
-	"plans.freeFeature3":  "AI with your own OpenAI key",
+	"plans.freeFeature3":  "AI with your own OpenAI or Claude key",
 	"plans.freeFeature4":  "No account required · no expiry",
 	"plans.freePrice":     "$0 / forever",
 	"plans.cloudTitle":    "Cloud — optional add-on",

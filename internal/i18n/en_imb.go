@@ -28,7 +28,7 @@ func init() {
 		"imb.invalidReply":               "OpenAI returned unreadable data. Your draft is safe. Try again or use the on-device parser.",
 		"imb.invalidRow":                 "Check this row's date, amount, currency and account before importing.",
 		"imb.sourceRequired":             "Choose a file or paste text before asking Smart+ to read it.",
-		"imb.directKeyRequired":          "This Smart+ source currently needs your own OpenAI key in Settings. The on-device parser works without a key.",
+		"imb.directKeyRequired":          "This Smart+ source currently needs your own OpenAI or Claude key in Settings. The on-device parser works without a key.",
 		"imb.textLimit":                  "This text is too long for Smart+. Use at most %d bytes or split it into smaller parts.",
 		"imb.suggestionLimit":            "Choose existing categories and suggest for at most %d uncategorized rows at once.",
 		"imb.spendCap":                   "The monthly AI spending limit has been reached. You can still use the on-device import tools.",

@@ -86,7 +86,7 @@ func TestImageImportDisclosesOpenAITransferBeforeActionIMPC(t *testing.T) {
 	f := render.New(t)
 	defer f.Cleanup()
 	f.Render(ui.CreateElement(ImageImportCard, imageImportCardProps{}))
-	if !strings.Contains(f.Text(), "image is sent to OpenAI") {
+	if !strings.Contains(f.Text(), "image is sent to your AI provider (OpenAI or Anthropic)") {
 		t.Fatalf("AI transfer disclosure missing from image card: %q", f.Text())
 	}
 }

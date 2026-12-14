@@ -4,8 +4,8 @@ package i18n
 
 // impcKeys contains English copy for safer transaction import previews and limits.
 var impcKeys = Catalog{
-	"impc.aiDisclosure":         "The image is sent to OpenAI with your key only after you choose Read with AI. OpenAI charges for the request.",
-	"impc.aiNeedsKey":           "Add an OpenAI key in Settings before using this AI feature.",
+	"impc.aiDisclosure":         "The image is sent to your AI provider (OpenAI or Anthropic) with your key only after you choose Read with AI. Your provider charges for the request.",
+	"impc.aiNeedsKey":           "Add an OpenAI or Claude key in Settings before using this AI feature.",
 	"impc.fileTooLarge":         "This %s is too large. Choose a file no larger than %s.",
 	"impc.backupTooLarge":       "This %s is too large to restore. Choose a backup no larger than %s.",
 	"impc.tooManyRows":          "This file has more than %d rows. Split it into smaller files and try again.",
@@ -22,9 +22,9 @@ var impcKeys = Catalog{
 	"impc.importManyToAccount":  "Import %d transactions to %s",
 	"impc.close":                "Close",
 	"impc.suggestCategoriesAll": "Suggest categories with AI",
-	"impc.pdfDisclosure":        "The PDF is sent to OpenAI with your key only after you choose Read statement. OpenAI charges for the request.",
-	"impc.extractDisclosure":    "The statement text is sent to OpenAI with your key only after you choose Extract with AI. OpenAI charges for the request.",
-	"impc.suggestDisclosure":    "Transaction descriptions and category names are sent to OpenAI with your key only after you choose Suggest categories with AI. OpenAI charges for the request.",
+	"impc.pdfDisclosure":        "The PDF is sent to your AI provider (OpenAI or Anthropic) with your key only after you choose Read statement. Your provider charges for the request.",
+	"impc.extractDisclosure":    "The statement text is sent to your AI provider (OpenAI or Anthropic) with your key only after you choose Extract with AI. Your provider charges for the request.",
+	"impc.suggestDisclosure":    "Transaction descriptions and category names are sent to your AI provider (OpenAI or Anthropic) with your key only after you choose Suggest categories with AI. Your provider charges for the request.",
 	"impc.categoriesSuggested":  "Categories suggested.",
 	"impc.formatTitle":          "Check the statement format",
 	"impc.dateOrder":            "Date order",
