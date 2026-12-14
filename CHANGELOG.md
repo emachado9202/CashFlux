@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-14
+
 ### Fixed
 
 - Sync no longer gets stuck on a big change. One large edit, such as a bank's whole history arriving at once, was sent as a single upload over the server's 1 MB limit, refused on every try, and blocked that device's sync ("change blob exceeds configured size limit"). Big edits now go up as several smaller uploads, and one already stuck is split on the next sync.

@@ -1,3 +1,7 @@
+## 2026-12-14 — Release v2.6.1
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.0 to 2.6.1, and the CHANGELOG's Unreleased section becomes [2.6.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-14: Big edits no longer block sync
 
 A phone stopped syncing with "append v2 changes: change blob exceeds configured size limit". The engine queues each save as one outbox entry and never splits it. Re-linking the Amex cards brought the whole history back in one apply, and that entry went over the server's 1 MiB `CASHFLUX_SERVER_V2_CHANGE_MAX_BYTES`. The server refuses the whole append, so the entry fails on every sync, forever.
