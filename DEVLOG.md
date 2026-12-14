@@ -1,3 +1,9 @@
+## 2026-12-14: Claude rejected the assistant's tools
+
+The first real assistant request on Claude failed: "tools.2.custom.input_schema: input_schema does not support oneOf, allOf, or anyOf at the top level". Four tools (`add_transaction`, `categorize_transactions`, `add_goal_contribution`, `complete_task`) state "account_id or account" with a top-level `anyOf`, which OpenAI accepts and Claude does not. The tool test used a mock server, so it never saw Anthropic's validation.
+
+`claudeToolDefs` now drops a top-level `anyOf`/`oneOf`/`allOf` and adds the same rule to the description ("Provide at least one of: account_id, account."). The tools validate their own arguments, so a model that misses the note gets the existing plain-English refusal. Nested combinators inside properties are left alone; Claude accepts those. OpenAI requests are unchanged.
+
 ## 2026-12-14 — Release v2.6.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.5.0 to 2.6.0, and the CHANGELOG's Unreleased section becomes [2.6.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

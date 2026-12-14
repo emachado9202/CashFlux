@@ -310,6 +310,7 @@ func claudeToolDefs(tools []Tool) ([]anthropic.BetaToolUnionParam, error) {
 	out := make([]anthropic.BetaToolUnionParam, 0, len(tools))
 	for _, t := range tools {
 		schema := anthropic.BetaToolInputSchemaParam{}
+		note := ""
 		if len(t.Function.Parameters) > 0 {
 			var fields map[string]any
 			if err := json.Unmarshal(t.Function.Parameters, &fields); err != nil {
@@ -328,17 +329,64 @@ func claudeToolDefs(tools []Tool) ([]anthropic.BetaToolUnionParam, error) {
 			delete(fields, "type")
 			delete(fields, "properties")
 			delete(fields, "required")
+			note = claudeTopLevelAlternatives(fields)
 			if len(fields) > 0 {
 				schema.ExtraFields = fields
 			}
 		}
 		tool := anthropic.BetaToolParam{Name: t.Function.Name, InputSchema: schema}
-		if d := strings.TrimSpace(t.Function.Description); d != "" {
+		if d := strings.TrimSpace(strings.TrimSpace(t.Function.Description) + " " + note); d != "" {
 			tool.Description = anthropic.String(d)
 		}
 		out = append(out, anthropic.BetaToolUnionParam{OfTool: &tool})
 	}
 	return out, nil
+}
+
+// claudeTopLevelAlternatives removes the anyOf, oneOf and allOf keywords from
+// the top level of a tool's input schema, which Claude rejects there, and
+// returns a sentence for the tool's description that states the same rule. The
+// app's tools validate their own input, so the rule still holds when the model
+// misses it. A branch that only lists required fields reads as "Provide at
+// least one of: a, b." (anyOf), "Provide exactly one of: a, b." (oneOf) or
+// "Provide all of: a, b." (allOf); any other branch is dropped without a note.
+func claudeTopLevelAlternatives(fields map[string]any) string {
+	var notes []string
+	for _, kw := range []struct{ key, lead string }{
+		{"anyOf", "Provide at least one of: "},
+		{"oneOf", "Provide exactly one of: "},
+		{"allOf", "Provide all of: "},
+	} {
+		branches, ok := fields[kw.key].([]any)
+		if !ok {
+			if _, present := fields[kw.key]; present {
+				delete(fields, kw.key)
+			}
+			continue
+		}
+		delete(fields, kw.key)
+		var names []string
+		for _, b := range branches {
+			branch, ok := b.(map[string]any)
+			if !ok {
+				continue
+			}
+			req, _ := branch["required"].([]any)
+			var group []string
+			for _, r := range req {
+				if s, ok := r.(string); ok {
+					group = append(group, s)
+				}
+			}
+			if len(group) > 0 {
+				names = append(names, strings.Join(group, " and "))
+			}
+		}
+		if len(names) > 0 {
+			notes = append(notes, kw.lead+strings.Join(names, ", ")+".")
+		}
+	}
+	return strings.Join(notes, " ")
 }
 
 // claudeUnsupportedSchemaKeys are JSON Schema keywords structured outputs reject.

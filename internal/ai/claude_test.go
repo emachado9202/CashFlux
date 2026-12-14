@@ -448,3 +448,48 @@ func TestOpenAIBodyUnchangedByOptionsPath(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeToolDefsMoveTopLevelAlternativesIntoTheDescription(t *testing.T) {
+	cases := []struct {
+		name, schema, wantNote string
+	}{
+		{"anyOf", `{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"string"}},"anyOf":[{"required":["a"]},{"required":["b"]}]}`, "Provide at least one of: a, b."},
+		{"oneOf", `{"type":"object","properties":{"a":{"type":"string"}},"oneOf":[{"required":["a"]},{"required":["b","c"]}]}`, "Provide exactly one of: a, b and c."},
+		{"allOf without required", `{"type":"object","properties":{"a":{"type":"string"}},"allOf":[{"properties":{"a":{"minLength":1}}}]}`, ""},
+		{"none", `{"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			defs, err := claudeToolDefs([]Tool{FunctionTool("pick", "Pick one.", json.RawMessage(tc.schema))})
+			if err != nil {
+				t.Fatalf("claudeToolDefs: %v", err)
+			}
+			raw, err := json.Marshal(defs[0])
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			var got struct {
+				Description string         `json:"description"`
+				InputSchema map[string]any `json:"input_schema"`
+			}
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			for _, k := range []string{"anyOf", "oneOf", "allOf"} {
+				if _, ok := got.InputSchema[k]; ok {
+					t.Fatalf("input_schema still has top-level %s: %s", k, raw)
+				}
+			}
+			want := "Pick one."
+			if tc.wantNote != "" {
+				want += " " + tc.wantNote
+			}
+			if got.Description != want {
+				t.Fatalf("description = %q, want %q", got.Description, want)
+			}
+			if tc.name == "none" && got.InputSchema["additionalProperties"] != false {
+				t.Fatalf("other schema keywords must stay: %s", raw)
+			}
+		})
+	}
+}

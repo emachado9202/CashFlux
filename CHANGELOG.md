@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- The assistant works with Claude again. Claude rejected every assistant request because four of the assistant's tools (add a transaction, categorize transactions, record a goal contribution, complete a to-do) say "give this field or that one" with `anyOf` at the top of their input schema, which Claude does not allow there. For Claude that rule is now moved into the tool's description; the tools still check their own input.
+
 ## [2.6.0] - 2026-12-14
 
 ### Fixed
