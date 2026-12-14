@@ -5,6 +5,7 @@
 package screens
 
 import (
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strconv"
 	"strings"
 	"time"
@@ -178,12 +179,24 @@ type documentsController struct {
 }
 
 // activeOpenAIKey returns the session-scoped key entered inline in the importer
-// when present, falling back to the persisted device key in Settings (#274).
+// when present, falling back to the selected provider's device key in Settings
+// (#274). Despite the historical name it serves Claude too.
 func (c *documentsController) activeOpenAIKey() string {
 	if c.sessionOpenAIKey.Get() != "" {
 		return c.sessionOpenAIKey.Get()
 	}
-	return c.settings.OpenAIKey
+	return c.route().Key
+}
+
+// route resolves the selected AI provider from the importer's settings snapshot.
+func (c *documentsController) route() airoute.Route { return airoute.Resolve(c.settings) }
+
+// providerName is the selected AI service's name for plain-English messages.
+func (c *documentsController) providerName() string {
+	if c.route().Claude() {
+		return "Claude"
+	}
+	return "OpenAI"
 }
 
 func useDocumentsController() *documentsController {
@@ -679,10 +692,7 @@ func (c *documentsController) useChooseImage() {
 	c.settings = c.app.Settings()
 	c.pr = uistate.UsePrefs().Get().Normalize()
 	c.useBackendAI = uistate.BackendAIActive(c.pr)
-	c.aiModel = c.settings.OpenAIModel
-	if c.aiModel == "" {
-		c.aiModel = "gpt-5.4-mini"
-	}
+	c.aiModel = c.route().ModelOr("gpt-5.4-mini")
 }
 
 func (c *documentsController) useReadAI() {
@@ -904,16 +914,16 @@ func (c *documentsController) usePdfCard() {
 		}
 		trimmed := strings.TrimSpace(keyDraft.Get())
 		if trimmed == "" {
-			keyErr.Set("Enter your OpenAI API key to continue.")
+			keyErr.Set(uistate.T("imc.inlineKeyEmpty", c.providerName()))
 			return
 		}
 		keyChecking.Set(true)
 		keyErr.Set("")
-		ai.FetchModels(trimmed, ai.DefaultBaseURL, func(_ []string) {
+		ai.FetchModels(trimmed, c.route().DefaultBaseURL(), func(_ []string) {
 			keyChecking.Set(false)
 			if keyRemember.Get() && c.app != nil {
 				s := c.app.Settings()
-				s.OpenAIKey = trimmed
+				airoute.SetKey(&s, trimmed)
 				if err := c.app.PutSettings(s); err != nil {
 					keyErr.Set("Key verified, but could not save to this device.")
 					return
@@ -933,7 +943,7 @@ func (c *documentsController) usePdfCard() {
 		}, func(msg string) {
 			keyChecking.Set(false)
 			if strings.TrimSpace(msg) == "" {
-				msg = "Could not verify that OpenAI key. Check the key and try again."
+				msg = uistate.T("imc.inlineKeyRejected", c.providerName())
 			}
 			keyErr.Set(msg)
 		})

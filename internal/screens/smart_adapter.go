@@ -6,6 +6,7 @@ package screens
 
 import (
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strconv"
 	"time"
 
@@ -158,7 +159,7 @@ func runActionableFindings(app *appstate.App, weekStart time.Weekday) []smart.In
 }
 
 // aiProviderConfigured reports whether the user has an inference provider set up
-// (a stored OpenAI key, or the hosted backend AI). It drives the "needs a
+// (a key for the selected provider, or the hosted backend AI). It drives the "needs a
 // provider" hint on AI features so the cost story stays honest.
 func aiProviderConfigured(app *appstate.App, backendAI bool) bool {
 	if uistate.LoadPrefs().Normalize().AIDisabled {
@@ -167,7 +168,7 @@ func aiProviderConfigured(app *appstate.App, backendAI bool) bool {
 	if backendAI {
 		return true
 	}
-	return app.Settings().OpenAIKey != ""
+	return airoute.Resolve(app.Settings()).HasKey()
 }
 
 // accountsPageInsights runs the Accounts page's insight pass once per data revision,

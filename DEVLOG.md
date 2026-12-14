@@ -1,3 +1,13 @@
+## 2026-12-14: Claude provider, step 5 (one route for every AI call)
+
+New pure package `internal/airoute`. `Resolve(Settings)` returns a `Route`: provider, key, base URL, main/fast/escalation models and effort. It also has `HasKey`, `ProxyAllowed`, `DefaultBaseURL`, `ModelOr`, `FastEffort`/`EscalationEffort` (`low` for Claude, blank for OpenAI so OpenAI request bodies stay byte-identical), `Accepts`, and setters that write to the selected provider's fields. It is table-tested, including "a Claude pick never lands in the OpenAI field".
+
+Each call site that read `OpenAIKey` / `OpenAIModel` / `ai.DefaultBaseURL` now reads the route. These are insights, smart AI, the keygate, the import controller and jobs, the receipt split, bills, recurring, allocate, the dashboard quote, the lock quote, the scheduled agent runner, FX web search, the support-bundle flags and `hasAIProvider`. `internal/ai` dispatches on the base URL, so screens still never branch on the provider. The proxy bypass sits in one place, `uistate.BackendAIActive`, and lockquote, which computes its own backend flag, also checks `ProxyAllowed`.
+
+Edge handled: a conversation remembers its model (C390). After switching provider, a remembered `gpt-*` model would otherwise be sent to Anthropic. `Route.Accepts` drops a remembered model that belongs to the other provider, both when the conversation is reopened and when a message is sent. `importai.CapabilitiesFor` now treats `claude-*` like the GPT-5 family: low effort, no temperature.
+
+The Settings UI still edits only the OpenAI fields. That is step 6.
+
 ## 2026-12-14: Claude provider, step 4 (settings and the second device key)
 
 `store.Settings` gains `AIProvider`, `AnthropicKey`, `AnthropicModel`, `AnthropicFastModel` and `OpenAIFastModel`. They are additive JSON fields, so there is no schema bump, and they were added at the end of the struct so gofmt did not realign the existing fields.

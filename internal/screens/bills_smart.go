@@ -6,6 +6,7 @@ package screens
 
 import (
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strings"
 	"time"
 
@@ -255,7 +256,8 @@ func BillsSmartForm(props BillsSmartFormProps) ui.Node {
 		settings := app.Settings()
 		pr := uistate.LoadPrefs().Normalize()
 		useBackend := uistate.BackendAIActive(pr)
-		if settings.OpenAIKey == "" && !useBackend {
+		route := airoute.Resolve(settings)
+		if !route.HasKey() && !useBackend {
 			aiErr.Set(uistate.T("allocate.needKey"))
 			return
 		}
@@ -278,10 +280,7 @@ func BillsSmartForm(props BillsSmartFormProps) ui.Node {
 			}
 			fmt.Fprintf(&b, "- Ask the biller to move %s to %s (low point +%s)\n", sg.Item.Name, sg.NewDue.Format("Jan 2"), fmtMoney(money.New(sg.LowGainMinor, base)))
 		}
-		model := settings.OpenAIModel
-		if model == "" {
-			model = "gpt-5.4-mini"
-		}
+		model := route.ModelOr("gpt-5.4-mini")
 		messages := []ai.Message{
 			{Role: ai.RoleSystem, Content: "You are a concise, friendly personal-finance assistant. In 2-3 sentences, explain this bill-payment plan's benefit and the single most valuable next step. Plain English; never invent numbers."},
 			{Role: ai.RoleUser, Content: b.String()},
@@ -291,7 +290,7 @@ func BillsSmartForm(props BillsSmartFormProps) ui.Node {
 		if useBackend {
 			ai.SendProxyChat(pr.ServerURL, uistate.EffectiveServerToken(pr.ServerToken), model, messages, 0.5, done, fail)
 		} else {
-			ai.SendChat(settings.OpenAIKey, ai.DefaultBaseURL, model, messages, 0.5, done, fail)
+			ai.SendChat(route.Key, route.DefaultBaseURL(), model, messages, 0.5, done, fail)
 		}
 	})
 

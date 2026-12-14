@@ -16,7 +16,7 @@ func TestModelCapabilitiesAndOptions(t *testing.T) {
 	tests := []struct {
 		model        string
 		temp, reason bool
-	}{{"gpt-5.4-mini", false, true}, {"o3-mini", false, true}, {"gpt-4o-mini", true, false}, {"vendor-unknown", false, false}}
+	}{{"gpt-5.4-mini", false, true}, {"o3-mini", false, true}, {"gpt-4o-mini", true, false}, {"claude-opus-5-5", false, true}, {"claude-sonnet-5-5", false, true}, {"vendor-unknown", false, false}}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
 			c := CapabilitiesFor(tt.model)

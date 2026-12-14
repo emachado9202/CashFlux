@@ -5,6 +5,7 @@
 package screens
 
 import (
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/icon"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
@@ -38,7 +39,8 @@ func KeyGateMark(hasKey bool) ui.Node {
 }
 
 // AIKeyConfigured reports whether anything is set up that could answer: a direct
-// key, or a backend to proxy through. It exists so the ten surfaces that ask this
+// key for the selected provider (OpenAI or Claude), or a backend to proxy
+// through. It exists so the ten surfaces that ask this
 // question ask it the same way — the two-part condition was written out by hand at
 // each of them, and one of the ten checking only half of it is the sort of bug
 // nobody finds by reading.
@@ -51,5 +53,5 @@ func AIKeyConfigured() bool {
 	if pr.AIDisabled {
 		return false
 	}
-	return app.Settings().OpenAIKey != "" || uistate.BackendAIActive(pr)
+	return airoute.Resolve(app.Settings()).HasKey() || uistate.BackendAIActive(pr)
 }

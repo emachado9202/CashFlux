@@ -419,3 +419,25 @@ func TestSettingsJSONRoundTrip(t *testing.T) {
 		t.Errorf("zero Settings round-trip mismatch: %+v", zgot)
 	}
 }
+
+func TestEstimateCostOnTheSelectedProvider(t *testing.T) {
+	t1, _ := ByCode("SMART-T1")
+	cases := []struct {
+		provider, model, wantModel string
+	}{
+		{"openai", "gpt-5.4-mini", "gpt-5.4-mini"},
+		{"anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5"},
+		{"anthropic", "claude-hand-typed", "claude-opus-5-5"}, // unknown: priced at the most expensive
+		{"openai", "gpt-unknown", "gpt-5.4-mini"},             // unpriced: falls back to the default estimate
+	}
+	for _, c := range cases {
+		got := t1.EstimateCostOn(c.provider, c.model)
+		if got.Free() || got.Model != c.wantModel {
+			t.Errorf("EstimateCostOn(%q, %q) = %+v, want priced on %s", c.provider, c.model, got, c.wantModel)
+		}
+	}
+	a1, _ := ByCode("SMART-A1")
+	if !a1.EstimateCostOn("anthropic", "claude-opus-5-5").Free() {
+		t.Error("a free feature must stay free on any provider")
+	}
+}

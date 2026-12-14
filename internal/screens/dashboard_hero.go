@@ -6,6 +6,7 @@ package screens
 
 import (
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strings"
 	"time"
 
@@ -605,12 +606,10 @@ func heroQuote(_ struct{}) ui.Node {
 	last := settings.LastRunAt(quoteCode)
 	fresh := cached != "" && quoteSameDay(last, now)
 
-	aiKey, model := "", "gpt-5.4-mini"
+	aiKey, model, aiBaseURL := "", "gpt-5.4-mini", ai.DefaultBaseURL
 	if app != nil {
-		aiKey = app.Settings().OpenAIKey
-		if m := app.Settings().OpenAIModel; m != "" {
-			model = m
-		}
+		route := airoute.Resolve(app.Settings())
+		aiKey, model, aiBaseURL = route.Key, route.ModelOr(model), route.DefaultBaseURL()
 	}
 	useBackend := uistate.BackendAIActive(prefs)
 	hasProvider := aiKey != "" || useBackend
@@ -685,7 +684,7 @@ func heroQuote(_ struct{}) ui.Node {
 		if useBackend {
 			ai.SendProxyChat(prefs.ServerURL, uistate.EffectiveServerToken(prefs.ServerToken), model, messages, temp, onOK, onErr)
 		} else {
-			ai.SendChat(aiKey, ai.DefaultBaseURL, model, messages, temp, onOK, onErr)
+			ai.SendChat(aiKey, aiBaseURL, model, messages, temp, onOK, onErr)
 		}
 		return nil
 	}, autoKey)

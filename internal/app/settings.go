@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -1365,14 +1366,19 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 	// fxAIFetchNode is the live-rate fetch panel; it owns its async hooks so it
 	// must be created via CreateElement (not inlined). Pass the resolved API key
 	// and base URL directly so the component never reads appstate inside a hook.
-	fxAIFetchAPIKey := ""
+	fxAIFetchAPIKey, fxAIFetchModel := "", "gpt-5.5"
 	fxAIFetchBaseURL := ai.DefaultBaseURL
 	if a := appstate.Default; a != nil {
-		fxAIFetchAPIKey = a.Settings().OpenAIKey
+		route := airoute.Resolve(a.Settings())
+		fxAIFetchAPIKey, fxAIFetchBaseURL = route.Key, route.DefaultBaseURL()
+		if route.Claude() {
+			fxAIFetchModel = route.Model
+		}
 	}
 	fxAIFetchNode := uic.CreateElement(fxAIFetch, fxAIFetchProps{
 		APIKey:       fxAIFetchAPIKey,
 		BaseURL:      fxAIFetchBaseURL,
+		Model:        fxAIFetchModel,
 		Base:         base,
 		Codes:        fxNonBaseCodes,
 		CurrentRates: fxCurrentRates,
@@ -1728,10 +1734,13 @@ func fxRateRow(props fxRateRowProps) uic.Node {
 
 // fxAIFetchProps configures the AI-powered exchange rate fetcher panel.
 type fxAIFetchProps struct {
-	// APIKey is the user's OpenAI key; empty means no key is configured.
+	// APIKey is the selected provider's key; empty means no key is configured.
 	APIKey string
-	// BaseURL is the OpenAI API base URL (for proxy compatibility).
+	// BaseURL is the selected provider's API base URL.
 	BaseURL string
+	// Model is the web-search-capable model to ask (gpt-5.5 on OpenAI, the main
+	// Claude model on Anthropic).
+	Model string
 	// Base is the base currency code (e.g. "USD").
 	Base string
 	// Codes is the list of non-base currency codes to fetch rates for.
@@ -1776,7 +1785,10 @@ func fxAIFetch(props fxAIFetchProps) uic.Node {
 		costStr.Set("")
 
 		prompt := currency.BuildFXPrompt(props.Base, props.Codes)
-		model := "gpt-5.5"
+		model := props.Model
+		if model == "" {
+			model = "gpt-5.5"
+		}
 		cancel := ai.SendResponsesWebSearch(
 			props.APIKey,
 			props.BaseURL,

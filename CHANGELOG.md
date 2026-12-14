@@ -12,6 +12,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- Every AI feature now follows the provider chosen in Settings. With Claude selected, the assistant, insights, smart suggestions (Sonnet 5.5 first, then the main model if needed), receipt and statement import, recurring and bill explanations, the lock-screen quote, scheduled assistant runs and the live exchange-rate lookup all use your Claude key and models. The connected server's AI proxy only speaks OpenAI, so it is skipped while Claude is selected. Smart feature cost badges are priced on the provider's fast model, and import and receipt disclosures name Anthropic when data goes to Claude.
 - The AI provider registry now lists Claude Opus 5.5 and Claude Sonnet 5.5 (replacing the old Claude 3.5 entries) with current prices, accepts any Claude model id typed by hand, and knows which models accept Anthropic's refusal fallback. It also names a default fast model per provider (gpt-5.4-mini for OpenAI, Claude Sonnet 5.5 for Claude). A model it doesn't know is priced like that provider's most expensive model, so the monthly AI spend cap still protects you. Nothing uses Claude yet.
 
 ### Added
@@ -19,6 +20,7 @@ and every commit updates this file under `Unreleased`.
 - Settings can now hold a choice of AI provider, a Claude API key, Claude main and fast model ids, and a fast model for OpenAI. The Claude key is treated exactly like the OpenAI key: it stays on this device in its own encrypted record (re-encrypted when App Lock changes), is never written into exports, backups, sync uploads or undo history, can never be planted by an imported file, and is hidden from the assistant's data tools. The provider and model choices are per person, so read-only members may change them. Nothing reads the new settings yet.
 - Every AI request in the browser now goes to Claude when it is given Anthropic's address, and to OpenAI otherwise, so screens pick a provider just by passing the resolved key, address and model. Two new calls, `SendChatWithOptions` and `SendVisionChatWithOptions`, carry a thinking level for the fast tier. Nothing selects Claude yet.
 - The AI layer can now talk to Claude through Anthropic's official Go SDK, though nothing calls it yet. It translates the app's chats, tools, JSON replies, pictures and PDFs into Claude's format, streams every answer, keeps Claude's thinking intact through the assistant's tool steps, resumes a long web search, and explains a refusal, a cut-off answer or a rejected key in plain English. A Claude refusal is retried on Anthropic's recommended fallback model for the models known to support it.
+
 
 
 

@@ -6,6 +6,7 @@ package screens
 
 import (
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"sort"
 	"strconv"
 	"strings"
@@ -394,7 +395,8 @@ func rhyReviewSection(_ rhyReviewProps) ui.Node {
 	// ── Group B — Smart+ (opt-in) ──
 	settings := app.Settings()
 	pr := uistate.LoadPrefs().Normalize()
-	hasKey := settings.OpenAIKey != "" || uistate.BackendAIActive(pr)
+	route := airoute.Resolve(settings)
+	hasKey := route.HasKey() || uistate.BackendAIActive(pr)
 	payload := rhyLeftoverPayload(leftovers, base)
 	estTokens := len(payload) / 4
 
@@ -406,10 +408,7 @@ func rhyReviewSection(_ rhyReviewProps) ui.Node {
 		aiLoading.Set(true)
 		aiErr.Set("")
 		aiText.Set("")
-		model := settings.OpenAIModel
-		if model == "" {
-			model = "gpt-5.4-mini"
-		}
+		model := route.ModelOr("gpt-5.4-mini")
 		messages := []ai.Message{
 			{Role: ai.RoleSystem, Content: "You are a concise personal-finance assistant. From the leftover charge patterns, name any that look like real recurring subscriptions or bills. 2-3 sentences, plain English, never invent amounts."},
 			{Role: ai.RoleUser, Content: payload},
@@ -419,7 +418,7 @@ func rhyReviewSection(_ rhyReviewProps) ui.Node {
 		if uistate.BackendAIActive(pr) {
 			ai.SendProxyChat(pr.ServerURL, uistate.EffectiveServerToken(pr.ServerToken), model, messages, 0.4, done, fail)
 		} else {
-			ai.SendChat(settings.OpenAIKey, ai.DefaultBaseURL, model, messages, 0.4, done, fail)
+			ai.SendChat(route.Key, route.DefaultBaseURL(), model, messages, 0.4, done, fail)
 		}
 	}))
 

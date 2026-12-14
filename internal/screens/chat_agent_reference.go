@@ -9,6 +9,7 @@ package screens
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"log/slog"
 	"strings"
 	"syscall/js"
@@ -102,9 +103,11 @@ func diagnosticInput(app *appstate.App) supportbundle.Input {
 
 	settings := app.Settings()
 	in.Flags["baseCurrency"] = settings.BaseCurrency
-	in.Flags["aiKey"] = yesNo(strings.TrimSpace(settings.OpenAIKey) != "")
-	in.Flags["aiModel"] = settings.OpenAIModel
-	in.Flags["customEndpoint"] = yesNo(strings.TrimSpace(settings.OpenAIBaseURL) != "")
+	route := airoute.Resolve(settings)
+	in.Flags["aiProvider"] = route.Provider
+	in.Flags["aiKey"] = yesNo(route.HasKey())
+	in.Flags["aiModel"] = airoute.ModelSetting(settings)
+	in.Flags["customEndpoint"] = yesNo(!route.Claude() && strings.TrimSpace(settings.OpenAIBaseURL) != "")
 	in.Flags["theme"] = string(uistate.LoadPrefs().Theme)
 
 	// Only the app's own ERRORS ride along. Info-level lines are a trace of what

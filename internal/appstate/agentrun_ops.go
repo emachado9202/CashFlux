@@ -17,6 +17,7 @@
 package appstate
 
 import (
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strings"
 	"time"
 
@@ -124,10 +125,9 @@ func (a *App) appendScheduledAnswer(convID, answer string) {
 }
 
 // hasAIProvider reports whether anything is configured that could answer: a direct
-// key, or a backend the app can proxy through.
+// key for the selected provider (OpenAI or Claude).
 func (a *App) hasAIProvider() bool {
-	s := a.Settings()
-	return strings.TrimSpace(s.OpenAIKey) != ""
+	return airoute.Resolve(a.Settings()).HasKey()
 }
 
 // scheduledConversationTitle names the conversation a scheduled run creates, so

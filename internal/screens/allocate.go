@@ -6,6 +6,7 @@ package screens
 
 import (
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strconv"
 	"strings"
 	"time"
@@ -288,13 +289,11 @@ func Allocate() ui.Node {
 	}
 
 	// --- AI narrative ---
-	aiKey := settings.OpenAIKey
+	aiRoute := airoute.Resolve(settings)
+	aiKey := aiRoute.Key
 	pr := uistate.UsePrefs().Get().Normalize()
 	useBackendAI := uistate.BackendAIActive(pr)
-	aiModel := settings.OpenAIModel
-	if aiModel == "" {
-		aiModel = "gpt-5.4-mini"
-	}
+	aiModel := aiRoute.ModelOr("gpt-5.4-mini")
 	aiResult := ui.UseState("")
 	aiLoading := ui.UseState(false)
 	aiErr := ui.UseState("")
@@ -326,7 +325,7 @@ func Allocate() ui.Node {
 				func(e string) { aiLoading.Set(false); aiErr.Set(e) },
 			)
 		} else {
-			ai.SendChat(aiKey, ai.DefaultBaseURL, aiModel, messages, 0.5,
+			ai.SendChat(aiKey, aiRoute.DefaultBaseURL(), aiModel, messages, 0.5,
 				func(c string, _ ai.Usage) { aiLoading.Set(false); aiResult.Set(c) },
 				func(e string) { aiLoading.Set(false); aiErr.Set(e) },
 			)

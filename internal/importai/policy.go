@@ -19,7 +19,9 @@ type ModelCapabilities struct {
 func CapabilitiesFor(model string) ModelCapabilities {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
-	case strings.HasPrefix(m, "gpt-5"), strings.HasPrefix(m, "gpt-6"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "o5"):
+	// Claude models take an effort level (low keeps extraction quick and literal)
+	// and constrain JSON through the schema; they never take a temperature.
+	case strings.HasPrefix(m, "gpt-5"), strings.HasPrefix(m, "gpt-6"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.HasPrefix(m, "o5"), strings.HasPrefix(m, "claude-"):
 		return ModelCapabilities{ReasoningEffort: true, StructuredOutputs: true}
 	case strings.HasPrefix(m, "gpt-4o"), strings.HasPrefix(m, "gpt-4.1"), strings.HasPrefix(m, "gpt-4.5"):
 		return ModelCapabilities{Temperature: true, StructuredOutputs: true}

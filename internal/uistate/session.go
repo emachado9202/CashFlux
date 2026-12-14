@@ -7,6 +7,8 @@ package uistate
 import (
 	"strings"
 
+	"github.com/monstercameron/CashFlux/internal/airoute"
+	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/prefs"
 	"github.com/monstercameron/GoWebComponents/v8/state"
@@ -74,9 +76,33 @@ func BackendConnectionActive(pr prefs.Prefs) bool {
 }
 
 // BackendAIActive reports whether AI should use the authenticated server.
-// Switching AI modes never changes the separate cloud sync connection.
+// Switching AI modes never changes the separate cloud sync connection. The
+// server's AI proxy speaks only OpenAI, so it is never used while Claude is the
+// selected provider: every screen asks here, which makes this the one place
+// that keeps Claude calls on the person's own key.
 func BackendAIActive(pr prefs.Prefs) bool {
-	return !pr.AIDisabled && !pr.AIProxyDisabled && BackendConnectionActive(pr)
+	return !pr.AIDisabled && !pr.AIProxyDisabled && BackendConnectionActive(pr) && aiProxyAllowed()
+}
+
+// aiProxyAllowed reports whether the selected AI provider may be served by the
+// server proxy.
+func aiProxyAllowed() bool {
+	app := appstate.Default
+	if app == nil {
+		return true
+	}
+	return airoute.Resolve(app.Settings()).ProxyAllowed()
+}
+
+// AIRoute resolves the AI route (provider, key, address, models) from the
+// current settings. Screens that call AI use it instead of reading provider
+// fields themselves.
+func AIRoute() airoute.Route {
+	app := appstate.Default
+	if app == nil {
+		return airoute.Route{}
+	}
+	return airoute.Resolve(app.Settings())
 }
 
 // AIDisabled reports whether the user explicitly turned AI off on this device.

@@ -41,6 +41,23 @@ func (f Feature) EstimateCost(escalated bool) CostEstimate {
 	return CostEstimate{Tier: TierAI, Cents: cents, Model: m.ID}
 }
 
+// EstimateCostOn prices one run of the feature on a specific provider and model
+// — the fast model the selected provider will actually use. A model the
+// registry does not know is priced at that provider's most expensive model (see
+// aiprovider.PricedModel), so the badge errs high rather than low. When no price
+// can be found it falls back to EstimateCost(false).
+func (f Feature) EstimateCostOn(provider, model string) CostEstimate {
+	if f.Tier != TierAI {
+		return CostEstimate{Tier: TierFree}
+	}
+	m, _, ok := aiprovider.PricedModel(aiprovider.NormalizeProvider(provider), model)
+	if !ok {
+		return f.EstimateCost(false)
+	}
+	cents := aiprovider.EstimateCents(m, f.TypicalInputTokens, f.TypicalOutputTokens)
+	return CostEstimate{Tier: TierAI, Cents: cents, Model: m.ID}
+}
+
 // FormatCents renders a cent amount as a short price string for cost badges.
 // Sub-cent amounts (common for one small call) show as "<1¢" rather than "0¢",
 // so the user never sees a misleading "free" on a paid feature.

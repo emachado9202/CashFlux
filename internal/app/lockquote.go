@@ -5,6 +5,7 @@
 package app
 
 import (
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"strings"
 	"syscall/js"
 	"time"
@@ -70,16 +71,14 @@ func refreshDailyLockQuote() {
 	if prefs.AIDisabled {
 		return
 	}
-	useBackend := !prefs.AIProxyDisabled && backendConnectionActive(prefs)
-	aiKey := strings.TrimSpace(app.Settings().OpenAIKey)
+	route := airoute.Resolve(app.Settings())
+	useBackend := !prefs.AIProxyDisabled && backendConnectionActive(prefs) && route.ProxyAllowed()
+	aiKey := route.Key
 	if aiKey == "" && !useBackend {
 		return
 	}
 
-	model := "gpt-5.4-mini"
-	if m := strings.TrimSpace(app.Settings().OpenAIModel); m != "" {
-		model = m
-	}
+	model := route.ModelOr("gpt-5.4-mini")
 
 	// Stamp the run before dispatching so overlapping callers (boot + unlock firing
 	// close together) don't both spend on the same day.
@@ -104,7 +103,7 @@ func refreshDailyLockQuote() {
 	if useBackend {
 		ai.SendProxyChat(prefs.ServerURL, effectiveServerToken(prefs), model, messages, 0.85, onOK, onErr)
 	} else {
-		ai.SendChat(aiKey, ai.DefaultBaseURL, model, messages, 0.85, onOK, onErr)
+		ai.SendChat(aiKey, route.DefaultBaseURL(), model, messages, 0.85, onOK, onErr)
 	}
 }
 

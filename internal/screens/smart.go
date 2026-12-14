@@ -486,7 +486,8 @@ func tierBadge(f smart.Feature, hasProvider bool) ui.Node {
 			Tone:  uiw.PillPositive,
 		})
 	}
-	cost := f.EstimateCost(false)
+	route := uistate.AIRoute()
+	cost := f.EstimateCostOn(route.Provider, route.FastModel)
 	label := uistate.T("smart.tierAI") + " · " + smart.FormatCents(cost.Cents) + uistate.T("smart.perUse")
 	if !hasProvider {
 		label += " · " + uistate.T("smart.needsProvider")

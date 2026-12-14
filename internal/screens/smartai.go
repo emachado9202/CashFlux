@@ -11,6 +11,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/ai"
 	"github.com/monstercameron/CashFlux/internal/aiprovider"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -30,14 +31,17 @@ import (
 )
 
 // smartAIConn is the resolved transport for a smart AI call: either the hosted
-// backend proxy or the user's own OpenAI key. The hub reads prefs/settings at a
-// stable render position and passes this down, so the call helpers stay
-// hook-free.
+// backend proxy or the person's own key for the selected provider (OpenAI or
+// Claude). The hub reads prefs/settings at a stable render position and passes
+// this down, so the call helpers stay hook-free.
 type smartAIConn struct {
 	Backend     bool
 	ServerURL   string
 	ServerToken string
 	Key         string
+	// Route carries the provider's address, fast and escalation models and their
+	// thinking levels.
+	Route airoute.Route
 }
 
 // resolveAIConn builds the transport config from the app's settings + prefs.
@@ -49,11 +53,13 @@ type smartAIConn struct {
 // directly kept working, which reads as an AI-key fault and is not one.
 // Resolving inside the constructor means no call site can get this wrong again.
 func resolveAIConn(app *appstate.App, backendActive bool, serverURL, serverToken string) smartAIConn {
+	route := airoute.Resolve(app.Settings())
 	return smartAIConn{
 		Backend:     backendActive,
 		ServerURL:   serverURL,
 		ServerToken: uistate.EffectiveServerToken(serverToken),
-		Key:         app.Settings().OpenAIKey,
+		Key:         route.Key,
+		Route:       route,
 	}
 }
 
@@ -63,7 +69,7 @@ func resolveAIConn(app *appstate.App, backendActive bool, serverURL, serverToken
 // (EC-15). It happens here rather than at each of the dozen SMART surfaces because
 // one place that always records is worth more than a dozen that mostly do, and a
 // meter that misses calls is worse than no meter — it understates with authority.
-func sendSmartAIOn(c smartAIConn, model string, req smartai.Request, onResult func(string), onError func(string)) {
+func sendSmartAIOn(c smartAIConn, model, effort string, req smartai.Request, onResult func(string), onError func(string)) {
 	msgs := []ai.Message{{Role: "system", Content: req.System}, {Role: "user", Content: req.User}}
 	onR := func(text string, u ai.Usage) {
 		if app := appstate.Default; app != nil {
@@ -75,19 +81,25 @@ func sendSmartAIOn(c smartAIConn, model string, req smartai.Request, onResult fu
 		ai.SendProxyChat(c.ServerURL, c.ServerToken, model, msgs, 0, onR, onError)
 		return
 	}
-	ai.SendChat(c.Key, ai.DefaultBaseURL, model, msgs, 0, onR, onError)
+	ai.SendChatWithOptions(c.Key, c.Route.DefaultBaseURL(), model, msgs, ai.ChatOptions{ReasoningEffort: effort}, onR, onError)
 }
 
-// runSmartAI runs a request under the product routing policy: gpt-5.4-mini first,
-// escalating ONCE to gpt-5.5 when the mini answer isn't good enough.
+// runSmartAI runs a request under the product routing policy: the fast model
+// first (gpt-5.4-mini, or Claude Sonnet 5.5 when Claude is selected), escalating
+// ONCE to the stronger model (gpt-5.5, or the main Claude model) when the fast
+// answer isn't good enough. The proxy path keeps OpenAI's ids.
 func runSmartAI(c smartAIConn, req smartai.Request, onResult func(string), onError func(string)) {
 	req = inActiveLanguage(req)
-	sendSmartAIOn(c, aiprovider.SmartModelID, req, func(text string) {
+	fast, escalation := aiprovider.SmartModelID, aiprovider.SmartEscalationModelID
+	if !c.Backend {
+		fast, escalation = c.Route.FastModel, c.Route.EscalationModel
+	}
+	sendSmartAIOn(c, fast, c.Route.FastEffort(), req, func(text string) {
 		if smartai.Acceptable(text) {
 			onResult(text)
 			return
 		}
-		sendSmartAIOn(c, aiprovider.SmartEscalationModelID, req, onResult, onError)
+		sendSmartAIOn(c, escalation, c.Route.EscalationEffort(), req, onResult, onError)
 	}, onError)
 }
 
@@ -473,14 +485,12 @@ func smartReceiptCard(props smartReceiptProps) ui.Node {
 		pickImageDataURL(
 			func(dataURL string) {
 				req := smartai.ReceiptOCR()
-				model := aiprovider.SmartModelID
-				if _, m, ok := aiprovider.SmartModel(); ok {
-					model = m.ID
-				}
+				model := props.Conn.Route.FastModel
 				loading.Set(true)
 				errMsg.Set("")
 				answer.Set("")
-				ai.SendVisionChat(props.Conn.Key, ai.DefaultBaseURL, model, req.System, req.User, dataURL, 0,
+				ai.SendVisionChatWithOptions(props.Conn.Key, props.Conn.Route.DefaultBaseURL(), model, req.System, req.User, dataURL,
+					ai.ChatOptions{ReasoningEffort: props.Conn.Route.FastEffort()},
 					func(text string, _ ai.Usage) {
 						t := strings.TrimSpace(text)
 						loading.Set(false)
@@ -523,7 +533,11 @@ func smartReceiptCard(props smartReceiptProps) ui.Node {
 // control), with its per-use cost label. Shared by the /smart hub AI section and
 // the inline per-page strips so AI is runnable from a page, not only the hub.
 func smartAIFeatureNode(f smart.Feature, conn smartAIConn) ui.Node {
-	cost := uistate.T("smart.aiCostPrefix") + " " + smart.FormatCents(f.EstimateCost(false).Cents) + uistate.T("smart.perUse")
+	estimate := f.EstimateCost(false)
+	if !conn.Backend && conn.Route.Provider != "" {
+		estimate = f.EstimateCostOn(conn.Route.Provider, conn.Route.FastModel)
+	}
+	cost := uistate.T("smart.aiCostPrefix") + " " + smart.FormatCents(estimate.Cents) + uistate.T("smart.perUse")
 	if f.Code == "SMART-T8" { // vision: file upload, not the generic input/button
 		return ui.CreateElement(smartReceiptCard, smartReceiptProps{Conn: conn, Cost: cost})
 	}

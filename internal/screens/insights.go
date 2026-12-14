@@ -7,6 +7,7 @@ package screens
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/monstercameron/CashFlux/internal/airoute"
 	"regexp"
 	"sort"
 	"strconv"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/ai"
 	"github.com/monstercameron/CashFlux/internal/aicontext"
-	"github.com/monstercameron/CashFlux/internal/aiprovider"
 	"github.com/monstercameron/CashFlux/internal/anomalyattrib"
 	"github.com/monstercameron/CashFlux/internal/anomalyprobe"
 	"github.com/monstercameron/CashFlux/internal/appstate"
@@ -38,6 +38,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/scope"
 	"github.com/monstercameron/CashFlux/internal/smart"
+	"github.com/monstercameron/CashFlux/internal/store"
 	"github.com/monstercameron/CashFlux/internal/toolcite"
 	"github.com/monstercameron/CashFlux/internal/toolperm"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
@@ -50,6 +51,16 @@ import (
 )
 
 var assistantStepTimeout = 90 * time.Second
+
+// keyExplainerBaseURL is the endpoint the key explainer quotes prices and the key
+// page for: Anthropic's when Claude is selected, else the person's OpenAI setting
+// (empty meaning OpenAI itself).
+func keyExplainerBaseURL(route airoute.Route, settings store.Settings) string {
+	if route.Claude() {
+		return route.BaseURL
+	}
+	return settings.OpenAIBaseURL
+}
 
 type assistantChatTransportFunc func(
 	useBackend bool, serverURL, serverToken, key, baseURL, model string,
@@ -90,7 +101,7 @@ var assistantTitleTransport assistantTitleTransportFunc = func(
 	return ai.SendChat(key, baseURL, model, messages, 0, onResult, onError)
 }
 
-// Insights is AI analysis (OpenAI, client-side, bring-your-own-key): an
+// Insights is AI analysis (OpenAI or Claude, client-side, bring-your-own-key): an
 // "Explain my month" narrative generated from the user's live figures.
 func Insights() ui.Node {
 	app := appstate.Default
@@ -102,10 +113,12 @@ func Insights() ui.Node {
 
 	dataRevision := uistate.UseDataRevision().Get()
 	settings := app.Settings()
-	key := settings.OpenAIKey
-	// AG18: resolve the effective endpoint — a user-supplied OpenAI-compatible base
-	// URL (Ollama/LM Studio/proxy) wins, else the OpenAI default.
-	aiBaseURL := aiprovider.ResolveBaseURL(settings.OpenAIBaseURL, ai.DefaultBaseURL)
+	// The selected provider decides the key, endpoint and default model. AG18: for
+	// OpenAI a user-supplied OpenAI-compatible base URL (Ollama/LM Studio/proxy)
+	// wins, else the OpenAI default; Claude always goes to Anthropic.
+	route := airoute.Resolve(settings)
+	key := route.Key
+	aiBaseURL := route.BaseURL
 	// AG17: the active conversation's privacy tier (full | aggregates-only). Read at a
 	// stable hook slot; it gates both the injected context and which tools are offered.
 	privacyTier := uistate.UsePrivacyTier()
@@ -119,10 +132,7 @@ func Insights() ui.Node {
 	// switch, no trip to Settings). Seed from the saved settings; picks persist back so
 	// they stick and stay in sync with Settings. The list comes from the selected
 	// AI route and falls back to built-in defaults while loading or offline.
-	initModel := settings.OpenAIModel
-	if initModel == "" {
-		initModel = ai.DefaultModelID
-	}
+	initModel := route.ModelOr(ai.DefaultModelID)
 	modelSel := ui.UseState(initModel)
 	effortSel := ui.UseState(settings.OpenAIReasoningEffort)
 	modelList := ui.UseState([]string{})
@@ -132,11 +142,11 @@ func Insights() ui.Node {
 			return ai.FetchProxyModels(pr.ServerURL, uistate.EffectiveServerToken(pr.ServerToken),
 				func(ids []string) { modelList.Set(ids) }, func(string) {})
 		}
-		if k := strings.TrimSpace(settings.OpenAIKey); k != "" {
-			return ai.FetchModels(k, aiBaseURL, func(ids []string) { modelList.Set(ids) }, func(string) {})
+		if key != "" {
+			return ai.FetchModels(key, aiBaseURL, func(ids []string) { modelList.Set(ids) }, func(string) {})
 		}
 		return nil
-	}, useBackendAI, pr.ServerURL, pr.ServerToken, settings.OpenAIKey, aiBaseURL)
+	}, useBackendAI, pr.ServerURL, pr.ServerToken, key, aiBaseURL)
 	pickEffort := func(v string) {
 		effortSel.Set(v)
 		s := app.Settings()
@@ -349,7 +359,7 @@ func Insights() ui.Node {
 	pickModel := func(v string) {
 		modelSel.Set(v)
 		s := app.Settings()
-		s.OpenAIModel = v
+		airoute.SetModel(&s, v)
 		_ = app.PutSettings(s)
 		uistate.SetAgentModel(convID.Get(), v)
 	}
@@ -463,6 +473,11 @@ func Insights() ui.Node {
 		requestModel := modelSel.Get()
 		if requestModel == "" {
 			requestModel = model
+		}
+		// A model picked before the provider was switched would be sent to the
+		// wrong service; fall back to the selected provider's own model.
+		if !useBackendAI && !route.Accepts(requestModel) {
+			requestModel = route.ModelOr(ai.DefaultModelID)
 		}
 		conversationID := convID.Get()
 		if conversationID == "" {
@@ -1098,7 +1113,7 @@ func Insights() ui.Node {
 				if c.TokenBudget > 0 {
 					uistate.SetAgentBudget(cid, c.TokenBudget)
 				}
-				if m := uistate.AgentModel(cid); m != "" {
+				if m := uistate.AgentModel(cid); m != "" && (useBackendAI || route.Accepts(m)) {
 					modelSel.Set(m)
 				}
 				convCreated.Set(c.CreatedAt)
@@ -1959,7 +1974,7 @@ func Insights() ui.Node {
 		),
 		// Keyless: the full cost/privacy/where-to-get explainer lives once on an
 		// empty thread; mid-conversation it moves to the hero's slim Callout.
-		If(noAI, ui.CreateElement(KeyExplainer, keyExplainerProps{BaseURL: settings.OpenAIBaseURL})),
+		If(noAI, ui.CreateElement(KeyExplainer, keyExplainerProps{BaseURL: keyExplainerBaseURL(route, settings)})),
 	)
 
 	// MIA-extend (#445-9): when the user has an active scope show a compact
