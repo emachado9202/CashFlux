@@ -1,3 +1,7 @@
+## 2026-12-14 — Release v2.5.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.4.0 to 2.5.0, and the CHANGELOG's Unreleased section becomes [2.5.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-13: Pending to posted verified, and quiet logins confirmed every 3 days
 
 **Pending to posted, in the browser (local).** I linked First Platypus Bank as `user_transactions_dynamic`. Its pending rows show "Pending at the bank". I put a note on the pending GrubHub row, then called `/transactions/refresh` from a throwaway helper (deleted, never committed; the token was never printed) and pressed Check now. Plaid sent 34 added and 16 removed. The GrubHub row was replaced by its posted row: one row, not pending, note kept, no duplicates in the list. Linking an account after the import correctly triggered a full-history backfill.
