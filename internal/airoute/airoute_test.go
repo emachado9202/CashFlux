@@ -76,6 +76,9 @@ func TestRouteHelpers(t *testing.T) {
 	if !claude.Accepts("Claude-Sonnet-5-5") || claude.Accepts("gpt-5.5") || !claude.Accepts("") {
 		t.Error("Claude route must accept only claude- ids")
 	}
+	if openai.FallbackModels() != nil || len(claude.FallbackModels()) != 2 || claude.FallbackModels()[0] != "claude-opus-5-5" {
+		t.Error("only Claude supplies its own fallback model list")
+	}
 	if openai.ModelOr("gpt-6.2-sol") != "gpt-6.2-sol" || claude.ModelOr("x") != "claude-opus-5-5" {
 		t.Error("ModelOr fallback wrong")
 	}

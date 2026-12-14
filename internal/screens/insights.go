@@ -153,6 +153,12 @@ func Insights() ui.Node {
 		s.OpenAIReasoningEffort = v
 		_ = app.PutSettings(s)
 	}
+	// While the live list loads (or fails) Claude offers its own pair rather than
+	// the built-in GPT ids, so a pick can never write a GPT id to the Claude model.
+	pickerModels := modelList.Get()
+	if len(pickerModels) == 0 {
+		pickerModels = route.FallbackModels()
+	}
 	model := modelSel.Get()
 	// A model picked before the provider was switched would be sent to the wrong
 	// service; fall back to the selected provider's own model.
@@ -1822,7 +1828,7 @@ func Insights() ui.Node {
 			uiw.SettingRow(uiw.SettingRowProps{
 				Title:       uistate.T("ask1.rowModelTitle"),
 				Description: uistate.T("ask1.rowModelDesc"),
-				Action:      modelPicker(modelPickerProps{Models: modelList.Get(), Current: model, OnPick: pickModel}),
+				Action:      modelPicker(modelPickerProps{Models: pickerModels, Current: model, OnPick: pickModel}),
 			}),
 		}
 		if thinkingApplies {
@@ -3035,11 +3041,14 @@ func markdownStamp(mdText string) string {
 	return strconv.FormatUint(hash, 16)
 }
 
-// reasoningModel reports whether a model id is an OpenAI reasoning model (o-series
-// or gpt-5.x), which reject a custom temperature on /chat/completions.
+// reasoningModel reports whether a model id is a reasoning model: OpenAI's
+// o-series or gpt-5.x/6.x (which reject a custom temperature on
+// /chat/completions), or Claude (which takes a thinking level, never a
+// temperature).
 func reasoningModel(model string) bool {
 	m := strings.ToLower(strings.TrimSpace(model))
-	return strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6")
+	return strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "gpt-6") ||
+		strings.HasPrefix(m, "claude-")
 }
 
 // assistantLegacyModelBits marks catalog ids that are NOT sensible chat picks:

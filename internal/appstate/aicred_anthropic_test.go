@@ -129,3 +129,51 @@ func TestReadOnlyMembersMayChangeOnlyTheirOwnAISettings(t *testing.T) {
 		t.Fatalf("per-person AI settings counted as a household change:\n%s\n%s", a, b)
 	}
 }
+
+// TestAIProviderSettingsSurviveExportAndImport proves the household's provider
+// and model choices (which, unlike keys, belong to the data) round-trip through
+// JSON and SQLite.
+func TestAIProviderSettingsSurviveExportAndImport(t *testing.T) {
+	want := store.Settings{
+		AIProvider: "anthropic", AnthropicModel: "claude-next", AnthropicFastModel: "claude-quick",
+		OpenAIModel: "gpt-6.2-sol", OpenAIFastModel: "gpt-6-luna",
+	}
+	check := func(path string, got store.Settings) {
+		t.Helper()
+		if got.AIProvider != want.AIProvider || got.AnthropicModel != want.AnthropicModel ||
+			got.AnthropicFastModel != want.AnthropicFastModel || got.OpenAIModel != want.OpenAIModel ||
+			got.OpenAIFastModel != want.OpenAIFastModel {
+			t.Errorf("%s lost a provider setting: %+v", path, got)
+		}
+	}
+	ds := store.EmptyDataset()
+	ds.Settings.AIProvider, ds.Settings.AnthropicModel, ds.Settings.AnthropicFastModel = want.AIProvider, want.AnthropicModel, want.AnthropicFastModel
+	ds.Settings.OpenAIModel, ds.Settings.OpenAIFastModel = want.OpenAIModel, want.OpenAIFastModel
+
+	data, err := store.Export(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := store.Import(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("JSON", back.Settings)
+
+	a, err := New(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store().Load(ds); err != nil {
+		t.Fatal(err)
+	}
+	sqliteData, err := a.ExportSQLite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromSQLite, err := store.ImportSQLiteFile(sqliteData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("SQLite", fromSQLite.Settings)
+}

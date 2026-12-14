@@ -928,6 +928,13 @@ func (c *documentsController) usePdfCard() {
 					keyErr.Set("Key verified, but could not save to this device.")
 					return
 				}
+				// Store it as the provider's remembered device credential, the
+				// same way Settings → AI does, so it survives a reload.
+				uistate.RememberDeviceAIKey(c.route().Provider, trimmed, func(err error) {
+					if err != nil && c.app != nil {
+						c.app.Log().Error("remember AI key from importer failed", "provider", c.route().Provider, "err", err)
+					}
+				})
 				c.sessionOpenAIKey.Set("")
 				uistate.BumpDataRevision()
 				uistate.RequestPersist()

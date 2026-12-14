@@ -112,6 +112,16 @@ func (r Route) DefaultBaseURL() string {
 	return openAIBaseURL()
 }
 
+// FallbackModels is the model list to offer while the live list is loading or
+// unavailable: Claude's built-in pair, or nil for OpenAI (whose callers keep
+// their own built-in list).
+func (r Route) FallbackModels() []string {
+	if r.Claude() {
+		return []string{aiprovider.AnthropicMainModelID, aiprovider.AnthropicFastModelID}
+	}
+	return nil
+}
+
 // ModelOr returns the main-tier model, or fallback when none is configured (only
 // possible for OpenAI).
 func (r Route) ModelOr(fallback string) string {

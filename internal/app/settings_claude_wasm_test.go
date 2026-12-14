@@ -63,3 +63,35 @@ func TestAISettingsWithClaudeShowTheClaudeKeyAndSkipTheServer(t *testing.T) {
 		t.Fatalf("picked providers = %v", picked)
 	}
 }
+
+// TestAISettingsKeyFieldFollowsTheProvider flips the provider under a mounted
+// pane: the key field is the same input element, so it must show the newly
+// selected provider's (empty) key rather than keep the other provider's.
+func TestAISettingsKeyFieldFollowsTheProvider(t *testing.T) {
+	var flip func()
+	fixture := render.New(t)
+	defer fixture.Cleanup()
+	fixture.Render(Body(uic.CreateElement(func() uic.Node {
+		provider := uic.UseState(aiprovider.ProviderOpenAI)
+		flip = func() { provider.Set(aiprovider.ProviderAnthropic) }
+		key := "sk-openai-device-key"
+		if provider.Get() == aiprovider.ProviderAnthropic {
+			key = ""
+		}
+		return settingsAIPane(settingsRightProps{Pr: prefs.Default(), AiKey: key, Provider: provider.Get(),
+			DefaultModel: "gpt-6.2-sol", DefaultFastModel: "gpt-5.4-mini"})
+	})))
+	fixture.Stabilize()
+	if in := findAppTestID(fixture, "input", "settings-ai-device-key"); in == nil || in.Attr("data-cf-value") != "sk-openai-device-key" {
+		t.Fatal("the OpenAI key field should show the OpenAI key")
+	}
+	flip()
+	fixture.Stabilize()
+	in := findAppTestID(fixture, "input", "settings-ai-anthropic-key")
+	if in == nil {
+		t.Fatal("the Claude key field is missing after switching")
+	}
+	if got := in.Attr("data-cf-value"); got != "" {
+		t.Fatalf("after switching to Claude the key field still shows %q", got)
+	}
+}

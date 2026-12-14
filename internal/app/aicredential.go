@@ -25,6 +25,26 @@ var (
 	anthropicCredentialStoreKey = aicred.StoreKey(aicred.ProviderAnthropic)
 )
 
+func init() {
+	// Keys entered outside Settings (the importer's inline key form) are stored
+	// through the same slot, so they persist and are encrypted like any other.
+	uistate.SetDeviceAIKeyRememberer(func(provider, key string, done func(error)) {
+		slot := openAICredential
+		if provider == aicred.ProviderAnthropic {
+			slot = anthropicCredential
+		}
+		slot.cancelQueuedSave()
+		slot.save(key, true, func(err error) {
+			if err == nil {
+				persistRememberPreference(true)
+			}
+			if done != nil {
+				done(err)
+			}
+		})
+	})
+}
+
 var errAICredentialChangedDuringMigration = errors.New("AI device credential changed during App Lock migration")
 
 // aiCredentialSlot is one provider's device credential: where it is stored, how

@@ -1,3 +1,10 @@
+## 2026-12-14: Claude provider, final review fixes
+
+- **Importer "remember".** The importer's inline key form only called `PutSettings`, so a remembered key lived in memory and was gone after a reload. That was already true for OpenAI before this work. The fix is a small seam, `uistate.RememberDeviceAIKey` → `aiCredentialSlot.save`, registered by the app shell. The importer now stores the key the same way Settings does, for both providers.
+- **Assistant model picker.** It fell back to the built-in GPT ids while loading. With Claude selected, a pick could have written `gpt-*` into `AnthropicModel`. The picker now uses `Route.FallbackModels()`.
+- **Thinking level.** `reasoningModel` now includes `claude-*`, so the assistant's thinking level reaches Claude.
+- **New tests:** provider and model settings round-trip through JSON and SQLite, and the key field shows the new provider's key after a provider switch while the pane stays mounted.
+
 ## 2026-12-14: Claude provider, step 6 (Settings → AI)
 
 Settings keeps a separate key state per provider, and both write through their own `aiCredentialSlot`. `onKey` reads the selected provider when it is called rather than at render, so a key typed just after a switch cannot land in the wrong slot. The OpenAI-only wrapper functions were removed now that nothing calls them.
