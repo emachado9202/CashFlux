@@ -59,6 +59,12 @@ const (
 	// which replaces everything waiting.
 	bankInboxMaxItems = 200
 	bankInboxMaxAge   = 60 * 24 * time.Hour
+	// bankHeartbeatEvery is how long a login may go without an item. A poll
+	// that finds no new rows and no balance change still stores one past it,
+	// so the app sees each balance confirmed and does not flag a quiet
+	// account as out of date; it is well under the shortest freshness window
+	// (14 days, for cards and loans).
+	bankHeartbeatEvery = 3 * 24 * time.Hour
 	// bankWebhookMaxBytes bounds a webhook body.
 	bankWebhookMaxBytes = 1 << 20
 )
@@ -587,7 +593,7 @@ func (s *BankFeedService) fetch(ctx context.Context, e bankEnrollment, full bool
 	}
 	update := bankStreamUpdate{EnrollmentID: e.EnrollmentID, ExpectCursor: e.SyncCursor, ExpectSeq: e.InboxSeq, SealedTo: publicKey,
 		NextCursor: res.NextCursor, Digest: digest}
-	if isFull || res.Changes() > 0 || digest != e.AccountsDigest {
+	if isFull || res.Changes() > 0 || digest != e.AccountsDigest || now.Sub(e.LastItemAt) >= bankHeartbeatEvery {
 		payload := bankfeed.InboxPayload{EnrollmentID: e.EnrollmentID, Institution: e.Institution, Seq: e.InboxSeq + 1, Full: isFull,
 			FetchedAt: now, Accounts: accounts, Added: res.Added, Modified: res.Modified, Removed: res.Removed}
 		encapsulated, ciphertext, err := bankfeed.SealInbox(publicKey, e.OwnerID, e.WorkspaceID, payload)

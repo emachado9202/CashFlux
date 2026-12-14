@@ -352,6 +352,34 @@ func TestBankFeedAppendsAnOrderedChangeStream(t *testing.T) {
 	}
 }
 
+func TestBankFeedConfirmsAQuietLoginEveryFewDays(t *testing.T) {
+	f := newBankFixture(t)
+	f.link()
+	f.ackAll()
+
+	// Quiet polls within bankHeartbeatEvery store nothing.
+	f.pollLater()
+	if items := f.inbox(); len(items) != 0 {
+		t.Fatalf("a quiet poll soon after an item stored %d items", len(items))
+	}
+	// Once the last item is bankHeartbeatEvery old, a quiet poll stores one
+	// carrying the balances and nothing else, and the clock restarts.
+	f.now = f.now.Add(bankHeartbeatEvery)
+	f.pollLater()
+	items := f.inbox()
+	if len(items) != 1 || items[0].Full || len(items[0].Added)+len(items[0].Modified)+len(items[0].Removed) != 0 ||
+		len(items[0].Accounts) == 0 || !items[0].FetchedAt.Equal(f.now) {
+		t.Fatalf("heartbeat item = %+v", items)
+	}
+	if e := f.enrollment(); !e.LastItemAt.Equal(f.now) {
+		t.Fatalf("LastItemAt = %v, want %v", e.LastItemAt, f.now)
+	}
+	f.pollLater()
+	if items := f.inbox(); len(items) != 1 {
+		t.Fatalf("a quiet poll right after the heartbeat stored another item: %d", len(items))
+	}
+}
+
 func TestBankFeedWaitsUntilPlaidHasTransactions(t *testing.T) {
 	f := newBankFixture(t)
 	f.api.status, f.api.history = bankfeed.PlaidUpdateNotReady, nil

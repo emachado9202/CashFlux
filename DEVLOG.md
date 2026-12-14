@@ -1,3 +1,11 @@
+## 2026-12-13: Pending to posted verified, and quiet logins confirmed every 3 days
+
+**Pending to posted, in the browser (local).** I linked First Platypus Bank as `user_transactions_dynamic`. Its pending rows show "Pending at the bank". I put a note on the pending GrubHub row, then called `/transactions/refresh` from a throwaway helper (deleted, never committed; the token was never printed) and pressed Check now. Plaid sent 34 added and 16 removed. The GrubHub row was replaced by its posted row: one row, not pending, note kept, no duplicates in the list. Linking an account after the import correctly triggered a full-history backfill.
+
+**Gap found and fixed.** The server stores an item only when rows or balances change, so an account with no activity never got its balance confirmed. A mortgage (14-day freshness window, balance changes monthly) would show as out of date for half of each month. Now `bank_enrollments.last_item_at` records the last stored item, and a quiet poll stores a heartbeat item (balances, no rows) once it is `bankHeartbeatEvery` (3 days) old. Applying that item sets `BalanceAsOf`, using the fix from earlier today. The app shows no toast for it, because `Notice` stays quiet without new rows. The column was added to the unreleased migration 25 in place. A new test, `TestBankFeedConfirmsAQuietLoginEveryFewDays`, covers this.
+
+**Rejected alternative.** I did not exempt bank-linked accounts from freshness altogether: after Disconnect, accounts keep their link, so they would stop being checked forever.
+
 ## 2026-12-13: Plaid sign-in tested in the browser (local)
 
 I ran the server and app on the Mac against Plaid's sandbox, with a local test account, a passcode and sync on. In Chrome, under Settings, Cloud, Bank connections, I chose Connect a bank, then Chase (sandbox OAuth: First Platypus Bank, user_good), and shared checking, savings, credit card and mortgage.

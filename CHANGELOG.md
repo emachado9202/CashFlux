@@ -39,6 +39,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 
+- A bank account with no new activity, such as a loan paid monthly, no longer shows as out of date. The server confirms its balance at least every 3 days.
 - A bank-connected account no longer shows its balance as out of date. When the bank's balance matches, the account counts as checked at the time the bank sent it.
 - A loan, or any bank account with no new transactions, now gets its balance from the bank. Plaid only lists accounts that had transactions when it sends changes.
 

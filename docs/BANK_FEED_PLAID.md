@@ -174,3 +174,7 @@ commit builds.
   made, so a lost reply never costs one of the 10 logins.
 - **Balances alone are worth an item.** The server keeps a keyed fingerprint of each login's
   accounts and balances (never the balances themselves) and seals an item when it changes.
+- **A quiet login is still confirmed.** If 3 days pass without an item, the next poll seals one
+  anyway, with the balances and no rows. Applying an item whose balance matches marks each
+  account's balance as checked at the item's fetch time. A bank-fed account therefore never
+  shows as out of date while the connection works; the shortest freshness window is 14 days.

@@ -66,7 +66,8 @@ func (s *Store) migrateTo25() error {
   institution TEXT NOT NULL DEFAULT '', institution_id TEXT NOT NULL DEFAULT '', token_ciphertext BLOB, token_nonce BLOB,
   status TEXT NOT NULL, status_reason TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL,
   sync_cursor TEXT NOT NULL DEFAULT '', inbox_seq INTEGER NOT NULL DEFAULT 0, accounts_digest TEXT NOT NULL DEFAULT '',
-  update_status TEXT NOT NULL DEFAULT '', last_polled_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '')`,
+  update_status TEXT NOT NULL DEFAULT '', last_polled_at TEXT NOT NULL DEFAULT '', last_success_at TEXT NOT NULL DEFAULT '',
+  last_item_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE INDEX IF NOT EXISTS bank_enrollments_ws ON bank_enrollments(owner_user_id, workspace_id)`,
 		`CREATE TABLE IF NOT EXISTS bank_accounts (
   account_id TEXT PRIMARY KEY, enrollment_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
@@ -114,6 +115,10 @@ type bankEnrollment struct {
 	UpdateStatus  string
 	LastPolledAt  time.Time
 	LastSuccessAt time.Time
+	// LastItemAt is when the last item was stored for the login. A poll that
+	// finds nothing new still stores one once this is bankHeartbeatEvery old,
+	// so the household sees each balance confirmed.
+	LastItemAt time.Time
 }
 
 // bankAccountRow is one bank account of an enrollment, as Plaid describes it.
@@ -380,16 +385,17 @@ ON CONFLICT(account_id) DO UPDATE SET enrollment_id = excluded.enrollment_id, na
 }
 
 const bankEnrollmentColumns = `enrollment_id, owner_user_id, workspace_id, institution, institution_id, status, status_reason, created_by,
-  created_at, sync_cursor, inbox_seq, accounts_digest, update_status, last_polled_at, last_success_at`
+  created_at, sync_cursor, inbox_seq, accounts_digest, update_status, last_polled_at, last_success_at, last_item_at`
 
 func scanBankEnrollment(row interface{ Scan(...any) error }) (bankEnrollment, error) {
 	var e bankEnrollment
-	var created, polled, success string
+	var created, polled, success, lastItem string
 	if err := row.Scan(&e.EnrollmentID, &e.OwnerID, &e.WorkspaceID, &e.Institution, &e.InstitutionID, &e.Status, &e.StatusReason,
-		&e.CreatedBy, &created, &e.SyncCursor, &e.InboxSeq, &e.AccountsDigest, &e.UpdateStatus, &polled, &success); err != nil {
+		&e.CreatedBy, &created, &e.SyncCursor, &e.InboxSeq, &e.AccountsDigest, &e.UpdateStatus, &polled, &success, &lastItem); err != nil {
 		return bankEnrollment{}, err
 	}
 	e.CreatedAt, e.LastPolledAt, e.LastSuccessAt = parseBankTime(created), parseBankTime(polled), parseBankTime(success)
+	e.LastItemAt = parseBankTime(lastItem)
 	return e, nil
 }
 
@@ -571,9 +577,14 @@ func (s *Store) appendBankStream(ctx context.Context, ownerID, workspaceID strin
 	if u.Item != nil {
 		seq = u.Item.Seq
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE bank_enrollments SET sync_cursor = ?, inbox_seq = ?, accounts_digest = ?
+	stored, storedAt := false, ""
+	if u.Item != nil {
+		stored, storedAt = true, formatBankTime(u.Item.CreatedAt)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE bank_enrollments SET sync_cursor = ?, inbox_seq = ?, accounts_digest = ?,
+  last_item_at = CASE WHEN ? THEN ? ELSE last_item_at END
 WHERE enrollment_id = ? AND owner_user_id = ? AND workspace_id = ? AND status = ? AND sync_cursor = ? AND inbox_seq = ?`,
-		u.NextCursor, seq, u.Digest, u.EnrollmentID, ownerID, workspaceID, bankStatusActive, u.ExpectCursor, u.ExpectSeq)
+		u.NextCursor, seq, u.Digest, stored, storedAt, u.EnrollmentID, ownerID, workspaceID, bankStatusActive, u.ExpectCursor, u.ExpectSeq)
 	if err != nil {
 		return fmt.Errorf("server store: advance bank cursor: %w", err)
 	}
