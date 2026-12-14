@@ -1,3 +1,13 @@
+## 2026-12-14: Claude provider, step 3 (one dispatch seam)
+
+`internal/ai/claude_transport.go` (js/wasm) is where browser calls reach Claude. Each public `Send*` and `FetchModels` in `transport.go` checks `IsClaudeBaseURL(baseURL)` first and, when it is Anthropic's address, runs the SDK client on a goroutine. That is the pattern `proxy_transport.go` already uses: net/http blocks on fetch, so it never runs inside a JS callback. Results go straight to the callbacks, a cancelled flag suppresses them, and the returned cancel cancels the context.
+
+**Why route by base URL.** Every call site already passes a key, a base URL and a model. If the settings resolver (next steps) returns Anthropic's URL for Claude, no function signature changes and no screen needs a provider branch. The mock `RealProvider` routes the same way for free.
+
+**Fast-tier effort without a global.** The smart features need "low" effort on Claude while OpenAI must keep sending no effort. So `SendChatWithOptions` and `SendVisionChatWithOptions` take `ChatOptions`, and the resolver will hand OpenAI an empty effort, which builds the same body as before.
+
+**Known limit.** OpenAI vision calls ignore the thinking level, as they always have.
+
 ## 2026-12-14: Claude provider, step 2 (translation and SDK client)
 
 `internal/ai/claude.go` is the pure translation layer and `claude_client.go` the only code that calls Anthropic, using `anthropic-sdk-go/v2` v2.21.0 (now a direct dependency). The client builds and runs natively, so `claude_client_test.go` drives it against an `httptest` server that speaks Anthropic's SSE stream: plain chat with deltas, structured output, a two-tool round trip that replays the thinking signature verbatim, a 401, a refusal after partial text, a paused web search, the models list and cancellation.

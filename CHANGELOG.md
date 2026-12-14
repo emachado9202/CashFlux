@@ -16,7 +16,9 @@ and every commit updates this file under `Unreleased`.
 
 ### Added
 
+- Every AI request in the browser now goes to Claude when it is given Anthropic's address, and to OpenAI otherwise, so screens pick a provider just by passing the resolved key, address and model. Two new calls, `SendChatWithOptions` and `SendVisionChatWithOptions`, carry a thinking level for the fast tier. Nothing selects Claude yet.
 - The AI layer can now talk to Claude through Anthropic's official Go SDK, though nothing calls it yet. It translates the app's chats, tools, JSON replies, pictures and PDFs into Claude's format, streams every answer, keeps Claude's thinking intact through the assistant's tool steps, resumes a long web search, and explains a refusal, a cut-off answer or a rejected key in plain English. A Claude refusal is retried on Anthropic's recommended fallback model for the models known to support it.
+
 
 
 ## [2.5.0] - 2026-12-14

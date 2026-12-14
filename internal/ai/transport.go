@@ -21,6 +21,9 @@ func noopCancel() {}
 // message through onError. Single-shot (no retry). Returns a cancel function that
 // aborts the in-flight request and suppresses the callbacks.
 func FetchModels(apiKey, baseURL string, onResult func([]string), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return fetchClaudeModels(apiKey, onResult, onError)
+	}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
@@ -90,7 +93,25 @@ func FetchModels(apiKey, baseURL string, onResult func([]string), onError func(s
 // pending retry); after cancel the callbacks won't fire. This is the only place
 // that talks to the network; the request/response shaping is pure (ai.go).
 func SendChat(apiKey, baseURL, model string, messages []Message, temperature float64, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: messages}, onResult, onError)
+	}
 	body, err := BuildRequest(model, messages, temperature)
+	if err != nil {
+		onError(err.Error())
+		return noopCancel
+	}
+	return postCompletions(apiKey, baseURL, body, parseContent(onResult, onError), onError)
+}
+
+// SendChatWithOptions is SendChat with model-aware options: the thinking level
+// (applied to reasoning models and to Claude), an output budget, and a
+// temperature for models that accept one. Same async contract as SendChat.
+func SendChatWithOptions(apiKey, baseURL, model string, messages []Message, opts ChatOptions, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: messages, Effort: opts.ReasoningEffort, MaxTokens: opts.MaxCompletionTokens}, onResult, onError)
+	}
+	body, err := BuildRequestWithOptions(model, messages, opts)
 	if err != nil {
 		onError(err.Error())
 		return noopCancel
@@ -101,6 +122,9 @@ func SendChat(apiKey, baseURL, model string, messages []Message, temperature flo
 // SendStructuredChat sends a schema-constrained chat request with model-aware
 // options. The caller must strictly decode and validate the returned JSON.
 func SendStructuredChat(apiKey, baseURL, model string, messages []Message, opts ChatOptions, schemaName string, schema []byte, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: messages, Effort: opts.ReasoningEffort, MaxTokens: opts.MaxCompletionTokens, Schema: schema}, onResult, onError)
+	}
 	body, err := BuildStructuredRequestWithOptions(model, messages, opts, schemaName, schema)
 	if err != nil {
 		onError(err.Error())
@@ -129,6 +153,9 @@ func parseContent(onResult func(string, Usage), onError func(string)) func([]byt
 // tool_calls) and the call's token usage; the caller drives the tool loop. Same async
 // contract as SendChat; returns a cancel function.
 func SendChatTools(apiKey, baseURL, model string, messages []Message, temperature float64, reasoningEffort string, tools []Tool, onResult func(Message, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaude(apiKey, claudeCall{Model: model, Messages: messages, Effort: reasoningEffort, Tools: tools}, nil, onResult, onError)
+	}
 	// Some reasoning models reject reasoning_effort when function tools are advertised
 	// on /chat/completions (they'd need /v1/responses). Skip a known-incompatible model
 	// upfront; otherwise try with the effort and, if OpenAI rejects it for that reason,
@@ -176,12 +203,26 @@ func SendChatTools(apiKey, baseURL, model string, messages []Message, temperatur
 // user instruction, and one image as a data/URL) using a vision-capable model.
 // Same async contract as SendChat; returns a cancel function.
 func SendVisionChat(apiKey, baseURL, model, systemPrompt, userText, imageURL string, temperature float64, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: claudeVisionMessages(systemPrompt, userText), Attachment: &claudeAttachment{DataURL: imageURL}}, onResult, onError)
+	}
 	body, err := BuildVisionRequest(model, systemPrompt, userText, imageURL, temperature)
 	if err != nil {
 		onError(err.Error())
 		return noopCancel
 	}
 	return postCompletions(apiKey, baseURL, body, parseContent(onResult, onError), onError)
+}
+
+// SendVisionChatWithOptions is SendVisionChat with a thinking level and output
+// budget for Claude. An OpenAI vision call keeps its model's defaults and uses
+// only the temperature, exactly as SendVisionChat does. Same async contract;
+// returns a cancel function.
+func SendVisionChatWithOptions(apiKey, baseURL, model, systemPrompt, userText, imageURL string, opts ChatOptions, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: claudeVisionMessages(systemPrompt, userText), Effort: opts.ReasoningEffort, MaxTokens: opts.MaxCompletionTokens, Attachment: &claudeAttachment{DataURL: imageURL}}, onResult, onError)
+	}
+	return SendVisionChat(apiKey, baseURL, model, systemPrompt, userText, imageURL, opts.Temperature, onResult, onError)
 }
 
 // SendStructuredVisionChat is SendVisionChat that additionally constrains the
@@ -195,6 +236,9 @@ func SendStructuredVisionChat(apiKey, baseURL, model, systemPrompt, userText, im
 // SendStructuredVisionChatWithOptions sends a strict-schema vision request using
 // only options supported by the selected model.
 func SendStructuredVisionChatWithOptions(apiKey, baseURL, model, systemPrompt, userText, imageURL string, opts ChatOptions, schemaName string, schema []byte, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: claudeVisionMessages(systemPrompt, userText), Effort: opts.ReasoningEffort, MaxTokens: opts.MaxCompletionTokens, Schema: schema, Attachment: &claudeAttachment{DataURL: imageURL}}, onResult, onError)
+	}
 	body, err := BuildStructuredVisionRequestWithOptions(model, systemPrompt, userText, imageURL, opts, schemaName, schema)
 	if err != nil {
 		onError(err.Error())
@@ -213,6 +257,9 @@ func SendStructuredFileChat(apiKey, baseURL, model, systemPrompt, userText, file
 // SendStructuredFileChatWithOptions sends a strict-schema file request using
 // only options supported by the selected model.
 func SendStructuredFileChatWithOptions(apiKey, baseURL, model, systemPrompt, userText, filename, fileData string, opts ChatOptions, schemaName string, schema []byte, onResult func(string, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: claudeVisionMessages(systemPrompt, userText), Effort: opts.ReasoningEffort, MaxTokens: opts.MaxCompletionTokens, Schema: schema, Attachment: &claudeAttachment{PDF: true, DataURL: fileData}}, onResult, onError)
+	}
 	body, err := BuildStructuredFileRequestWithOptions(model, systemPrompt, userText, filename, fileData, opts, schemaName, schema)
 	if err != nil {
 		onError(err.Error())
@@ -230,6 +277,9 @@ func SendStructuredFileChatWithOptions(apiKey, baseURL, model, systemPrompt, use
 // the returned func() aborts the in-flight request. Retries follow the same
 // IsRetryable / RetryDelayMS policy as postCompletions.
 func SendResponsesWebSearch(apiKey, baseURL, model, input string, onResult func(text string, u Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaudeText(apiKey, claudeCall{Model: model, Messages: []Message{{Role: RoleUser, Content: input}}, WebSearch: true}, onResult, onError)
+	}
 	body, err := BuildResponsesWebSearchRequest(model, input)
 	if err != nil {
 		onError(err.Error())
@@ -253,6 +303,9 @@ func SendResponsesWebSearch(apiKey, baseURL, model, input string, onResult func(
 // it calls onResult with the assistant's Message (content and/or tool_calls) and the
 // token usage; the caller drives the tool loop. Returns a cancel function.
 func SendResponsesChatTools(apiKey, baseURL, model string, messages []Message, temperature float64, reasoningEffort string, tools []Tool, onResult func(Message, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaude(apiKey, claudeCall{Model: model, Messages: messages, Effort: reasoningEffort, Tools: tools}, nil, onResult, onError)
+	}
 	body, err := BuildResponsesToolRequest(model, messages, temperature, reasoningEffort, tools)
 	if err != nil {
 		onError(err.Error())
@@ -512,6 +565,9 @@ func postCompletions(apiKey, baseURL string, body []byte, onSuccess func([]byte)
 // visible text may look finished while the tool calls, token counts and finish
 // reason never arrived, and acting on that half-state is worse than retrying.
 func SendResponsesChatToolsStreaming(apiKey, baseURL, model string, messages []Message, temperature float64, reasoningEffort string, tools []Tool, onDelta func(string), onResult func(Message, Usage), onError func(string)) func() {
+	if IsClaudeBaseURL(baseURL) {
+		return runClaude(apiKey, claudeCall{Model: model, Messages: messages, Effort: reasoningEffort, Tools: tools}, onDelta, onResult, onError)
+	}
 	body, err := BuildStreamingResponsesToolRequest(model, messages, temperature, reasoningEffort, tools, 0)
 	if err != nil {
 		onError(err.Error())
