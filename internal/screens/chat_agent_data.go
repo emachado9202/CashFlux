@@ -122,7 +122,7 @@ func assistantDataCollections(app *appstate.App) ([]assistantdata.Collection, er
 	if err != nil {
 		return nil, err
 	}
-	privateValues = append(privateValues, settings.OpenAIKey)
+	privateValues = append(privateValues, settings.OpenAIKey, settings.AnthropicKey)
 	searchKey, _, err := s.GetSettingKV("cashflux:websearch-key")
 	if err != nil {
 		return nil, fmt.Errorf("credential redaction source unavailable: %w", err)

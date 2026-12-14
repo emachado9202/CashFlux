@@ -15,6 +15,8 @@ func TestCredentialRoundTripAndValidation(t *testing.T) {
 		{name: "encrypted remembered", in: Credential{Version: 1, Provider: ProviderOpenAI, Envelope: "cryptobox:v1", Remember: true}, want: "cryptobox:v1"},
 		{name: "both values", in: Credential{Version: 1, Provider: ProviderOpenAI, Key: "sk-secret", Envelope: "cryptobox:v1", Remember: true}, bad: true},
 		{name: "not remembered", in: Credential{Version: 1, Provider: ProviderOpenAI, Key: "sk-secret"}, bad: true},
+		{name: "anthropic plaintext", in: Credential{Version: 1, Provider: ProviderAnthropic, Key: "sk-ant-secret", Remember: true}, want: "sk-ant-secret"},
+		{name: "anthropic encrypted", in: Credential{Version: 1, Provider: ProviderAnthropic, Envelope: "cryptobox:v1", Remember: true}, want: "cryptobox:v1"},
 		{name: "unsupported provider", in: Credential{Version: 1, Provider: "other", Key: "secret", Remember: true}, bad: true},
 	}
 	for _, tt := range tests {
@@ -78,5 +80,26 @@ func TestRememberOnOff(t *testing.T) {
 	}
 	if ShouldPersist(true, " \t ") {
 		t.Fatal("empty key should not persist")
+	}
+}
+
+func TestNewForEachProvider(t *testing.T) {
+	for _, provider := range Providers {
+		c, err := NewFor(provider, " key ", "", true)
+		if err != nil {
+			t.Fatalf("%s: %v", provider, err)
+		}
+		if c.Provider != provider || c.Key != "key" {
+			t.Errorf("%s: record = %+v", provider, c)
+		}
+		if StoreKey(provider) != "cashflux:cred:"+provider {
+			t.Errorf("%s: store key = %q", provider, StoreKey(provider))
+		}
+	}
+	if _, err := NewFor("other", "k", "", true); err == nil {
+		t.Error("an unknown provider was accepted")
+	}
+	if c, _ := New("k", "", true); c.Provider != ProviderOpenAI {
+		t.Error("New must keep creating OpenAI records")
 	}
 }

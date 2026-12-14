@@ -9,6 +9,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/aispend"
@@ -58,7 +59,49 @@ type Settings struct {
 	// dollars. Zero means no cap — the meter still counts, it just has nothing to
 	// warn against.
 	AISpendCapUSD float64 `json:"aiSpendCapUsd,omitempty"`
+	// OpenAIFastModel is the cheap, fast OpenAI model the smart features start on;
+	// empty means the built-in default (gpt-5.4-mini).
+	OpenAIFastModel string `json:"openAiFastModel,omitempty"`
+	// AIProvider is which AI service answers: "openai" or "anthropic". Empty means
+	// OpenAI, so datasets saved before the choice existed behave as before.
+	AIProvider string `json:"aiProvider,omitempty"`
+	// AnthropicKey is the person's own Claude API key. Like OpenAIKey it belongs to
+	// this device: it is held in memory from the device credential and removed from
+	// every export, backup, sync payload and undo snapshot (see DeviceAIKeys).
+	AnthropicKey string `json:"anthropicKey,omitempty"`
+	// AnthropicModel is the main Claude model; empty means claude-opus-5-5.
+	AnthropicModel string `json:"anthropicModel,omitempty"`
+	// AnthropicFastModel is the fast Claude model; empty means claude-sonnet-5-5.
+	AnthropicFastModel string `json:"anthropicFastModel,omitempty"`
 }
+
+// DeviceAIKeys are the AI API keys that belong to this device rather than to the
+// household's data: they never travel in an export, backup, sync payload or undo
+// snapshot, and an imported dataset can never plant one. Every path that strips
+// or restores a key goes through these helpers so the two keys cannot drift.
+type DeviceAIKeys struct {
+	OpenAI    string
+	Anthropic string
+}
+
+// Empty reports whether neither key is set.
+func (k DeviceAIKeys) Empty() bool {
+	return strings.TrimSpace(k.OpenAI) == "" && strings.TrimSpace(k.Anthropic) == ""
+}
+
+// DeviceAIKeys returns the device-scoped AI keys held in these settings.
+func (s Settings) DeviceAIKeys() DeviceAIKeys {
+	return DeviceAIKeys{OpenAI: s.OpenAIKey, Anthropic: s.AnthropicKey}
+}
+
+// SetDeviceAIKeys replaces both device-scoped AI keys.
+func (s *Settings) SetDeviceAIKeys(k DeviceAIKeys) {
+	s.OpenAIKey, s.AnthropicKey = k.OpenAI, k.Anthropic
+}
+
+// ClearDeviceAIKeys removes both device-scoped AI keys, for anything that leaves
+// this device or outlives the session.
+func (s *Settings) ClearDeviceAIKeys() { s.SetDeviceAIKeys(DeviceAIKeys{}) }
 
 // MusicState is the background music's durable resume point: the on/off choice,
 // volume, and the current track index + position. Checkpointed into the dataset

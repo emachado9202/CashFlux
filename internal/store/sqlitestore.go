@@ -155,13 +155,13 @@ func (s *SQLiteStore) Load(ds Dataset) error {
 
 // LoadPrepared persists a dataset returned by PrepareDataset without repeating
 // its already completed validation and normalization passes. The device-local
-// credential is supplied separately so import data cannot adopt another key.
-func (s *SQLiteStore) LoadPrepared(prepared *PreparedDataset, deviceOpenAIKey string) error {
+// credentials are supplied separately so import data cannot adopt another key.
+func (s *SQLiteStore) LoadPrepared(prepared *PreparedDataset, deviceKeys DeviceAIKeys) error {
 	if prepared == nil || !prepared.valid {
 		return fmt.Errorf("store: dataset has not been prepared")
 	}
 	ds := prepared.dataset
-	ds.Settings.OpenAIKey = deviceOpenAIKey
+	ds.Settings.SetDeviceAIKeys(deviceKeys)
 	return s.loadPreparedRows(ds)
 }
 

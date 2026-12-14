@@ -83,7 +83,7 @@ func Build(dataset store.Dataset, blobBytes int64) (Summary, error) {
 	// copy the dataset value and redact only the copied Settings value to match
 	// appstate.DatasetBytesWithBlobs without modifying caller-owned data.
 	exportDataset := dataset
-	exportDataset.Settings.OpenAIKey = ""
+	exportDataset.Settings.ClearDeviceAIKeys()
 	data, err := store.Export(exportDataset)
 	if err != nil {
 		return Summary{}, fmt.Errorf("artifactview: measure dataset storage: %w", err)

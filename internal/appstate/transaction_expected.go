@@ -288,7 +288,7 @@ func (a *App) PreviewTransactionUpdate(prior, draft domain.Transaction) (Transac
 		if err != nil {
 			return p, err
 		}
-		settings.OpenAIKey = ""
+		settings.ClearDeviceAIKeys()
 		var value any
 		if !sameJSON(settings, store.Settings{}) {
 			value = settings

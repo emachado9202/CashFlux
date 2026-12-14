@@ -20,7 +20,7 @@ import (
 // with Export's indentation so RawMessage bytes match the export conversion.
 func ToSnapshotDataset(ds store.Dataset) (history.Snapshot, error) {
 	ds.SchemaVersion = store.SchemaVersion
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	ds.TransferOperations = liveTransferReceipts(ds.TransferOperations, ds.Transactions)
 
 	value := reflect.ValueOf(ds)

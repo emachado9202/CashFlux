@@ -1,3 +1,15 @@
+## 2026-12-14: Claude provider, step 4 (settings and the second device key)
+
+`store.Settings` gains `AIProvider`, `AnthropicKey`, `AnthropicModel`, `AnthropicFastModel` and `OpenAIFastModel`. They are additive JSON fields, so there is no schema bump, and they were added at the end of the struct so gofmt did not realign the existing fields.
+
+**One helper set for both keys.** About twenty places blanked or restored `OpenAIKey` by hand: exports, SQLite export, artifact snapshots, change capture, undo snapshots, the vault measure, transfer previews, the sync import and the outgoing-snapshot boundary. They now call `Settings.ClearDeviceAIKeys` / `SetDeviceAIKeys(DeviceAIKeys)`, so the Claude key cannot fall out of step. `LoadPrepared` takes `DeviceAIKeys`. A new appstate test, `TestAIKeysRoundTripTheSameWay`, runs every export and import rule once per key kind.
+
+**Device credential.** `aicred` now knows two providers (`NewFor`, `StoreKey`). `aicredential.go` became an `aiCredentialSlot` per provider, each with its own debounce timer and write revision. A shared timer would have let saving one key cancel the other's pending save. `cashflux:cred:anthropic` is in the at-rest catalogue as MustEncrypt and kept on wipe. The App Lock transition snapshots and re-encrypts both records. Recovery accepts journals with or without the Claude record, so a transition interrupted by an upgrade still finishes; the fixed 7/11 record counts became 7/11 plus that optional record. There is no legacy Claude key, so the standalone-key migration stays OpenAI-only.
+
+**Trade-off noted.** `AIProvider` lives in the synced dataset, like `OpenAIModel`, while keys stay on each device. Switching to Claude on one device switches every device in the household, and a device without a Claude key will ask for one. I accepted this to match how the model choice already behaves.
+
+Could not run: the wasm test lane, which needs the browser runner. `GOOS=js GOARCH=wasm go vet` compiles the wasm tests.
+
 ## 2026-12-14: Claude provider, step 3 (one dispatch seam)
 
 `internal/ai/claude_transport.go` (js/wasm) is where browser calls reach Claude. Each public `Send*` and `FetchModels` in `transport.go` checks `IsClaudeBaseURL(baseURL)` first and, when it is Anthropic's address, runs the SDK client on a goroutine. That is the pattern `proxy_transport.go` already uses: net/http blocks on fetch, so it never runs inside a JS callback. Results go straight to the callbacks, a cancelled flag suppresses them, and the returned cancel cancels the context.

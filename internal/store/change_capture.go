@@ -219,7 +219,7 @@ func redactRecordSettings(raw json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return nil, fmt.Errorf("store: decode captured settings: %w", err)
 	}
-	settings.OpenAIKey = ""
+	settings.ClearDeviceAIKeys()
 	return json.Marshal(settings)
 }
 
@@ -371,7 +371,7 @@ func (s *SQLiteStore) replayChanges(changes []RecordChange, guard replayGuard) e
 				if err := json.Unmarshal([]byte(current), &prior); err != nil {
 					return err
 				}
-				next.OpenAIKey = prior.OpenAIKey
+				next.SetDeviceAIKeys(prior.DeviceAIKeys())
 			} else if err != sql.ErrNoRows {
 				return err
 			}

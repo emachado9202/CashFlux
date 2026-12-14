@@ -157,6 +157,7 @@ func TestToSnapshotDatasetMatchesExportSnapshotForEveryDatasetField(t *testing.T
 	ds := store.Dataset{Settings: store.Settings{
 		BaseCurrency: "USD",
 		OpenAIKey:    "device-only-secret",
+		AnthropicKey: "claude-device-only-secret",
 		FXRates:      map[string]float64{"EUR": 0.91},
 	}}
 	populateEveryDatasetSlice(t, &ds)
@@ -174,6 +175,7 @@ func TestToSnapshotDatasetMatchesExportSnapshotForEveryDatasetField(t *testing.T
 
 	wantDataset := ds
 	wantDataset.Settings.OpenAIKey = ""
+	wantDataset.Settings.AnthropicKey = ""
 	wantJSON, err := store.Export(wantDataset)
 	if err != nil {
 		t.Fatalf("store.Export: %v", err)
@@ -201,7 +203,7 @@ func TestToSnapshotDatasetMatchesExportSnapshotForEveryDatasetField(t *testing.T
 	if got := string(got["_meta:settings"]["settings"]); containsCredential(got) {
 		t.Fatalf("redacted settings snapshot retained credential: %s", got)
 	}
-	if ds.Settings.OpenAIKey != "device-only-secret" {
+	if ds.Settings.OpenAIKey != "device-only-secret" || ds.Settings.AnthropicKey != "claude-device-only-secret" {
 		t.Fatal("ToSnapshotDataset mutated the source dataset credential")
 	}
 }
@@ -342,7 +344,7 @@ func containsCredential(raw string) bool {
 	if json.Unmarshal([]byte(raw), &settings) != nil {
 		return true
 	}
-	return string(settings["openAiKey"]) != ""
+	return string(settings["openAiKey"]) != "" || string(settings["anthropicKey"]) != ""
 }
 
 func TestRoundTrip(t *testing.T) {

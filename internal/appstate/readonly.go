@@ -124,6 +124,8 @@ func householdSettingsChanged(current, next store.Settings) bool {
 // fields (including the AI spend cap and record) in place.
 func householdSettings(s store.Settings) store.Settings {
 	s.OpenAIKey, s.OpenAIModel, s.OpenAIReasoningEffort, s.OpenAIBaseURL = "", "", "", ""
+	s.OpenAIFastModel, s.AIProvider = "", ""
+	s.AnthropicKey, s.AnthropicModel, s.AnthropicFastModel = "", "", ""
 	s.Music = nil
 	return s
 }

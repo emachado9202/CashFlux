@@ -169,7 +169,7 @@ func (a *App) ExportJSONWithBlobs() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	if err := a.rehydrateArtifactBytes(ds.Artifacts); err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (a *App) ExportJSONRedactedWithBlobs() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	if err := a.rehydrateArtifactBytes(ds.Artifacts); err != nil {
 		return nil, err
 	}
@@ -205,7 +205,8 @@ func (a *App) CompleteArtifactSnapshotWithResolver(data []byte, resolve func(dom
 	var probe struct {
 		Artifacts []domain.Artifact `json:"artifacts"`
 		Settings  struct {
-			OpenAIKey string `json:"openAiKey"`
+			OpenAIKey    string `json:"openAiKey"`
+			AnthropicKey string `json:"anthropicKey"`
 		} `json:"settings"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil {
@@ -218,14 +219,14 @@ func (a *App) CompleteArtifactSnapshotWithResolver(data []byte, resolve func(dom
 			break
 		}
 	}
-	if !needBlobs && probe.Settings.OpenAIKey == "" {
+	if !needBlobs && probe.Settings.OpenAIKey == "" && probe.Settings.AnthropicKey == "" {
 		return data, nil
 	}
 	ds, err := store.Import(data)
 	if err != nil {
 		return nil, fmt.Errorf("appstate: import committed artifact snapshot: %w", err)
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	if err := a.rehydrateArtifactBytesWithResolver(ds.Artifacts, resolve); err != nil {
 		return nil, err
 	}
@@ -243,7 +244,7 @@ func (a *App) ImportJSONWithBlobs(data []byte) error {
 	}
 	// Credentials are device-scoped. Always overwrite the dataset value, even
 	// when the device has no key, so imports cannot plant one.
-	ds.Settings.OpenAIKey = a.Settings().OpenAIKey
+	ds.Settings.SetDeviceAIKeys(a.Settings().DeviceAIKeys())
 	// Move image bytes to the blob store before loading, so SQLite stores only
 	// the lightweight record.
 	a.stashArtifactBytes(ds.Artifacts)
@@ -266,7 +267,7 @@ func (a *App) DatasetBytesWithBlobs() int {
 		a.logErr("datasetBytesWithBlobs", err)
 		return 0
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	// Do NOT rehydrate artifact bytes here — we want the size of what actually
 	// lands in localStorage (blob bytes live in IndexedDB, not localStorage).
 	b, err := store.Export(ds)
@@ -307,7 +308,7 @@ func (a *App) ExportSQLiteWithResolver(resolve func(domain.Artifact) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	if err := a.rehydrateArtifactBytesWithResolver(ds.Artifacts, resolve); err != nil {
 		return nil, err
 	}
@@ -386,7 +387,7 @@ func (a *App) ExportSQLiteRecovery() ([]byte, []RecoveryMissingFile, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	var missing []RecoveryMissingFile
 	for i := range ds.Artifacts {
 		if err := a.rehydrateArtifactBytes(ds.Artifacts[i : i+1]); err != nil {
@@ -435,7 +436,7 @@ func (a *App) ImportSQLite(data []byte) error {
 	}
 	// SQLite backups can carry legacy dataset-scoped credentials too. Keep the
 	// current device credential and discard the imported value unconditionally.
-	ds.Settings.OpenAIKey = a.Settings().OpenAIKey
+	ds.Settings.SetDeviceAIKeys(a.Settings().DeviceAIKeys())
 	a.stashArtifactBytes(ds.Artifacts)
 	if err := a.store.Load(ds); err != nil {
 		return err

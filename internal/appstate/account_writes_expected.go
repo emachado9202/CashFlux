@@ -315,7 +315,7 @@ func (a *App) PreviewExpectedTransfer(p TransferParams) (ExpectedTransferPreview
 	if err != nil {
 		return ExpectedTransferPreview{}, fmt.Errorf("transfer preview: read settings: %w", err)
 	}
-	settings.OpenAIKey = ""
+	settings.ClearDeviceAIKeys()
 	allRows, err := a.store.ListTransactions()
 	if err != nil {
 		return ExpectedTransferPreview{}, fmt.Errorf("transfer preview: read ledger: %w", err)
@@ -390,7 +390,7 @@ func (a *App) CreateTransferPairExpected(preview ExpectedTransferPreview) (strin
 	if err != nil {
 		return "", "", fmt.Errorf("transfer: read settings: %w", err)
 	}
-	settings.OpenAIKey = ""
+	settings.ClearDeviceAIKeys()
 	if !sameTransferCurrencySettings(settings, preview.settings) {
 		return "", "", fmt.Errorf("transfer: saved currency settings changed since preview")
 	}

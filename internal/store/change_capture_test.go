@@ -159,7 +159,7 @@ func TestChangeCaptureBoundariesRollbackPruneAndRedaction(t *testing.T) {
 	if cursor(t, s) != beforeRollback {
 		t.Fatal("pruning reset sequence")
 	}
-	if err := s.PutSettings(Settings{OpenAIKey: "device-secret", BaseCurrency: "USD"}); err != nil {
+	if err := s.PutSettings(Settings{OpenAIKey: "device-secret", AnthropicKey: "claude-device-secret", BaseCurrency: "USD"}); err != nil {
 		t.Fatal(err)
 	}
 	changes := captureAll(t, s, beforeRollback, cursor(t, s), 8)
@@ -167,7 +167,7 @@ func TestChangeCaptureBoundariesRollbackPruneAndRedaction(t *testing.T) {
 	if err := json.Unmarshal(changes[0].After, &settings); err != nil {
 		t.Fatal(err)
 	}
-	if settings.OpenAIKey != "" {
+	if settings.OpenAIKey != "" || settings.AnthropicKey != "" {
 		t.Fatal("captured a device credential")
 	}
 	if err := s.ReplayChanges([]RecordChange{{Table: "transactions; DROP TABLE accounts", ID: "bad", After: json.RawMessage(`{}`)}}); err == nil {
@@ -206,11 +206,11 @@ func TestCapturedUndoRefusesInterveningEditAndKeepsDeviceCredential(t *testing.T
 	if row.Desc != "intervening" {
 		t.Fatal("intervening edit lost")
 	}
-	if err := s.PutSettings(Settings{OpenAIKey: "device-credential", BaseCurrency: "USD"}); err != nil {
+	if err := s.PutSettings(Settings{OpenAIKey: "device-credential", AnthropicKey: "claude-credential", BaseCurrency: "USD"}); err != nil {
 		t.Fatal(err)
 	}
 	from = cursor(t, s)
-	if err := s.PutSettings(Settings{OpenAIKey: "device-credential", BaseCurrency: "EUR"}); err != nil {
+	if err := s.PutSettings(Settings{OpenAIKey: "device-credential", AnthropicKey: "claude-credential", BaseCurrency: "EUR"}); err != nil {
 		t.Fatal(err)
 	}
 	changes = captureAll(t, s, from, cursor(t, s), 4)
@@ -222,7 +222,7 @@ func TestCapturedUndoRefusesInterveningEditAndKeepsDeviceCredential(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.OpenAIKey != "device-credential" || settings.BaseCurrency != "USD" {
+	if settings.OpenAIKey != "device-credential" || settings.AnthropicKey != "claude-credential" || settings.BaseCurrency != "USD" {
 		t.Fatalf("undo mixed device credentials with household settings: %+v", settings)
 	}
 }

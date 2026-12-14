@@ -78,7 +78,7 @@ func TestLoadPreparedMatchesImportThenLoad(t *testing.T) {
 			if err := ordinary.Load(imported); err != nil {
 				t.Fatal(err)
 			}
-			if err := preparedStore.LoadPrepared(prepared, deviceKey); err != nil {
+			if err := preparedStore.LoadPrepared(prepared, DeviceAIKeys{OpenAI: deviceKey}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -112,6 +112,7 @@ func TestLoadPreparedMatchesImportThenLoad(t *testing.T) {
 func TestLoadPreparedReuseIsImmutableAcrossDeviceKeys(t *testing.T) {
 	dataset := EmptyDataset()
 	dataset.Settings.OpenAIKey = "incoming-key"
+	dataset.Settings.AnthropicKey = "incoming-claude-key"
 	raw, err := json.Marshal(dataset)
 	if err != nil {
 		t.Fatal(err)
@@ -126,17 +127,17 @@ func TestLoadPreparedReuseIsImmutableAcrossDeviceKeys(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	for _, key := range []string{"device-one", "device-two"} {
-		if err := s.LoadPrepared(prepared, key); err != nil {
+		if err := s.LoadPrepared(prepared, DeviceAIKeys{OpenAI: key, Anthropic: key + "-claude"}); err != nil {
 			t.Fatal(err)
 		}
 		ds, err := s.Snapshot()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ds.Settings.OpenAIKey != key {
-			t.Fatalf("stored key = %q, want %q", ds.Settings.OpenAIKey, key)
+		if ds.Settings.OpenAIKey != key || ds.Settings.AnthropicKey != key+"-claude" {
+			t.Fatalf("stored keys = %q / %q, want this device's", ds.Settings.OpenAIKey, ds.Settings.AnthropicKey)
 		}
-		if prepared.dataset.Settings.OpenAIKey != "incoming-key" {
+		if prepared.dataset.Settings.OpenAIKey != "incoming-key" || prepared.dataset.Settings.AnthropicKey != "incoming-claude-key" {
 			t.Fatal("prepared token was mutated by load")
 		}
 	}
@@ -149,7 +150,7 @@ func TestLoadPreparedRejectsUnpreparedHandles(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	for _, prepared := range []*PreparedDataset{nil, {}} {
-		if err := s.LoadPrepared(prepared, ""); err == nil {
+		if err := s.LoadPrepared(prepared, DeviceAIKeys{}); err == nil {
 			t.Fatal("load accepted an unprepared dataset handle")
 		}
 	}
@@ -172,7 +173,7 @@ func TestLoadPreparedFailureLeavesStoreAndRevisionUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	beforeCursor, beforeRev := cursor(t, s), s.Rev()
-	if err := s.LoadPrepared(&PreparedDataset{}, "new-device-key"); err == nil {
+	if err := s.LoadPrepared(&PreparedDataset{}, DeviceAIKeys{OpenAI: "new-device-key"}); err == nil {
 		t.Fatal("unprepared load unexpectedly succeeded")
 	}
 	after, err := s.Snapshot()

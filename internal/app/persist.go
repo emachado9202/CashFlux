@@ -43,6 +43,7 @@ var keptOnWipeKeys = map[string]bool{
 	"cashflux:applock":               true,
 	"cashflux:openai-key":            true,
 	aiCredentialStoreKey:             true,
+	anthropicCredentialStoreKey:      true,
 	"cashflux:websearch-key":         true,
 	"cashflux:cloud-ai-key-set":      true,
 	"cashflux:cloud-mention-snoozed": true,
@@ -353,7 +354,7 @@ func hydrateDataset() {
 	initializeHostedHydration(hostedDocument() && (!hadLocalDataset || uistate.SampleActive()))
 }
 
-// hydrateAIKey loads the device-global OpenAI credential after dataset hydration.
+// hydrateAIKey loads the device-global AI credentials after dataset hydration.
 // An encrypted dataset isn't available until unlock, so defer migration until then.
 func hydrateAIKey() {
 	if pendingEnvelopeRaw != "" {

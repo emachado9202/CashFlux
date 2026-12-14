@@ -170,7 +170,7 @@ func (a *App) ExportJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	return store.Export(ds)
 }
 
@@ -182,7 +182,7 @@ func (a *App) ExportJSONRedacted() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	ds.Settings.OpenAIKey = ""
+	ds.Settings.ClearDeviceAIKeys()
 	return store.Export(ds)
 }
 
@@ -218,10 +218,10 @@ func (a *App) ImportParsedDataset(parsed *ParsedDataset) error {
 	if parsed == nil || parsed.dataset == nil {
 		return errors.New("appstate: dataset has not been parsed")
 	}
-	// OpenAI credentials belong to this device, so every dataset import (sync
+	// AI credentials (OpenAI and Claude) belong to this device, so every dataset import (sync
 	// pulls, restores and user imports) must replace the incoming value even when
 	// this device has no credential. Otherwise an imported key would be adopted.
-	if err := a.store.LoadPrepared(parsed.dataset, a.Settings().OpenAIKey); err != nil {
+	if err := a.store.LoadPrepared(parsed.dataset, a.Settings().DeviceAIKeys()); err != nil {
 		return err
 	}
 	accounts, transactions := parsed.dataset.Counts()

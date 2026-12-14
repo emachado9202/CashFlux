@@ -38,7 +38,7 @@ import (
 // discarding the OpenAI key held on this device.
 //
 // Every push to the backend goes through ExportJSONRedacted (see persist.go and
-// the two upload sites below), which blanks Settings.OpenAIKey on the way out —
+// the two upload sites below), which blanks the device AI keys (Settings.DeviceAIKeys) on the way out —
 // deliberately, so the secret never leaves the machine. Imported binary files
 // must also move into this browser's encrypted blob store before the durable
 // local checkpoint is written.
@@ -58,7 +58,7 @@ func importRemoteDataset(app *appstate.App, dataset []byte) ([]byte, error) {
 // importRemoteDatasetRows replaces the store with a server dataset while
 // keeping this device's connection preferences and on-device OpenAI key.
 func importRemoteDatasetRows(app *appstate.App, dataset []byte) ([]byte, error) {
-	keep := strings.TrimSpace(app.Settings().OpenAIKey)
+	keep := app.Settings().DeviceAIKeys()
 	connection := uistate.LoadPrefs().Normalize()
 	if err := app.ImportJSONWithBlobs(dataset); err != nil {
 		return nil, err
@@ -78,12 +78,20 @@ func importRemoteDatasetRows(app *appstate.App, dataset []byte) ([]byte, error) 
 	if err := uistate.PersistPrefs(remote.Normalize()); err != nil {
 		return nil, fmt.Errorf("keep this device's server connection after import: %w", err)
 	}
-	if keep != "" {
+	if !keep.Empty() {
 		s := app.Settings()
-		if strings.TrimSpace(s.OpenAIKey) == "" {
-			s.OpenAIKey = keep
+		current := s.DeviceAIKeys()
+		restored := current
+		if strings.TrimSpace(current.OpenAI) == "" {
+			restored.OpenAI = keep.OpenAI
+		}
+		if strings.TrimSpace(current.Anthropic) == "" {
+			restored.Anthropic = keep.Anthropic
+		}
+		if restored != current {
+			s.SetDeviceAIKeys(restored)
 			if err := app.PutSettings(s); err != nil {
-				app.Log().Error("restoring on-device OpenAI key after remote import", "err", err)
+				app.Log().Error("restoring on-device AI keys after remote import", "err", err)
 			}
 		}
 	}

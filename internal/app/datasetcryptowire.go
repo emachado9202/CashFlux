@@ -298,7 +298,7 @@ func prepareSecureLockTransition(passcode string, config applock.Config, discard
 		return nil, fmt.Errorf("prepare App Lock settings: %w", err)
 	}
 	t.Values[appLockKey] = string(configRaw)
-	for _, key := range []string{appLockKey, datasetStoreKey, credVaultStoreKey, aiCredentialStoreKey, webauthnCredKey, webauthnSaltKey, webauthnVaultKey} {
+	for _, key := range append([]string{appLockKey, datasetStoreKey, credVaultStoreKey, aiCredentialStoreKey, webauthnCredKey, webauthnSaltKey, webauthnVaultKey}, anthropicCredentialStoreKey) {
 		raw, _, err := browserstore.GetSecure(key)
 		if err != nil {
 			return nil, err
@@ -350,36 +350,16 @@ func prepareSecureLockTransition(passcode string, config applock.Config, discard
 		}
 		t.Values[datasetStoreKey] = string(next)
 	}
-	if raw := t.Values[aiCredentialStoreKey]; raw != "" {
-		record, err := aicred.Parse([]byte(raw))
-		if err != nil {
-			return nil, fmt.Errorf("prepare AI credential: %w", err)
+	for _, storeKey := range []string{aiCredentialStoreKey, anthropicCredentialStoreKey} {
+		raw := t.Values[storeKey]
+		if raw == "" {
+			continue
 		}
-		key := record.Key
-		if record.Envelope != "" {
-			plain, err := decryptEnvelopeSync([]byte(record.Envelope), activePasscode)
-			if err != nil {
-				return nil, fmt.Errorf("prepare AI credential: %w", err)
-			}
-			key = string(plain)
-		}
-		envelope := ""
-		if passcode != "" {
-			encrypted, err := encryptDatasetSync([]byte(key), passcode)
-			if err != nil {
-				return nil, err
-			}
-			envelope, key = string(encrypted), ""
-		}
-		next, err := aicred.New(key, envelope, record.Remember)
+		next, err := rekeyAICredential(raw, passcode)
 		if err != nil {
 			return nil, err
 		}
-		encoded, err := aicred.Marshal(next)
-		if err != nil {
-			return nil, err
-		}
-		t.Values[aiCredentialStoreKey] = string(encoded)
+		t.Values[storeKey] = next
 	}
 	// Invalidate stale PRF passcode envelopes in the same record commit.
 	for _, key := range []string{webauthnCredKey, webauthnSaltKey, webauthnVaultKey} {
@@ -389,6 +369,41 @@ func prepareSecureLockTransition(passcode string, config applock.Config, discard
 	// edit in another tab must reject this transition just like a changed vault.
 	t.Values, _ = prepareWorkspaceCommit(t.Values, preconditions[datasetGenKey])
 	return t, nil
+}
+
+// rekeyAICredential re-encrypts one provider's stored credential record for the
+// new passcode (or stores it plain when the passcode is empty), keeping its
+// provider and remember flag.
+func rekeyAICredential(raw, passcode string) (string, error) {
+	record, err := aicred.Parse([]byte(raw))
+	if err != nil {
+		return "", fmt.Errorf("prepare AI credential: %w", err)
+	}
+	key := record.Key
+	if record.Envelope != "" {
+		plain, err := decryptEnvelopeSync([]byte(record.Envelope), activePasscode)
+		if err != nil {
+			return "", fmt.Errorf("prepare AI credential: %w", err)
+		}
+		key = string(plain)
+	}
+	envelope := ""
+	if passcode != "" {
+		encrypted, err := encryptDatasetSync([]byte(key), passcode)
+		if err != nil {
+			return "", err
+		}
+		envelope, key = string(encrypted), ""
+	}
+	next, err := aicred.NewFor(record.Provider, key, envelope, record.Remember)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := aicred.Marshal(next)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
 }
 
 func commitSecureLockTransition(t *secureLockTransition, journal string) error {
@@ -475,6 +490,17 @@ func recoverSecureLockTransition() (string, bool, error) {
 			return "", false, errors.New("pending App Lock preconditions are incomplete")
 		}
 	}
+	// The Claude credential joined the journal later: a journal written before it
+	// existed has no entry, and one written after has it in both maps.
+	extra := 0
+	_, hasClaudeValue := t.Values[anthropicCredentialStoreKey]
+	_, hasClaudeExpected := t.Expected[anthropicCredentialStoreKey]
+	if hasClaudeValue != hasClaudeExpected {
+		return "", false, errors.New("pending App Lock data is incomplete")
+	}
+	if hasClaudeValue {
+		extra = 1
+	}
 	if len(t.Values) == 7 && len(t.Expected) == 7 {
 		// A transition prepared by a pre-journal bundle is safe only without a
 		// journal. Never let its checkpoint discard newer record-only writes.
@@ -495,7 +521,7 @@ func recoverSecureLockTransition() (string, bool, error) {
 				return "", false, errors.New("pending App Lock checkpoint preconditions are incomplete")
 			}
 		}
-		if len(t.Values) != 11 || len(t.Expected) != 11 || t.Values[datasetHeadKey] != "" || t.Values[datasetGenKey] == "" {
+		if len(t.Values) != 11+extra || len(t.Expected) != 11+extra || t.Values[datasetHeadKey] != "" || t.Values[datasetGenKey] == "" {
 			return "", false, errors.New("pending App Lock data has unexpected records")
 		}
 	}

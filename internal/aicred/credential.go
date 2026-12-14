@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package aicred defines the device-local OpenAI credential record and its
-// migration decisions. It contains no browser or cryptography dependencies.
+// Package aicred defines the device-local AI credential records (one per
+// provider: OpenAI and Anthropic) and their migration decisions. It contains no browser or cryptography dependencies.
 package aicred
 
 import (
@@ -13,10 +13,27 @@ import (
 	"strings"
 )
 
-// ProviderOpenAI identifies the OpenAI API credential provider.
-const ProviderOpenAI = "openai"
+// The credential providers. Each has its own record, stored under StoreKey.
+const (
+	// ProviderOpenAI identifies the OpenAI API credential provider.
+	ProviderOpenAI = "openai"
+	// ProviderAnthropic identifies the Anthropic (Claude) API credential provider.
+	ProviderAnthropic = "anthropic"
+)
 
-// Credential is a device-global OpenAI credential. Exactly one of Key or
+// Providers lists every credential provider, so code that rekeys or migrates
+// credentials handles each one the same way.
+var Providers = []string{ProviderOpenAI, ProviderAnthropic}
+
+// knownProvider reports whether provider names a supported credential provider.
+func knownProvider(provider string) bool {
+	return provider == ProviderOpenAI || provider == ProviderAnthropic
+}
+
+// StoreKey is the browser-store key that holds a provider's credential record.
+func StoreKey(provider string) string { return "cashflux:cred:" + provider }
+
+// Credential is a device-global AI credential for one provider. Exactly one of Key or
 // Envelope may be set; Envelope contains encrypted credential bytes encoded by
 // the app's existing dataset encryption format.
 type Credential struct {
@@ -27,8 +44,17 @@ type Credential struct {
 	Remember bool   `json:"remember"`
 }
 
-// New creates a normalized credential record for a plaintext or encrypted key.
+// New creates a normalized OpenAI credential record for a plaintext or
+// encrypted key.
 func New(key, envelope string, remember bool) (Credential, error) {
+	return NewFor(ProviderOpenAI, key, envelope, remember)
+}
+
+// NewFor creates a normalized credential record for provider.
+func NewFor(provider, key, envelope string, remember bool) (Credential, error) {
+	if !knownProvider(provider) {
+		return Credential{}, fmt.Errorf("aicred: unsupported provider %q", provider)
+	}
 	key, envelope = strings.TrimSpace(key), strings.TrimSpace(envelope)
 	if (key == "") == (envelope == "") {
 		return Credential{}, errors.New("aicred: exactly one of key or envelope is required")
@@ -36,12 +62,12 @@ func New(key, envelope string, remember bool) (Credential, error) {
 	if !remember {
 		return Credential{}, errors.New("aicred: a stored credential must be remembered")
 	}
-	return Credential{Version: 1, Provider: ProviderOpenAI, Key: key, Envelope: envelope, Remember: true}, nil
+	return Credential{Version: 1, Provider: provider, Key: key, Envelope: envelope, Remember: true}, nil
 }
 
 // Marshal validates and encodes a credential record.
 func Marshal(c Credential) ([]byte, error) {
-	if c.Version != 1 || c.Provider != ProviderOpenAI || !c.Remember ||
+	if c.Version != 1 || !knownProvider(c.Provider) || !c.Remember ||
 		(strings.TrimSpace(c.Key) == "") == (strings.TrimSpace(c.Envelope) == "") {
 		return nil, errors.New("aicred: invalid credential record")
 	}

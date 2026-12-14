@@ -100,11 +100,11 @@ func stripDatasetConnectionPrefs(settings map[string]string) bool {
 
 // stripDatasetDeviceSecrets is the final outgoing-snapshot boundary. Queue
 // replay and explicit server-copy replacement both pass through it, including
-// older datasets that may still carry a device-scoped OpenAI key.
+// older datasets that may still carry a device-scoped AI key.
 func stripDatasetDeviceSecrets(ds *store.Dataset) bool {
 	changed := stripDatasetConnectionPrefs(ds.SettingsKV)
-	if ds.Settings.OpenAIKey != "" {
-		ds.Settings.OpenAIKey = ""
+	if !ds.Settings.DeviceAIKeys().Empty() {
+		ds.Settings.ClearDeviceAIKeys()
 		changed = true
 	}
 	return changed
