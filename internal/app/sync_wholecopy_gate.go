@@ -82,11 +82,11 @@ func wholeCopySyncAllowed() bool {
 // with its base copy instead. Every queued copy was taken from this device's
 // own data, which is still here, so the comparison finds the same edits and
 // sends them as record changes. Entries for other workspaces or accounts stay
-// queued until they are the active one.
-func retireWholeCopyQueue() {
+// queued until they are the active one. It reports whether it retired any.
+func retireWholeCopyQueue() bool {
 	scope, ok := currentV2Scope()
 	if !ok {
-		return
+		return false
 	}
 	queue := loadSyncQueue()
 	kept := make([]queuedSyncMutation, 0, len(queue))
@@ -97,7 +97,7 @@ func retireWholeCopyQueue() {
 		kept = append(kept, item)
 	}
 	if len(kept) == len(queue) {
-		return
+		return false
 	}
 	saveSyncQueue(kept)
 	if app := appstate.Default; app != nil {
@@ -107,6 +107,21 @@ func retireWholeCopyQueue() {
 	untrackedLocalChange = true
 	if eng, ok := ensureV2Engine(); ok {
 		markV2Untracked(eng)
+	}
+	return true
+}
+
+// retireWholeCopyQueueAfterRecordSync runs once a record-level sync cycle has
+// succeeded. Until then only flushBackendSyncQueue retired queued whole copies,
+// and in record-level mode nothing calls it, so a copy queued before the switch
+// stayed counted as "1 change waiting to upload" forever. When it retires one,
+// it asks for another cycle so the comparison it requested runs now.
+func retireWholeCopyQueueAfterRecordSync() {
+	if wholeCopySyncAllowed() {
+		return
+	}
+	if retireWholeCopyQueue() {
+		requestV2Sync()
 	}
 }
 

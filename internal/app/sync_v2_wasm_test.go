@@ -276,3 +276,48 @@ func TestFinishedV2CycleKeepsTheRebindDecisionVisible(t *testing.T) {
 		t.Fatalf("v2 success hid the legacy conflict: %+v", got)
 	}
 }
+
+// A whole copy queued before this workspace moved to record-level sync was
+// never retired in record-level mode, so Cloud sync showed "1 change(s)
+// waiting to upload" forever. A successful record-level cycle now retires this
+// account's copies of the active workspace and leaves other accounts' work.
+func TestRecordSyncRetiresThisWorkspacesQueuedWholeCopy(t *testing.T) {
+	fixpullFixture(t)
+	if err := appstate.Init(nil, false); err != nil {
+		t.Fatalf("appstate.Init: %v", err)
+	}
+	app := appstate.Default
+	t.Cleanup(func() { _ = app.Store().Close() })
+	setHostedHydration(hostedHydrationStatus{})
+	uistate.PersistPrefs(func() prefs.Prefs {
+		pr := prefs.Default()
+		pr.ServerURL, pr.ServerToken, pr.BackendDisabled = "https://fixpull.test", "fixpull-token", false
+		return pr
+	}())
+	available := syncstate.BlobSyncAvailable
+	blobSyncSupportOverride = &available
+	t.Cleanup(func() { blobSyncSupportOverride = nil; saveSyncQueue(nil) })
+	if _, ok := currentV2Scope(); !ok {
+		t.Skip("the fixture has no record-sync scope in this environment")
+	}
+
+	other := queuedSyncMutation{UserID: "older-account", WorkspaceID: "fixpull-workspace", Dataset: `{}`}
+	saveSyncQueue([]queuedSyncMutation{
+		{UserID: "fixpull-account", WorkspaceID: "fixpull-workspace", Dataset: `{}`},
+		other,
+	})
+	retireWholeCopyQueueAfterRecordSync()
+	queue := loadSyncQueue()
+	if len(queue) != 1 || queue[0].UserID != other.UserID {
+		t.Fatalf("queue after a record-level cycle = %+v, want only the other account's copy", queue)
+	}
+
+	// While whole copies are still the way this server syncs, nothing is retired.
+	missing := syncstate.BlobSyncMissing
+	blobSyncSupportOverride = &missing
+	saveSyncQueue([]queuedSyncMutation{{UserID: "fixpull-account", WorkspaceID: "fixpull-workspace", Dataset: `{}`}})
+	retireWholeCopyQueueAfterRecordSync()
+	if n := len(loadSyncQueue()); n != 1 {
+		t.Fatalf("a server without record sync lost its queued copy: %d left", n)
+	}
+}

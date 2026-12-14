@@ -981,6 +981,7 @@ func requestV2Sync() {
 			return
 		}
 		noteBlobSyncAvailable()
+		retireWholeCopyQueueAfterRecordSync()
 	}()
 }
 

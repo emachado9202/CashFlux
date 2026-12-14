@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Cloud sync no longer shows "1 change(s) waiting to upload" forever. A whole copy of the household queued before the workspace moved to record-by-record sync was only cleared by the older upload path, which record-by-record sync never runs. It is now cleared after the first successful sync. The edits it held are still on the device, and sync compares them with the server and sends any that are missing.
+
 ## [2.6.1] - 2026-12-14
 
 ### Fixed

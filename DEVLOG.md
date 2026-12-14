@@ -1,3 +1,11 @@
+## 2026-12-14: A stale whole copy kept "1 change waiting" forever
+
+On the owner's Mac, Cloud sync read "Syncing · 1 change(s) waiting to upload" while every record append succeeded. The count comes from `pendingSyncCount()`, which reads the older whole-copy queue (`cashflux:sync-queue`), not the record outbox (that one was empty). The queue held one whole copy of this account's Default workspace from 2026-12-09, with last error `client-upgrade-required`: the server refused it, as intended after the sync incident.
+
+`retireWholeCopyQueue` exists to drop such copies once record-level sync is in charge. It was only called from `flushBackendSyncQueue`, and once record sync is available nothing calls that function, so the copy stayed queued and `publishV2SyncStatus` kept turning "synced" into "syncing, 1 pending".
+
+Fix: after a successful record-level cycle (`noteBlobSyncAvailable`), `retireWholeCopyQueueAfterRecordSync` retires this account's copies of the active workspace. It marks the engine untracked so the next cycle compares the store with the base copy, and it asks for that cycle. Other accounts' copies stay queued for the rebind decision, and nothing is retired while the server still lacks record sync. A wasm test covers both cases.
+
 ## 2026-12-14 — Release v2.6.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.0 to 2.6.1, and the CHANGELOG's Unreleased section becomes [2.6.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
