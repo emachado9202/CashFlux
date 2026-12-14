@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-14
+
 ### Fixed
 
 - A key entered in the importer with "remember" turned on is now saved as a device credential, the same way Settings → AI saves it, so it survives a reload. This applies to OpenAI keys as well as Claude keys; before, the importer only kept the key in memory. With Claude selected, the assistant's model list offers Claude models while the live list loads, and it keeps the thinking level you choose.

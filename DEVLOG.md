@@ -1,3 +1,7 @@
+## 2026-12-14 — Release v2.6.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.5.0 to 2.6.0, and the CHANGELOG's Unreleased section becomes [2.6.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-14: Claude provider, final review fixes
 
 - **Importer "remember".** The importer's inline key form only called `PutSettings`, so a remembered key lived in memory and was gone after a reload. That was already true for OpenAI before this work. The fix is a small seam, `uistate.RememberDeviceAIKey` → `aiCredentialSlot.save`, registered by the app shell. The importer now stores the key the same way Settings does, for both providers.
