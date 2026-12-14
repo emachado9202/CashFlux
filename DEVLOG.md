@@ -2,6 +2,10 @@
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.4.0 to 2.5.0, and the CHANGELOG's Unreleased section becomes [2.5.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
 
+## 2026-12-13: Plaid runbook pointed at the right env file
+
+While deploying v2.5.0 I found that the droplet's compose loads the server's settings from `env_file: /etc/cashflux/cashflux.env`. `/opt/cashflux/.env` only interpolates `CASHFLUX_TAG`, so Plaid settings put there, as the runbook said, would never reach the server. I fixed the runbook. Caddy sets no response headers of its own, so the connect page's CSP and COOP reach the browser unchanged.
+
 ## 2026-12-13: Pending to posted verified, and quiet logins confirmed every 3 days
 
 **Pending to posted, in the browser (local).** I linked First Platypus Bank as `user_transactions_dynamic`. Its pending rows show "Pending at the bank". I put a note on the pending GrubHub row, then called `/transactions/refresh` from a throwaway helper (deleted, never committed; the token was never printed) and pressed Check now. Plaid sent 34 added and 16 removed. The GrubHub row was replaced by its posted row: one row, not pending, note kept, no duplicates in the list. Linking an account after the import correctly triggered a full-history backfill.

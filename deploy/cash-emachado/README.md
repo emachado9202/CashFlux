@@ -84,11 +84,12 @@ Actions secret and set the `CASHFLUX_DEPLOY_HOOK_URL` variable.
 ## Bank feed (Plaid)
 
 The bank feed stays off until the Plaid client id and secret below are
-present. Both go only in `/opt/cashflux/.env` on the droplet. Never put them
-in the repository, an issue or a chat. No certificate or mounted file is
-needed.
+present. Both go only in `/etc/cashflux/cashflux.env` on the droplet, the
+server's `env_file` (`/opt/cashflux/.env` only feeds compose, such as
+`CASHFLUX_TAG`). Never put them in the repository, an issue or a chat. No
+certificate or mounted file is needed.
 
-Add the settings to `/opt/cashflux/.env`:
+Add the settings to `/etc/cashflux/cashflux.env`:
 
 ```sh
 CASHFLUX_SERVER_PLAID_CLIENT_ID=...

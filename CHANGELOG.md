@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- The droplet runbook now puts the Plaid settings in `/etc/cashflux/cashflux.env`, the file the server reads.
+
 ## [2.5.0] - 2026-12-14
 
 ### Added
