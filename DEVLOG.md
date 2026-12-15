@@ -2,6 +2,10 @@
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
 
+## 2026-12-15: Older apps can no longer push to a workspace
+
+Clients older than this one still have the field-dropping comparison, and a phone can keep an old build until its service worker swaps. A new marker, `backendrpc.ClientProtocolKeepsFields` (3), is sent by the engine. The server stores the highest protocol that wrote in `ws_head.head_checked` (0 = open, 1 = record sync, as before; 3 = keeps fields). It refuses new record changes from a lower protocol with the existing `client-upgrade-required` error. Re-sends of changes already in the log stay idempotent. Reads and snapshots are unchanged, and there is no schema migration. Test: TestBlobSyncFieldDroppingClientRefusedOnceAFieldKeepingClientWrote.
+
 ## 2026-12-15: Only Unlink removes a bank link
 
 `appstate.PutAccount` saved whatever account it was given, so a save from a copy read before the link arrived dropped `BankLink`. The account editor already guarded against this; other writers (archive, quick actions, the assistant) did not. PutAccount now keeps a stored link when the incoming account has none, and `UnlinkBankAccount` goes through `putAccount(ac, true)`. Test: TestSavingAnOlderCopyOfAnAccountKeepsItsBankLink.

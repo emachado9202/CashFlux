@@ -39,8 +39,23 @@ type headCondition struct {
 	// Expected is the head (last assigned seq, 0 for an empty log) the
 	// caller based its batch on.
 	Expected int64
-	// Current is true for a request marked ClientProtocolRecordSync.
-	Current bool
+	// Protocol is the client's backendrpc.ClientProtocol marker (0 from the
+	// oldest clients).
+	Protocol int
+}
+
+// current reports whether the request comes from a record-sync client.
+func (c headCondition) current() bool { return c.Protocol >= backendrpc.ClientProtocolRecordSync }
+
+// requiredProtocol is the lowest client protocol a workspace accepts record
+// changes from, read from ws_head.head_checked: 0 accepts any client, 1 (the
+// flag set before protocol levels were stored) means record sync, and a higher
+// value is that protocol.
+func requiredProtocol(headChecked int64) int {
+	if headChecked == 1 {
+		return backendrpc.ClientProtocolRecordSync
+	}
+	return int(headChecked)
 }
 
 // errHeadMoved reports that a conditional append found the workspace head
@@ -151,7 +166,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 	if err == sql.ErrNoRows {
 		// A current client's new workspace is flagged from its first write.
 		created := 0
-		if cond.Current || cond.Enforce {
+		if cond.current() || cond.Enforce {
 			created = 1
 		}
 		if _, err := conn.ExecContext(ctx, `INSERT INTO ws_head(user_id,workspace_id,next_seq,head_checked) VALUES(?,?,1,?)`, userID, workspaceID, created); err != nil {
@@ -178,7 +193,7 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		fresh[i] = true
 		anyFresh = true
 	}
-	if anyFresh && !cond.Current && headChecked != 0 {
+	if anyFresh && headChecked != 0 && cond.Protocol < requiredProtocol(headChecked) {
 		return nil, errClientUpgradeRequired
 	}
 	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
@@ -199,8 +214,13 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 	}
 	if advanced {
 		checked := headChecked
-		if cond.Enforce || cond.Current {
+		if (cond.Enforce || cond.current()) && checked == 0 {
 			checked = 1
+		}
+		// A client that keeps fields closes the workspace to clients that
+		// might drop them.
+		if cond.Protocol >= backendrpc.ClientProtocolKeepsFields && int64(cond.Protocol) > checked {
+			checked = int64(cond.Protocol)
 		}
 		if _, err := conn.ExecContext(ctx, `UPDATE ws_head SET next_seq=?, head_checked=?, had_records=1 WHERE user_id=? AND workspace_id=?`, nextSeq, checked, userID, workspaceID); err != nil {
 			return nil, fmt.Errorf("blob sync: advance sequence: %w", err)

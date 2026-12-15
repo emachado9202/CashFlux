@@ -21,6 +21,16 @@ const (
 // refuses whole-copy writes from older clients, which omit the marker.
 const ClientProtocolRecordSync = 2
 
+// ClientProtocolKeepsFields marks a record-sync client that never sends a
+// field as removed just because its saved copy lacks it (an older build
+// dropped a field it did not know, such as an account's bank link). Once such
+// a client writes to a workspace, the server refuses record changes from
+// clients below it: their pushes could unlink accounts on every device.
+const ClientProtocolKeepsFields = 3
+
+// ClientProtocolCurrent is the protocol this build speaks.
+const ClientProtocolCurrent = ClientProtocolKeepsFields
+
 // BlobChange carries one opaque encrypted change and its server-assigned sequence.
 type BlobChange struct {
 	ChangeID string `json:"changeId"`

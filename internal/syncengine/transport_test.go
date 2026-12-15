@@ -41,8 +41,8 @@ func TestEngineMarksEveryRequestAsACurrentClient(t *testing.T) {
 		t.Fatalf("PublishSnapshot: %v", err)
 	}
 	for _, call := range []string{"append", "list", "snapshot"} {
-		if got := rec.seen[call]; got != backendrpc.ClientProtocolRecordSync {
-			t.Errorf("%s sent client protocol %d, want %d", call, got, backendrpc.ClientProtocolRecordSync)
+		if got := rec.seen[call]; got != backendrpc.ClientProtocolCurrent {
+			t.Errorf("%s sent client protocol %d, want %d", call, got, backendrpc.ClientProtocolCurrent)
 		}
 	}
 }

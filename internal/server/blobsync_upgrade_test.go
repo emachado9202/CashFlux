@@ -154,3 +154,28 @@ func TestBlobSyncMigrationFromV23FlagsEveryWorkspace(t *testing.T) {
 		t.Fatalf("ws_snapshot.client_protocol present = %d, %v", present, err)
 	}
 }
+
+// TestBlobSyncFieldDroppingClientRefusedOnceAFieldKeepingClientWrote pins the
+// protocol-3 rule: record-sync clients older than ClientProtocolKeepsFields
+// could send a field their saved copy lost (an account's bank link) as a
+// removal, so once a field-keeping client has written, their record changes
+// are refused; before that they are accepted.
+func TestBlobSyncFieldDroppingClientRefusedOnceAFieldKeepingClientWrote(t *testing.T) {
+	svc := NewBlobSyncService(openTestStore(t), Config{})
+	ctx := blobSyncContext("u")
+	seedHead(t, svc, ctx, "default", 2)
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("v2-before"), ExpectedHead: 2, ClientProtocol: backendrpc.ClientProtocolRecordSync}); err != nil {
+		t.Fatalf("a record-sync client was refused before any field-keeping client wrote: %v", err)
+	}
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("v3"), ExpectedHead: 3, ClientProtocol: backendrpc.ClientProtocolKeepsFields}); err != nil {
+		t.Fatalf("field-keeping append: %v", err)
+	}
+	_, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("v2-after"), ExpectedHead: 4, ClientProtocol: backendrpc.ClientProtocolRecordSync})
+	refusedAsOlderClient(t, err)
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("v2-before"), ClientProtocol: backendrpc.ClientProtocolRecordSync}); err != nil {
+		t.Fatalf("re-sending a change already in the log was refused: %v", err)
+	}
+	if _, err := svc.AppendChanges(ctx, backendrpc.AppendChangesRequest{Workspace: "default", Changes: headTestChange("v3-again"), ExpectedHead: 4, ClientProtocol: backendrpc.ClientProtocolKeepsFields}); err != nil {
+		t.Fatalf("a field-keeping client was refused: %v", err)
+	}
+}

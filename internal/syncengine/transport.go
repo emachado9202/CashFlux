@@ -9,7 +9,7 @@ import (
 )
 
 // currentClientTransport marks every request the engine sends as coming from
-// a current client (backendrpc.ClientProtocolRecordSync). A server refuses
+// a current client (backendrpc.ClientProtocolCurrent). A server refuses
 // whole-copy writes without the marker on a workspace a current client has
 // written to, so an older app version cannot overwrite it.
 type currentClientTransport struct {
@@ -17,16 +17,16 @@ type currentClientTransport struct {
 }
 
 func (t currentClientTransport) AppendChanges(ctx context.Context, req backendrpc.AppendChangesRequest) (backendrpc.AppendChangesResponse, error) {
-	req.ClientProtocol = backendrpc.ClientProtocolRecordSync
+	req.ClientProtocol = backendrpc.ClientProtocolCurrent
 	return t.Transport.AppendChanges(ctx, req)
 }
 
 func (t currentClientTransport) ListChanges(ctx context.Context, req backendrpc.ListChangesRequest) (backendrpc.ListChangesResponse, error) {
-	req.ClientProtocol = backendrpc.ClientProtocolRecordSync
+	req.ClientProtocol = backendrpc.ClientProtocolCurrent
 	return t.Transport.ListChanges(ctx, req)
 }
 
 func (t currentClientTransport) PutSnapshot(ctx context.Context, req backendrpc.PutSnapshotRequest) (backendrpc.PutSnapshotResponse, error) {
-	req.ClientProtocol = backendrpc.ClientProtocolRecordSync
+	req.ClientProtocol = backendrpc.ClientProtocolCurrent
 	return t.Transport.PutSnapshot(ctx, req)
 }

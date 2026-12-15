@@ -9,6 +9,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 
+- The sync server now refuses changes from app versions that could unlink accounts on every device. Once a device on this version syncs a workspace, older versions are told to update the app before they can send changes; they can still read.
 - Saving an account from an older copy of it no longer unlinks it from the bank. A screen or another device holding the account from before it was linked could save it without the link; the stored link is now kept, and only Unlink removes it.
 - Opening CashFlux on a device whose saved copy is missing a field no longer removes that field on every device. A copy compared with the server without a trusted history (after an older app version dropped a field it did not know, such as an account's bank link) kept its real edits but sent the missing field as a removal, so accounts linked on the Mac came back unlinked after the phone opened. Missing fields are now restored from the server, and the device gets them back.
 
