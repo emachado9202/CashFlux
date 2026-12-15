@@ -87,3 +87,21 @@ func TestWithAttrsAndGroup(t *testing.T) {
 		t.Errorf("ring len = %d, want 2", ring.Len())
 	}
 }
+
+func TestEntryAttrsText(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs map[string]any
+		want  string
+	}{
+		{"none", nil, ""},
+		{"sorted pairs", map[string]any{"records": 3, "workspace": "default"}, " records=3 workspace=default"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (Entry{Attrs: tt.attrs}).AttrsText(); got != tt.want {
+				t.Fatalf("AttrsText() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

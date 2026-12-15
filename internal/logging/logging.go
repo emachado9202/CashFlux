@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -23,6 +24,25 @@ type Entry struct {
 	Level   slog.Level
 	Message string
 	Attrs   map[string]any
+}
+
+// AttrsText renders the entry's attributes as " key=value" pairs in key
+// order, or "" when it has none, so a copied log keeps the details that say
+// which record or step a message is about.
+func (e Entry) AttrsText() string {
+	if len(e.Attrs) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(e.Attrs))
+	for k := range e.Attrs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		fmt.Fprintf(&b, " %s=%v", k, e.Attrs[k])
+	}
+	return b.String()
 }
 
 // Ring is a bounded, concurrency-safe ring buffer of log entries. When full, the

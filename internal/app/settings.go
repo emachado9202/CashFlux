@@ -1600,7 +1600,7 @@ func settingsTabBody(props settingsTabBodyProps) uic.Node {
 			es := a.LogRing().Entries()
 			sb.WriteString(strconv.Itoa(len(es)) + " log entries (oldest first):\n")
 			for _, e := range es {
-				sb.WriteString("[" + e.Level.String() + "] " + e.Message + "\n")
+				sb.WriteString("[" + e.Level.String() + "] " + e.Message + e.AttrsText() + "\n")
 			}
 		}
 		if nv := js.Global().Get("navigator"); nv.Truthy() {
