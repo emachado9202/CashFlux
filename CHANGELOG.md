@@ -6,6 +6,11 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+
+### Fixed
+
+- Opening CashFlux on a device whose saved copy is missing a field no longer removes that field on every device. A copy compared with the server without a trusted history (after an older app version dropped a field it did not know, such as an account's bank link) kept its real edits but sent the missing field as a removal, so accounts linked on the Mac came back unlinked after the phone opened. Missing fields are now restored from the server, and the device gets them back.
+
 ## [2.6.2] - 2026-12-14
 
 ### Fixed

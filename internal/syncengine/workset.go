@@ -699,6 +699,13 @@ func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	n := 0
 	for _, k := range keys {
+		if filled := keepMissingFields(have[k], expected[k]); !syncmerge.Equal(filled, have[k]) {
+			// The store lost fields the device should hold (an older build
+			// dropped what it did not know). They are not an edit: the store
+			// gets them back, and only a real difference is sent.
+			w.healStore(k, have[k])
+			have[k] = filled
+		}
 		if w.sameOnThisDevice(k, expected[k], have[k]) {
 			continue
 		}
@@ -723,6 +730,25 @@ func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int
 		w.setPending(k, before, have[k])
 	}
 	return n, nil
+}
+
+// healStore notes that the store holds stored for k, so the step writes the
+// device's value back over it.
+func (w *workset) healStore(k RecordKey, stored json.RawMessage) {
+	if w.seen[k] {
+		return
+	}
+	w.seen[k], w.start[k] = true, stored
+}
+
+// keepMissingFields fills in the fields a stored record lacks from the value
+// the device should hold; see syncmerge.KeepMissingFields. A record missing on
+// either side is left alone.
+func keepMissingFields(stored, expected json.RawMessage) json.RawMessage {
+	if stored == nil || expected == nil {
+		return stored
+	}
+	return syncmerge.KeepMissingFields(stored, expected)
 }
 
 // adoptAppliedCopy makes server the base after it was applied to the local

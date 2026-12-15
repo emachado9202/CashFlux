@@ -356,3 +356,35 @@ func WithField(record json.RawMessage, field string, value json.RawMessage) (jso
 	obj.set(field, value)
 	return encodeRecord(obj, false)
 }
+
+// KeepMissingFields returns record with every top-level field that from holds
+// and record lacks added from from, keeping record's other fields as they are.
+// A copy compared without a trusted ancestor cannot say whether a missing
+// field was removed on purpose or dropped by an older app build that did not
+// know it, so it keeps the field: an older build's copy must never erase
+// newer data (a bank link, say) on every device. Records that are not objects,
+// or not of the same shape, come back unchanged.
+func KeepMissingFields(record, from json.RawMessage) json.RawMessage {
+	wrapped := isString(record) && isString(from)
+	r, okR := decodeRecord(record, wrapped)
+	f, okF := decodeRecord(from, wrapped)
+	if !okR || !okF || r == nil || f == nil {
+		return record
+	}
+	added := false
+	for _, k := range f.keys {
+		if _, ok := r.get(k); !ok {
+			v, _ := f.get(k)
+			r.set(k, v)
+			added = true
+		}
+	}
+	if !added {
+		return record
+	}
+	out, err := encodeRecord(r, wrapped)
+	if err != nil {
+		return record
+	}
+	return out
+}

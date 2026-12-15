@@ -337,6 +337,13 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 			continue
 		}
 		w.seen[k], w.start[k] = true, ours
+		// Without a trusted ancestor a field only the server holds was not
+		// removed here: an older build may have dropped it. Keep it.
+		if _, known := anc[k]; !known {
+			if ours = keepMissingFields(ours, theirs); syncmerge.Equal(ours, theirs) {
+				continue
+			}
+		}
 		ancestor, queued := anc[k]
 		if mode == adoptQueuedOnly && !queued {
 			// Not this device's work: the record becomes the server's.

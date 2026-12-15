@@ -2,6 +2,14 @@
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
 
+## 2026-12-15: Bank links vanished after the phone opened
+
+Accounts linked to banks on the Mac came back unlinked on every device after the owner opened CashFlux on the iPhone. The server poller is not involved: every Plaid enrollment stayed active, and `bankLink` lives only in the end-to-end encrypted account record. The server's change log shows the iPhone (`1ab3f928`) pushing near-whole-dataset batches on 2026-12-14 (11:37Z, 840 KB; 15:25Z, 1.33 MB). Between them the Mac relinked about 9 accounts, and the links disappeared again after the second push.
+
+Mechanism: `captureUntracked` (and `adoptServerState` with no trusted ancestor) compares the whole store with the base copy and turns every difference into this device's edit, using the base copy as the ancestor. A saved copy that lacks a field (an older build that decoded records into a type without it) therefore sent the field as a removal, and every other device applied it as a clean three-way change.
+
+Fix: `syncmerge.KeepMissingFields` fills a field the stored copy lacks from the value the device should hold. The store is healed through the step's guarded local changes, and only real differences are sent. A removal on these trust-less paths can't be told apart from a dropped field, so it is kept; tracked edits (the outbox) still remove fields normally. The new `fieldloss_test.go` covers three cases: stripped copy plus MarkUntracked, stripped copy plus a real rename, and stripped copy with the base rebuilt. All three failed before the fix.
+
 ## 2026-12-14: A stale whole copy kept "1 change waiting" forever
 
 On the owner's Mac, Cloud sync read "Syncing · 1 change(s) waiting to upload" while every record append succeeded. The count comes from `pendingSyncCount()`, which reads the older whole-copy queue (`cashflux:sync-queue`), not the record outbox (that one was empty). The queue held one whole copy of this account's Default workspace from 2026-12-09, with last error `client-upgrade-required`: the server refused it, as intended after the sync incident.
