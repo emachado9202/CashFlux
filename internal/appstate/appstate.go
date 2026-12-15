@@ -1157,7 +1157,16 @@ func (a *App) accountCurrencyBoundRecords(accountID string) (held bool, snapshot
 // re-stamped to the new currency in the same commit as the account. Archiving deliberately keeps saved defaults: the
 // account resolver skips archived IDs without rewriting them, so restoring the account
 // restores the household's prior choice.
+//
+// A bank link is never removed here: a save from a copy of the account read
+// before the link arrived (another device linked it, say) keeps the stored
+// link. Only UnlinkBankAccount removes one.
 func (a *App) PutAccount(ac domain.Account) error {
+	return a.putAccount(ac, false)
+}
+
+// putAccount is PutAccount; unlink lets the save remove the stored bank link.
+func (a *App) putAccount(ac domain.Account, unlink bool) error {
 	if err := a.roleGuard(); err != nil {
 		return err
 	}
@@ -1170,6 +1179,9 @@ func (a *App) PutAccount(ac domain.Account) error {
 	prior, exists, err := a.store.GetAccount(ac.ID)
 	if err != nil {
 		return fmt.Errorf("appstate: read account %q: %w", ac.ID, err)
+	}
+	if exists && prior.IsLinked() && ac.BankLink == nil && !unlink {
+		ac.BankLink = prior.BankLink
 	}
 	currencyChanged := exists && prior.Currency != ac.Currency
 	signChanged := exists && accountSignChanged(prior, ac)

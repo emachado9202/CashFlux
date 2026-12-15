@@ -138,3 +138,33 @@ func TestBankAccountType(t *testing.T) {
 		t.Fatal("an investment refusal is not a type refusal")
 	}
 }
+
+// TestSavingAnOlderCopyOfAnAccountKeepsItsBankLink pins that a save from a
+// copy read before the account was linked (a screen still showing it, or
+// another device's link arriving by sync) never unlinks it; Unlink does.
+func TestSavingAnOlderCopyOfAnAccountKeepsItsBankLink(t *testing.T) {
+	a := bankApp(t)
+	if err := a.PutAccount(domain.Account{ID: "sav", Name: "Savings", OwnerID: "m1", Scope: domain.ScopeIndividual,
+		Class: domain.ClassAsset, Type: domain.TypeSavings, Currency: "USD"}); err != nil {
+		t.Fatal(err)
+	}
+	older, _, _ := a.Store().GetAccount("sav")
+	link := domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_1", ExternalAccountID: "acc_sav"}
+	if err := a.LinkBankAccount("sav", link); err != nil {
+		t.Fatal(err)
+	}
+	older.Name = "Rainy day"
+	if err := a.PutAccount(older); err != nil {
+		t.Fatal(err)
+	}
+	sav, _, _ := a.Store().GetAccount("sav")
+	if sav.Name != "Rainy day" || !sav.IsLinked() || sav.BankLink.ExternalAccountID != "acc_sav" {
+		t.Fatalf("after saving an older copy: name %q, link %+v", sav.Name, sav.BankLink)
+	}
+	if err := a.UnlinkBankAccount("sav"); err != nil {
+		t.Fatal(err)
+	}
+	if sav, _, _ := a.Store().GetAccount("sav"); sav.IsLinked() {
+		t.Fatalf("Unlink kept the link: %+v", sav.BankLink)
+	}
+}

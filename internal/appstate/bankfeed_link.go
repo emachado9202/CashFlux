@@ -77,7 +77,7 @@ func (a *App) UnlinkBankAccount(accountID string) error {
 		return nil
 	}
 	ac.BankLink = nil
-	if err := a.PutAccount(ac); err != nil {
+	if err := a.putAccount(ac, true); err != nil {
 		return fmt.Errorf("appstate: unlink bank account %q: %w", accountID, err)
 	}
 	a.log.Info("account unlinked from the bank", "accountId", accountID)

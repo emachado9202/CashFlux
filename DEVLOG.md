@@ -2,6 +2,10 @@
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
 
+## 2026-12-15: Only Unlink removes a bank link
+
+`appstate.PutAccount` saved whatever account it was given, so a save from a copy read before the link arrived dropped `BankLink`. The account editor already guarded against this; other writers (archive, quick actions, the assistant) did not. PutAccount now keeps a stored link when the incoming account has none, and `UnlinkBankAccount` goes through `putAccount(ac, true)`. Test: TestSavingAnOlderCopyOfAnAccountKeepsItsBankLink.
+
 ## 2026-12-15: Bank links vanished after the phone opened
 
 Accounts linked to banks on the Mac came back unlinked on every device after the owner opened CashFlux on the iPhone. The server poller is not involved: every Plaid enrollment stayed active, and `bankLink` lives only in the end-to-end encrypted account record. The server's change log shows the iPhone (`1ab3f928`) pushing near-whole-dataset batches on 2026-12-14 (11:37Z, 840 KB; 15:25Z, 1.33 MB). Between them the Mac relinked about 9 accounts, and the links disappeared again after the second push.
