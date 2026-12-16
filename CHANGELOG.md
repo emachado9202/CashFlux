@@ -18,6 +18,20 @@ and every commit updates this file under `Unreleased`.
 - The background reminder check now works in short bursts of about 5 ms with a pause between them, instead of hundreds of tiny steps that each paid the full set of safety checks, which should cut the pauses it caused while scrolling big ledgers. A single heavy step can still take longer than one burst.
 - A sync, bank import or burst of settings saves no longer restarts the background reminder check over and over; it waits until the changes settle (about 1.5 seconds) and runs once on the latest data.
 
+### Changed
+
+- The Smart button in the top bar, the page Smart strips, the proactive digest, the dashboard and Subscriptions Smart widgets now share one set of Smart results for each version of your data instead of each working them out separately, and the data-disagreement strip is checked once per change rather than on every redraw. The app should pause less on large ledgers, especially right after it opens. The results are the same.
+- Smart insights can now reuse their work within one version of your data, so moving between pages, dismissing an insight or muting a feature no longer re-runs every detector. The results are the same.
+- Checking transfers for legs that disagree or are missing their other half is many times faster on large ledgers, so opening Accounts no longer pauses. The results are the same.
+- Smart insights work out each account's balance once per refresh instead of once per insight type. The results are the same.
+- Smart insights for refunds, new merchants, card limits and per-account activity are computed with far less repeated work on large ledgers. The results are the same.
+- Telling debt payments apart from spending, before looking for unusual charges, no longer re-reads and lower-cases every payee when there are no payee rules or matching schedules to compare with. The results are the same.
+- Spotting unusual charges is about five times faster and uses far less memory on large ledgers. The results are the same.
+
+### Added
+
+- Tests that pin the Smart insights and the data-disagreement checks on a large generated household, plus speed benchmarks, so upcoming speedups can be proven not to change any result, including a test that the faster transfer matching finds exactly the same pairs.
+
 ## [3.0.0] - 2026-12-16
 
 

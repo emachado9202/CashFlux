@@ -18,6 +18,66 @@ Every notification-job slice also asks `bootFinancialJobsPaused`, which calls `h
 
 The notification catch-up job checks, before and after every slice, that the active workspace has not changed. `recordWorkspace` went through `loadRegistry`, which decoded the registry JSON every time, so a big ledger paid for hundreds of identical decodes while the user scrolled. `registryMemo` keeps the last decoded registry keyed by the exact stored string. Because the key is the raw value, every writer (saveRegistry, switches, restore, recovery) invalidates it just by storing something different; nothing has to remember to clear it. `loadRegistry` still reads storage every time and returns its own copy of the workspace list, so callers that edit it cannot corrupt the memo; `recordWorkspace` reads only the active id from the shared value. Malformed JSON gives the same partial result as before.
 
+## 2026-12-16: Transfer index tested directly, digest comment corrected
+
+The contradict golden alone never reached a heuristic match from `transferpair.For`: all 20 one-sided legs stayed Unmatched. `TestTransferIndexPoolsMatchWholeLedger` now compares, for every transfer leg, `Declared` and `For` (the whole `Match`) over the index pools with the same calls over the whole ledger. It adds legs whose only counterparts are plain same-amount rows, one of them ambiguous, plus a zero-amount leg, and requires at least one ungrouped heuristic match. The goldens were also checked under `TZ=UTC` and `TZ=Pacific/Auckland`. The `SmartDigestDriver` doc comment now describes the new order: read the shared result, then stamp, then post. It also notes that a not-ready store no longer uses up the cadence window.
+
+## 2026-12-16: One Smart session per context, shared by every surface
+
+The Chrome profile showed `smartengine.Run` reached from both `smartPeekTrigger` and `SmartDigestDriver`, and many more surfaces ran the engines on their own: the dashboard digest widget, `runSmart` (the Smart hub), `freeSmartFindings`, `RunAnomalies`, the Accounts insight pass, and the Subscriptions screen, which re-ran the Transactions page engines, Unusual included, on every render. `smartSessionAt` memoizes one `smartengine.Session` per `smartContextKey` (revision, week start, minute; the same key as `smartInputCache`). Every one of those surfaces now asks it, so each detector runs at most once per context, whichever pages, settings or languages ask. `preparedSmartInsights` keeps its result cache, and its test seams now take the session.
+
+The digest driver now goes through `preparedSmartInsights` and computes before `MarkSmartRun`. That stamp is a settings KV write, which moves `app.Rev`, so computing after it always missed the result the peek had just computed. The effect body is synchronous, so the stamp still lands before anything can re-render and re-enter.
+
+`contradictionStrip` now memoizes `contradict.Check` per `revKey` in `contradictionsCache`. Check ignores `Data.Now`, and dismissals and kind filters are still applied on each render, outside the cache.
+
+Not done: any KV write (a settings change, the digest stamp, a dismissal) still advances `app.Rev`, and with it `revKey`, so it still starts a new session. Narrowing that needs a revision that ignores settings rows, from store/appstate, which another agent owns. Moving the Unusual job to time-sliced background steps was also left out. A render would need a new trigger that does not bump the data revision, and the peek would briefly show the previous or no result. With the detector about five times cheaper and computed once per revision, the risk was not worth it for this change.
+
+## 2026-12-16: smartengine.Session remembers each engine's output
+
+`smartengine.Session` wraps one immutable Input and lazily memoizes each Free engine's raw output, including the detected-subscriptions priming and the per-account `runCache`. `Session.Run` and `Session.RunPage` apply the same `Active` filter, `SortInsights` and `localize` as before, on a fresh slice, so cached outputs are never mutated. The package `Run` and `RunPage` are now `NewSession(in).Run(s)` and `NewSession(in).RunPage(s, page)`, so the two paths cannot drift. Tests: `TestSessionMatchesFreshRuns` asks one session ten questions (pages, a dismissal, a mute, a feature off) and compares each with a fresh run. `TestSessionRunsEachEngineOnce` wraps every registered engine to count calls. The next commit routes the screens through one session per data revision.
+
+## 2026-12-16: Transfer contradictions without a ledger scan per leg
+
+`contradict.checkTransfers` called `transferpair.Declared(t, d.Transactions)`, and for undeclared legs `transferpair.For(t, d.Transactions, ...)`, once per transfer leg. Each call scanned the whole ledger, so the check was quadratic: about 0.5 s of CPU on the 13k fixture, every time the Accounts contradiction strip rendered. `transferIndex` hands each call only the rows it could accept, in ledger order:
+- `Declared` takes rows on the leg's transfer account that point back at the leg's account, from transfer rows grouped by (account, transfer account).
+- `For` on a grouped leg takes the rows of that group.
+- `For` on an ungrouped leg takes nonzero rows of the same currency and magnitude (built lazily). `physicallyPairable` rejects anything else.
+
+Both functions apply their own filters to what they are given and break ties by order, so the answers are unchanged. The transferpair API did not change. Fixture: about 56 ms of CPU. The golden and the fixture hash are identical. `gofmt` also realigned two pre-existing lines in contradict.go.
+
+## 2026-12-16: Unusual detector: median in place, payee names lowered once
+
+`median` cloned its input before sorting, and `mad` and `evaluateCandidate` each passed it a slice they had just built. `sortedMedian` now sorts a caller-owned slice in place. `mad`'s diffs, the baseline values (whose order `mad` ignores) and the price job's three-value block (on the stack, read order-insensitively by `stableAmounts`) are all safe to sort. The expectation index caches each payee's lower-cased name, because a ledger repeats a few hundred payees. The old `median` moved to the oracle. Fixture: the detector now makes 0.15 M allocations (36 MB), down from 2.66 M (211 MB).
+
+## 2026-12-16: One balance per account per Smart run
+
+`ledger.Balance(a, in.Transactions)` was called from a dozen engines (debts, liquid totals, bills, goals, planning, allocation, utilization), each one a full ledger scan for each account, about 13% of `Run` on the fixture. The per-run cache from the previous commit became `runCache`, which also memoizes balances. The key is every account field `ledger.Balance` reads (ID, currency, opening amount and currency). Each balance is computed over the account's memoized partition, because Balance only reads the account's own rows, in order, which gives the same sum and the same error. `Input.balance` falls back to the plain call when an Input was not built by Run/RunPage. No engine rebinds `in.Transactions`, so a shared cache cannot answer for a different ledger. Fixture, minimum of 7 runs: `Run` takes about 0.39 s of CPU (1.46 s before this series).
+
+## 2026-12-16: Smart engines stop rescanning the ledger per item
+
+- SMART-T13 matched each refund by scanning the whole ledger, which is quadratic when a ledger has thousands of credits. `chargeIndex` groups non-transfer expenses by currency and magnitude, in ledger order, so the first matching charge is the same one.
+- SMART-A14 copied every transaction older than 30 days to compute month-ago card balances. It now copies only rows on the qualifying cards, in order. `ledger.Balance` reads only an account's own rows, so the balances are identical. It deliberately does not use `BalanceThrough`, which cuts by UTC calendar day rather than by instant.
+- SMART-T19 and T20 resolved the payee alias for every row. `resolvedCharges` now resolves each distinct label once (Resolve is pure).
+- SMART-A1, A7 and A9 each copied each account's rows out of the ledger (45 MB on the fixture). `Run` and `RunPage` now memoize `transactionsFor(accountID)` for the run, and `txnsForAccount` sizes its result exactly.
+
+Fixture (13k rows, CPU time): default `Run` went from about 1.43 s to about 0.5 s with this and the Unusual work, and from 3.4 M allocations (317 MB) to 0.68 M (81 MB). The goldens and the fixture hash are unchanged.
+
+## 2026-12-16: Debt-payment exclusion skips work that cannot change its answer
+
+`UnusualJob` asks `debtpay.Classify` about every outgoing row before detection, with no payee rules and no recurring schedules. Classify still normalized the payee (`strings.Fields(strings.ToLower(...))`) for each liability account, and checked the descriptor before the schedule match that both bits of evidence need. That was about a quarter of the job. `matchingPayeeRule` now returns early with no rules, and the cheap schedule check runs before the descriptor check (both are pure and both must hold, so the evidence is the same). The adapter now keeps pointers into the input for its id lookup instead of copying each row into the map. Its filtered row slice is sized up front, and phase 2 reuses the debt view phase 1 built for the same row instead of building it again.
+
+## 2026-12-16: Unusual detector: no reflection sort, duplicate flag on the charge
+
+Profiling the detector ten times over the 13k fixture showed `median` (via `sort.Slice` and its reflection swapper, called for every three-charge price block and every baseline) and a `duplicates` map lookup for every history row as the next costs. `median` now sorts a clone with `slices.Sort`. Sorted int64 values are the same whichever sort produces them. Once the duplicate scan is complete, phase 3 copies each charge's duplicate mark onto `charge.duplicate`, before the charge goes into the merchant, category and double-charge indexes, so the history and candidate checks read a field. On the fixture the detector's CPU went from about 865 ms to about 190 ms, and its allocations from 2.66 M (211 MB) to 0.33 M (42 MB). Outputs are unchanged.
+
+## 2026-12-16: Unusual detector: smaller charges and prepared indexes
+
+`unusual.Job` copied each `domain.Transaction` into a `charge` and then copied the charge into five indexes plus the merge-sort scratch, about 210 MB of allocation per run on the 13k fixture. `charge.txn` is now a pointer into the job's immutable `Input.Transactions`, and the charge slice is sized up front. Refund totals were keyed by `Format("2006-01-02")` and looked up 31 times per candidate with a fresh `AddDate` and `Format` each time. They are now keyed by `civilDay`, the day number of the local Y/M/D, so the 31-day window is integer addition over the same local calendar dates. Expectation checks lower-cased every recurring label and every budget note once per charge, and built, sorted and compacted an evidence slice only to test its length. `expectationIndex` now prepares the lower-cased labels, the notes and the sinking-fund categories once per job and answers yes or no directly. The old helpers (`refundAfter`, `expectationEvidence`, `recurrenceMatches`, `compact`) were only used by the oracle now, so they moved verbatim into `job_reference_test.go`. The equivalence tests against that oracle, the new smartengine goldens and the fixture hashes are unchanged.
+
+## 2026-12-16: Golden outputs before speeding up the Smart engine
+
+A 13k-transaction household spends about 8 s of main-thread CPU at boot in `smartengine.Run` (SMART-U1 alone is about 0.9 s natively), and `contradict.Check` takes about 0.7 s when Accounts opens. Before optimizing, the current outputs are pinned. `syntheticHousehold` (smartengine) and `syntheticTransfers` (contradict) generate deterministic ledgers that reach the code paths the work will touch: liability credits that mark debt payments, bill-account links, refunds, double and duplicate charges, spikes, first-time merchants, price increases, recurring, seasonal and goal expectations, grouped, legacy, one-sided and cross-currency transfers, a foreign-currency account, and dates in a UTC-5 zone. The full default `Run`, the raw Unusual findings (with and without FX rates) and `Check` are stored as JSON in `testdata/`. The tests also require every Unusual signal to appear and require the cooperative job to give the same result at Step budgets of 1, 8, 32 and 256. `-update-golden` rewrites the files and is never needed for a speedup. `BenchmarkRun`, `BenchmarkDetectUnusualFindings` and `BenchmarkCheck` give the before figures.
+
 ## 2026-12-16 — Release v3.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
