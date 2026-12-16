@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- Smart insights can now reuse their work within one version of your data, so moving between pages, dismissing an insight or muting a feature no longer re-runs every detector. The results are the same.
 - Checking transfers for legs that disagree or are missing their other half is many times faster on large ledgers, so opening Accounts no longer pauses. The results are the same.
 - Smart insights work out each account's balance once per refresh instead of once per insight type. The results are the same.
 - Smart insights for refunds, new merchants, card limits and per-account activity are computed with far less repeated work on large ledgers. The results are the same.
