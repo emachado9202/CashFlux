@@ -6,6 +6,11 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Browser tests that start their own sync server no longer leave it running when they finish. Without a prebuilt server they start it with `go run`, and stopping only the go tool left the compiled server behind on macOS and Linux; hundreds of these piled up over repeated runs.
+
+
 ## [3.0.0] - 2026-12-16
 
 
