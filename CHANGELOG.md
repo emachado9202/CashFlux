@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
+- The repository no longer names the fork's personal server. The deploy files moved from `deploy/cash-emachado/` to `deploy/droplet/` and use `cash.example.com` as a placeholder, and the docs, README and history entries refer to production generically.
 - The README now opens with what this fork adds to the original CashFlux: Plaid bank feeds, git-like sync with conflict review and field-loss protection, shared households, Claude as AI provider, phone polish, debts entered as the amount owed, the v3.0.1 performance numbers, and the release and Dependabot setup, plus the fixes sent upstream.
 
 - Dependabot now also watches the npm manifests (root, `e2e`, `desktop`), the server's Docker base images and the repository's composite GitHub actions, alongside Go modules and workflows. Updates are grouped per ecosystem into one weekly pull request, labelled by ecosystem.
@@ -206,7 +207,7 @@ and every commit updates this file under `Unreleased`.
 ## [2.0.0] - 2026-12-12
 
 ### Added
-- Releases are cut by tag and deploy themselves. `tools/release.sh X.Y.Z` bumps `internal/version/version.go`, dates the CHANGELOG, commits and tags. Pushing the `vX.Y.Z` tag builds the image, and `release.yml`'s deploy hook moves cash.emachado.ai to it. The droplet health-gates the new version, copies the database first and rolls back on failure. `deploy/cash-emachado/` holds the droplet's updater, hook receiver, systemd units, Caddyfile and setup notes.
+- Releases are cut by tag and deploy themselves. `tools/release.sh X.Y.Z` bumps `internal/version/version.go`, dates the CHANGELOG, commits and tags. Pushing the `vX.Y.Z` tag builds the image, and `release.yml`'s deploy hook moves production to it. The droplet health-gates the new version, copies the database first and rolls back on failure. `deploy/droplet/` holds the droplet's updater, hook receiver, systemd units, Caddyfile and setup notes.
 
 ### Changed
 - `e2e/regression/category_create_row.spec.mjs` checks that the create row opens the pre-filled panel in Quick add, a split line, the bulk bar and the add-rule form, in a real browser. `pickerOptions` retries a trigger click that lands while the form reflows.

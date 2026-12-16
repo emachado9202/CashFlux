@@ -20,7 +20,7 @@ Your accounts, transactions, budgets, goals, forecasts, bills, and reports run e
 
 ![CashFlux dashboard — reconfigurable bento layout](docs/screenshots/dashboard.png)
 
-> **This is a fork** of [monstercameron/CashFlux](https://github.com/monstercameron/CashFlux), running in production at **[cash.emachado.ai](https://cash.emachado.ai)**. It keeps the same local-first, end-to-end encrypted core and adds the pieces below. Fixes that apply to everyone are sent back upstream as pull requests.
+> **This is a fork** of [monstercameron/CashFlux](https://github.com/monstercameron/CashFlux). It keeps the same local-first, end-to-end encrypted core and adds the pieces below. Fixes that apply to everyone are sent back upstream as pull requests.
 
 ## What this fork adds
 

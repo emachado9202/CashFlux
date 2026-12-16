@@ -1,4 +1,4 @@
-cash.emachado.ai {
+cash.example.com {
 	encode zstd gzip
 
 	# Release workflow -> deploy hook receiver on the host (cashflux-deploy-hook.service).

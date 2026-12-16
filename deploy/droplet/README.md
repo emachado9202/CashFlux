@@ -1,4 +1,4 @@
-# cash.emachado.ai — tag-driven automatic deploys
+# cash.example.com — tag-driven automatic deploys
 
 This fork's production droplet updates itself when a `vX.Y.Z` tag is pushed.
 These files are the droplet's copies; `deploy/production/` describes upstream's
@@ -20,7 +20,7 @@ the chain:
    pushes `ghcr.io/emachado9202/cashflux:v1.20.0` plus a `sha-` tag. It refuses a
    tag that disagrees with `version.go`.
 2. It POSTs `CASHFLUX_DEPLOY_HOOK_URL` (repository variable,
-   `https://cash.emachado.ai/internal/deploy-hook`) with the
+   `https://cash.example.com/internal/deploy-hook`) with the
    `CASHFLUX_DEPLOY_HOOK_SECRET` secret in `X-Cashflux-Deploy-Token`. No tag or
    command travels with it.
 3. Caddy forwards `/internal/deploy-hook` to `cashflux-deploy-hook.service`
@@ -95,7 +95,7 @@ Add the settings to `/etc/cashflux/cashflux.env`:
 CASHFLUX_SERVER_PLAID_CLIENT_ID=...
 CASHFLUX_SERVER_PLAID_SECRET=...                 # the secret for the chosen environment
 CASHFLUX_SERVER_PLAID_ENV=sandbox                # sandbox while testing, then production
-CASHFLUX_SERVER_PLAID_WEBHOOK_URL=https://cash.emachado.ai/v1/bankfeed/plaid/webhook
+CASHFLUX_SERVER_PLAID_WEBHOOK_URL=https://cash.example.com/v1/bankfeed/plaid/webhook
 CASHFLUX_SERVER_PLAID_POLL_INTERVAL=4h           # how often each login is checked; at least 15m
 CASHFLUX_SERVER_PLAID_ITEM_LIMIT=10              # bank logins the plan pays for; 0 means no limit
 ```

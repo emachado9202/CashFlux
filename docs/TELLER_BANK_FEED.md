@@ -222,7 +222,7 @@ device opens and unlocks.
    - Application ID;
    - the client certificate and private key (`certificate.pem`, `private_key.pem`);
    - Token Signing Key;
-   - webhook signing secret, with the webhook URL `https://cash.emachado.ai/v1/bankfeed/teller/webhook`.
+   - webhook signing secret, with the webhook URL `https://cash.example.com/v1/bankfeed/teller/webhook`.
 3. The secrets go only to the droplet (`/etc/cashflux/`). They never go in the repo or the chat.
 4. The list of banks and cards, to confirm Teller supports each one.
 

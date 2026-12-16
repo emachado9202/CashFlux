@@ -7,7 +7,7 @@
 # container (UFW allows 172.30.10.0/24 to this port and nothing else).
 [Unit]
 Description=CashFlux deploy hook receiver
-Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/cash-emachado
+Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/droplet
 After=docker.service network-online.target
 Wants=network-online.target
 

@@ -104,7 +104,7 @@ Plaid does not return "everything from date X". It returns **changes since a cur
 - **Fixing a login.** A login that needs signing in again opens Link in "update mode" with that
   login's token. No new login is used, and the token does not change.
 - **No redirect URL** is needed on a computer's browser. On a phone, OAuth banks need one
-  registered in Plaid's dashboard (`https://cash.emachado.ai/bank-connect.html`).
+  registered in Plaid's dashboard (`https://cash.example.com/bank-connect.html`).
 
 ### 5. Plaid's notices (webhooks)
 
@@ -127,7 +127,7 @@ Plaid does not return "everything from date X". It returns **changes since a cur
 CASHFLUX_SERVER_PLAID_CLIENT_ID=...
 CASHFLUX_SERVER_PLAID_SECRET=...            # secret of the environment in use
 CASHFLUX_SERVER_PLAID_ENV=sandbox           # production when going live
-CASHFLUX_SERVER_PLAID_WEBHOOK_URL=https://cash.emachado.ai/v1/bankfeed/plaid/webhook
+CASHFLUX_SERVER_PLAID_WEBHOOK_URL=https://cash.example.com/v1/bankfeed/plaid/webhook
 CASHFLUX_SERVER_PLAID_POLL_INTERVAL=4h
 ```
 

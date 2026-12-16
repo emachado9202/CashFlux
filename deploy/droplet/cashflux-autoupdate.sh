@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Move the cash.emachado.ai droplet to the newest released CashFlux image.
+# Move the cash.example.com droplet to the newest released CashFlux image.
 #
 # Installed at /opt/cashflux/bin/cashflux-autoupdate.sh and run only by
 # cashflux-autoupdate.service, which is started two ways:

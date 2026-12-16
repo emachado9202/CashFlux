@@ -4,7 +4,7 @@
 # a lock, so a burst of hooks becomes one check.
 [Unit]
 Description=Update CashFlux to the newest published release
-Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/cash-emachado
+Documentation=https://github.com/emachado9202/CashFlux/tree/main/deploy/droplet
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service

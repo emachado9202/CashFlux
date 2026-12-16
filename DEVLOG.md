@@ -1,6 +1,10 @@
+## 2026-12-15 — Personal server domain removed from the repository
+
+The owner does not want the personal server's domain public. Renamed `deploy/cash-emachado/` to `deploy/droplet/`, replaced the domain with `cash.example.com` in the Caddyfile, updater, units and runbooks, and with neutral wording in README, CHANGELOG and DEVLOG. The droplet keeps its own installed copies, so production is unaffected. Older commits in git history still contain the domain; removing it there needs a history rewrite and force push, which was not done.
+
 ## 2026-12-15 — README: what this fork adds
 
-Added a "What this fork adds" section under the README's hero screenshot, with a fork notice linking upstream and cash.emachado.ai. Each claim was checked against the fork's CHANGELOG (2.0.0–3.0.1) and against upstream `main` (7eadd6e8), whose CHANGELOG has no Plaid, git-like sync, shared households or pull to reload. Performance figures are the v3.0.1 medians; the insights speed-up is stated as about 3× (Run 1.46 s → 0.39–0.46 s CPU).
+Added a "What this fork adds" section under the README's hero screenshot, with a fork notice linking upstream. Each claim was checked against the fork's CHANGELOG (2.0.0–3.0.1) and against upstream `main` (7eadd6e8), whose CHANGELOG has no Plaid, git-like sync, shared households or pull to reload. Performance figures are the v3.0.1 medians; the insights speed-up is stated as about 3× (Run 1.46 s → 0.39–0.46 s CPU).
 
 ## 2026-12-15 — Dependabot covers every manifest
 
@@ -1146,7 +1150,7 @@ The owner asked why the Actions do nothing on their own, and then for tag-driven
 - `release.yml` runs only on a `v*` tag or a manual dispatch, and the fork has no tags.
 - Its deploy step had no hook URL or secret, and nothing on the droplet listened for it. The repo's `deploy/production/autoupdate` targets upstream's layout (nginx, `/opt/CashFlux` git checkout), not this droplet's (Caddy in compose, `/opt/cashflux/.env`).
 
-**What now runs on the droplet** (`deploy/cash-emachado/`):
+**What now runs on the droplet** (`deploy/droplet/`):
 - **The hook receiver.** `webhook` runs as `cashflux-hook`, listening on the Docker gateway. UFW lets only the compose network reach it, and Caddy routes `/internal/deploy-hook` to it. Its only power is a sudo rule that starts `cashflux-autoupdate.service`.
 - **The updater.** It reads the newest `vX.Y.Z` tag with `git ls-remote`, so there is no checkout to drift. It deploys only a published image that is newer than both the running tag and `/opt/cashflux/.version-floor`. The floor is v1.20.0, so tags inherited from upstream can never be picked.
 - **Each deploy** takes a `sqlite3 .backup` (the last 10 are kept) and keeps `.env.previous`, then waits for Docker's health status and restores the previous tag if the new one never turns healthy.
