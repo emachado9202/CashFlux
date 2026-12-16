@@ -19,6 +19,7 @@ and every commit updates this file under `Unreleased`.
 - A sync, bank import or burst of settings saves no longer restarts the background reminder check over and over; it waits until the changes settle (about 1.5 seconds) and runs once on the latest data.
 
 ### Changed
+- `tools/release.sh --push` now also publishes a GitHub release for the tag, with the version's CHANGELOG section as its notes and a link comparing it with the previous version, so every deploy has a release page.
 
 - The Smart button in the top bar, the page Smart strips, the proactive digest, the dashboard and Subscriptions Smart widgets now share one set of Smart results for each version of your data instead of each working them out separately, and the data-disagreement strip is checked once per change rather than on every redraw. The app should pause less on large ledgers, especially right after it opens. The results are the same.
 - Smart insights can now reuse their work within one version of your data, so moving between pages, dismissing an insight or muting a feature no longer re-runs every detector. The results are the same.

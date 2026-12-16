@@ -10,7 +10,9 @@
 #
 # Without --push it stops there and prints the push command, so the commit and
 # tag can be checked first. Pushing the tag is what releases: release.yml
-# builds ghcr.io/<owner>/cashflux:vX.Y.Z and the droplet deploys it.
+# builds ghcr.io/<owner>/cashflux:vX.Y.Z and the droplet deploys it. With
+# --push it also publishes a GitHub release for the tag whose notes are the
+# version's CHANGELOG section, so every deploy has a release page.
 set -euo pipefail
 
 die() { echo "release: $*" >&2; exit 1; }
@@ -64,9 +66,30 @@ git commit --quiet -m "chore: release ${TAG}"
 git tag -a "${TAG}" -m "CashFlux ${TAG}"
 echo "Committed and tagged ${TAG} at $(git rev-parse --short HEAD)."
 
+# release_notes prints the CHANGELOG section of VERSION without its heading.
+release_notes() {
+  awk -v head="## [${VERSION}]" 'index($0, head) == 1 {on = 1; next} on && /^## \[/ {exit} on' CHANGELOG.md
+}
+
+publish_release() {
+  local notes
+  notes="$(mktemp)"
+  release_notes >"${notes}"
+  [ -s "${notes}" ] || echo "No changelog entries." >"${notes}"
+  local previous repo
+  previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${TAG}^" 2>/dev/null || true)"
+  repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+  if [ -n "${previous}" ]; then
+    printf '\n**Full changelog:** https://github.com/%s/compare/%s...%s\n' "${repo}" "${previous}" "${TAG}" >>"${notes}"
+  fi
+  gh release create "${TAG}" --verify-tag --title "CashFlux ${TAG}" --notes-file "${notes}"
+  rm -f "${notes}"
+}
+
 if [ "${PUSH}" = "--push" ]; then
   git push origin main "${TAG}"
-  echo "Pushed. Watch the build: gh run list -w release.yml -L 1"
+  publish_release
+  echo "Pushed and published. Watch the build: gh run list -w release.yml -L 1"
 else
-  echo "Check it, then release with: git push origin main ${TAG}"
+  echo "Check it, then release with: git push origin main ${TAG} && gh release create ${TAG} --verify-tag --title \"CashFlux ${TAG}\" --notes-file <changelog section>"
 fi
