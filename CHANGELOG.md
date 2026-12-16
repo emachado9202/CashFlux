@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-16
+
 ### Added
 - The desktop app can open a CashFlux server instead of its bundled copy: set `serverURL` in a git-ignored `desktop/desktop-config.json` (or `CASHFLUX_SERVER_URL`), then `npm run dist:mac:server` builds a universal Mac app (Apple silicon and Intel) that signs in, syncs and updates from that server. Only https is accepted, other sites open in the browser, and that build leaves out the 184 MB bundled web app.
 

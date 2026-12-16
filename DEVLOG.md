@@ -1,3 +1,7 @@
+## 2026-12-16 — Release v3.1.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.0.1 to 3.1.0, and the CHANGELOG's Unreleased section becomes [3.1.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-16 — App-written stamps stop asking for a decision
 
 The owner's phone listed three "need your decision" items: `cashflux:visit:baseline`, `cashflux:visit:lastOpen` (appkv) and `cashflux:smart-settings` (settingskv). None is something a person chose. The visit stamps are written on every app open (`internal/uistate/visitstamp.go`), so two devices opening the app between syncs always clash; they were simply missing from `sharedws.appBookkeepingKeys`, so they are added there and take the incoming value.
