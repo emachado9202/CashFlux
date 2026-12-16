@@ -32,6 +32,9 @@ and every commit updates this file under `Unreleased`.
 
 - Tests that pin the Smart insights and the data-disagreement checks on a large generated household, plus speed benchmarks, so upcoming speedups can be proven not to change any result, including a test that the faster transfer matching finds exactly the same pairs.
 
+- Browser tests that start their own sync server no longer leave it running when they finish. Without a prebuilt server they start it with `go run`, and stopping only the go tool left the compiled server behind on macOS and Linux; hundreds of these piled up over repeated runs.
+
+
 ## [3.0.0] - 2026-12-16
 
 

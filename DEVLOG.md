@@ -86,6 +86,10 @@ Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0
 
 The bell's tray (`.cf-tray`) is absolutely positioned with `right: 0` against `.notify-wrap` and sized to `min(23rem, 100vw - 1.5rem)`. On phones the bell is mid-row (lock, mute, sync and bell sit before Add and More), so the tray's left edge went off-screen. Below 640px the wrapper is now `position: static`, so the tray hangs from the sticky top bar with `left`/`right` set to `var(--space-3)` and `width: auto`. Checked in a 390px frame of the app; style test TestNotifyTrayHangsFromTheTopBarOnPhones.
 
+## 2026-12-15: Orphaned test servers
+
+Found 227 `cashflux-server` processes (about 2.8 GB) left from earlier e2e runs, all reparented to launchd. `e2e/backend.mjs` and `e2e/regression/sv0_helpers.mjs` fall back to `go run ./cmd/cashflux-server` when `e2e/bin` is missing, and `child.kill()` only signals the go tool, which does not pass the signal on. Added `stopServer` to `e2e/server-command.mjs`: on macOS and Linux it signals the child's children with `pkill -P` before the child. Checked with a script that starts the server through the fallback: the old stop leaves the server holding its port, the new one frees it.
+
 ## 2026-12-14 — Release v2.6.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
