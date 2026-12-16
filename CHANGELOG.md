@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- On phones and narrow windows, a long Monthly recap value (such as a bank-imported payee in "Biggest expense") no longer spills over the amount under it, over the next cell, or off the bottom of the card. It now wraps to two lines and ends with "…"; with a mouse, hover over it to see the full text.
+
 ## [3.0.0] - 2026-12-16
 
 

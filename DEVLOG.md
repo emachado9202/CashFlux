@@ -1,3 +1,7 @@
+## 2026-12-15: Long Monthly recap values overlapped on phones
+
+On a 390px phone, a bank-imported payee with long tokens and few spaces in the recap's "Biggest expense" cell painted over its own amount, over the next cell, and past the bottom of the card. The base `.cf-recap-val` rule already clamps to two lines (`-webkit-line-clamp: 2` with `overflow: hidden`). The C414 compact-width rule in `rules_lane3dash.go` (content width at most 966px, so every phone) set `overflow: visible` and `text-overflow: clip` on it. A clamped `-webkit-box` still lays out at two lines, so lines 3 and on painted outside the box, and the tile's `overflow: hidden` cut them off. The fix drops those two declarations, so the value wraps to two lines and then ellipsizes at every width; the span's title attribute already carries the full text, and the clamp is visual only, so screen readers still read all of it. The tile itself already grows below 966px (`grid-auto-rows: minmax(var(--cell), auto)`), and the cells already have `min-width: 0`. Wide desktops do not use this rule; at compact desktop widths only values longer than two lines change, from spilling to an ellipsis. Test: TestRecapValueStaysClampedAtNarrowWidths, which fails on the old rule.
+
 ## 2026-12-16 — Release v3.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
