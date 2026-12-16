@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+
+- Tests that pin the Smart insights and the data-disagreement checks on a large generated household, plus speed benchmarks, so upcoming speedups can be proven not to change any result.
+
 ## [3.0.0] - 2026-12-16
 
 

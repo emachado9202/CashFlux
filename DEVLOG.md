@@ -1,3 +1,7 @@
+## 2026-12-16: Golden outputs before speeding up the Smart engine
+
+A 13k-transaction household spends about 8 s of main-thread CPU at boot in `smartengine.Run` (SMART-U1 alone is about 0.9 s natively), and `contradict.Check` takes about 0.7 s when Accounts opens. Before optimizing, the current outputs are pinned. `syntheticHousehold` (smartengine) and `syntheticTransfers` (contradict) generate deterministic ledgers that reach the code paths the work will touch: liability credits that mark debt payments, bill-account links, refunds, double and duplicate charges, spikes, first-time merchants, price increases, recurring, seasonal and goal expectations, grouped, legacy, one-sided and cross-currency transfers, a foreign-currency account, and dates in a UTC-5 zone. The full default `Run`, the raw Unusual findings (with and without FX rates) and `Check` are stored as JSON in `testdata/`. The tests also require every Unusual signal to appear and require the cooperative job to give the same result at Step budgets of 1, 8, 32 and 256. `-update-golden` rewrites the files and is never needed for a speedup. `BenchmarkRun`, `BenchmarkDetectUnusualFindings` and `BenchmarkCheck` give the before figures.
+
 ## 2026-12-16 — Release v3.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
