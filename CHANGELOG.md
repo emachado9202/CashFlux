@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- Checking transfers for legs that disagree or are missing their other half is many times faster on large ledgers, so opening Accounts no longer pauses. The results are the same.
 - Smart insights work out each account's balance once per refresh instead of once per insight type. The results are the same.
 - Smart insights for refunds, new merchants, card limits and per-account activity are computed with far less repeated work on large ledgers. The results are the same.
 - Telling debt payments apart from spending, before looking for unusual charges, no longer re-reads and lower-cases every payee when there are no payee rules or matching schedules to compare with. The results are the same.

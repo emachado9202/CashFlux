@@ -1,3 +1,12 @@
+## 2026-12-16: Transfer contradictions without a ledger scan per leg
+
+`contradict.checkTransfers` called `transferpair.Declared(t, d.Transactions)`, and for undeclared legs `transferpair.For(t, d.Transactions, ...)`, once per transfer leg. Each call scanned the whole ledger, so the check was quadratic: about 0.5 s of CPU on the 13k fixture, every time the Accounts contradiction strip rendered. `transferIndex` hands each call only the rows it could accept, in ledger order:
+- `Declared` takes rows on the leg's transfer account that point back at the leg's account, from transfer rows grouped by (account, transfer account).
+- `For` on a grouped leg takes the rows of that group.
+- `For` on an ungrouped leg takes nonzero rows of the same currency and magnitude (built lazily). `physicallyPairable` rejects anything else.
+
+Both functions apply their own filters to what they are given and break ties by order, so the answers are unchanged. The transferpair API did not change. Fixture: about 56 ms of CPU. The golden and the fixture hash are identical. `gofmt` also realigned two pre-existing lines in contradict.go.
+
 ## 2026-12-16: Unusual detector: median in place, payee names lowered once
 
 `median` cloned its input before sorting, and `mad` and `evaluateCandidate` each passed it a slice they had just built. `sortedMedian` now sorts a caller-owned slice in place. `mad`'s diffs, the baseline values (whose order `mad` ignores) and the price job's three-value block (on the stack, read order-insensitively by `stableAmounts`) are all safe to sort. The expectation index caches each payee's lower-cased name, because a ledger repeats a few hundred payees. The old `median` moved to the oracle. Fixture: the detector now makes 0.15 M allocations (36 MB), down from 2.66 M (211 MB).
