@@ -10,6 +10,7 @@ and every commit updates this file under `Unreleased`.
 
 - Scrolling no longer stutters while CashFlux checks for new reminders in the background: the check stopped re-reading the workspace list from scratch many times a second.
 - Background checks no longer search the page on every step to learn whether this is the hosted app; the answer is read once per page load.
+- The background reminder check now works in short bursts of about 5 ms with a pause between them, instead of hundreds of tiny steps that each paid the full set of safety checks, so scrolling stays smooth on big ledgers.
 
 ## [3.0.0] - 2026-12-16
 
