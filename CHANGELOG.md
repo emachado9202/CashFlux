@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Changed
+
+- Dependabot now also watches the npm manifests (root, `e2e`, `desktop`), the server's Docker base images and the repository's composite GitHub actions, alongside Go modules and workflows. Updates are grouped per ecosystem into one weekly pull request, labelled by ecosystem.
+
 ## [3.0.1] - 2026-12-16
 
 

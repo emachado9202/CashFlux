@@ -1,3 +1,7 @@
+## 2026-12-15 — Dependabot covers every manifest
+
+The inherited `.github/dependabot.yml` only covered `gomod` and the workflow actions. Added `npm` for `/`, `/e2e` and `/desktop` (desktop has no lockfile, so it updates the manifest only), `docker` for `Dockerfile.server`, and the composite actions under `.github/actions`. Each ecosystem is one grouped weekly PR on Monday with `chore(deps)` / `chore(ci)` commit prefixes and ecosystem labels (created in the repo). Vulnerability alerts and Dependabot security updates were enabled in the repository settings, so advisories open fixes outside the weekly schedule.
+
 ## 2026-12-16 — Release v3.0.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.0.0 to 3.0.1, and the CHANGELOG's Unreleased section becomes [3.0.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

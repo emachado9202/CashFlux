@@ -1,21 +1,63 @@
+# Dependabot keeps every dependency manifest in the repository current.
+# Version updates are grouped per ecosystem into one weekly pull request, so CI
+# runs once per ecosystem; security updates are opened as soon as an advisory
+# lands, independent of this schedule.
 version: 2
 updates:
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
     open-pull-requests-limit: 5
+    labels: ["dependencies", "go"]
+    commit-message:
+      prefix: "chore(deps)"
     groups:
       go-dependencies:
-        patterns:
-          - "*"
+        patterns: ["*"]
 
-  - package-ecosystem: "github-actions"
+  - package-ecosystem: "npm"
+    directories:
+      - "/"
+      - "/e2e"
+      - "/desktop"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "javascript"]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "docker"]
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/e2e-build"
+      - "/.github/actions/e2e-shard"
+    schedule:
+      interval: "weekly"
+      day: "monday"
     open-pull-requests-limit: 5
+    labels: ["dependencies", "github-actions"]
+    commit-message:
+      prefix: "chore(ci)"
     groups:
       github-actions:
-        patterns:
-          - "*"
+        patterns: ["*"]
