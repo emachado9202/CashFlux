@@ -11,6 +11,8 @@ and every commit updates this file under `Unreleased`.
 
 - On a phone the notifications panel no longer runs off the left of the screen. It hung from the bell, which sits in the middle of the top bar on small screens; it now spans the screen under the top bar.
 
+- On phones and narrow windows, a long Monthly recap value (such as a bank-imported payee in "Biggest expense") no longer spills over the amount under it, over the next cell, or off the bottom of the card. It now wraps to two lines and ends with "…"; with a mouse, hover over it to see the full text.
+
 ## [3.0.0] - 2026-12-16
 
 
