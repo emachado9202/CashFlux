@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- The Smart button in the top bar, the page Smart strips, the proactive digest, the dashboard and Subscriptions Smart widgets now share one set of Smart results for each version of your data instead of each working them out separately, and the data-disagreement strip is checked once per change rather than on every redraw. The app should pause less on large ledgers, especially right after it opens. The results are the same.
 - Smart insights can now reuse their work within one version of your data, so moving between pages, dismissing an insight or muting a feature no longer re-runs every detector. The results are the same.
 - Checking transfers for legs that disagree or are missing their other half is many times faster on large ledgers, so opening Accounts no longer pauses. The results are the same.
 - Smart insights work out each account's balance once per refresh instead of once per insight type. The results are the same.
