@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-16
+
 
 ### Fixed
 
