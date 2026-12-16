@@ -1,3 +1,9 @@
+## 2026-12-15: Recovery cleanup skips its full replay when nothing is retained
+
+Profiling a reload with a 13k-transaction household (31 accounts) showed `runRecoveryMaintenance` building its live evidence on every boot: `liveRecoveryVersions` reads the durable snapshot, decrypts the checkpoint and calls `recoverDatasetSnapshot`, which decodes the checkpoint, loads it into a temporary SQLite store, replays the journal and exports it again. That was 333 MB of the boot's 2.8 GB of allocation, and it ran right after first paint, competing with the dashboard (its snapshot verify took 20 s under that contention against about 1 s alone).
+
+The evidence only matters when a retained copy (`cashflux:stale-recovery:*` or `cashflux:quarantine:*`) could be pruned against it. `browserstore.PruneRecoveryWithEvidence` lists the IndexedDB keys (not the tab cache) and builds the evidence only when one exists. Otherwise it prunes with an empty `RecoveryLive`, the mode the retry loop already uses as the conservative fallback: with no copies the plan is empty either way, and a copy written after the listing is retained rather than removed. `retainedRecoveryKey` moved to the pure `recovery_plan.go` so `HasRetainedRecovery` is unit-tested natively.
+
 ## 2026-12-16 — Release v3.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

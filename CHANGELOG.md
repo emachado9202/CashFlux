@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Changed
+
+- Opening CashFlux does less work after the first screen appears. The cleanup of old recovery copies used to read, decrypt and rebuild the whole saved household on every start, even when there were no copies to clean up. It now does that only when a copy exists.
+
 ## [3.0.0] - 2026-12-16
 
 
