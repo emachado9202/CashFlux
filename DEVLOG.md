@@ -1,3 +1,9 @@
+## 2026-12-15: Hydration stops retaining the stored ciphertexts
+
+A heap profile taken after a reload with the 13k-transaction household showed 16 MB of strings allocated by `readSecureSnapshot` still live: the `records` map of the `SecureSnapshot` kept in `hydratedDatasetState`. That map holds every stored envelope (the checkpoint alone is the whole encrypted household) and exists only so a repair can compare ciphertexts in its strict transaction. After hydration the retained snapshot is read only through `Values`, `Errors` and `Read` (`newRecordAutosave`), and `loadJournalRecoveryCopies` ignores its argument's contents.
+
+`SecureSnapshot.WithoutCiphertexts` keeps values and read errors and drops the stored bytes; `retainedHydrationSnapshot` applies it at both places that publish `hydratedDatasetState`. A write conditioned on the reduced snapshot would see every record as absent and fail closed, never replace newer data. A wasm test (runs under node) checks that reads are unchanged and `EncodedRecord` no longer vouches for any ciphertext.
+
 ## 2026-12-15: Journal replay reuses the checkpoint's validating parse
 
 On boot, `recoverDatasetSnapshotParsed` validates the checkpoint with `appstate.ParseDataset`, and when a journal exists (any edit since the last full save, up to 128 records) it then called `portableDatasetFromRecords`, which ran `store.Import` on the same bytes again before loading a scratch store, replaying, snapshotting and exporting. The first parse was simply dropped.

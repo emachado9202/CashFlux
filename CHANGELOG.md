@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- CashFlux keeps one fewer copy of the encrypted household in memory after it opens. The stored encrypted bytes read at startup were held for the whole session although only the decrypted values are used after loading.
 - Opening CashFlux after recent edits decodes the saved household one time fewer. Replaying the edits saved since the last full save reused nothing from the check that had just read the same copy.
 - Reading the encrypted household from this device's storage is about twice as fast and uses about 40% less memory. A stored record used to be parsed five times before it was decrypted; it is now parsed once.
 - Opening CashFlux does less work after the first screen appears. The cleanup of old recovery copies used to read, decrypt and rebuild the whole saved household on every start, even when there were no copies to clean up. It now does that only when a copy exists.
