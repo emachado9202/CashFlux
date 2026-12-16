@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Security
+- The desktop app moves from Electron 31 to Electron 45.7.0 and electron-builder 26.18, which closes the 44 Dependabot alerts on Electron (the newest needed 42.11.16). npm overrides lift the build tools' `tar` to 8.x (high-severity extraction bugs), `semver` 7 to 7.8.6 and `minimatch` 9/10 to 11. One moderate advisory remains: `glob` 7 inside `@electron/asar`, which only runs at build time and has no compatible fix.
 - Merged the original repository's `main` (up to 7eadd6e8). New from upstream are only the dependency updates: Go toolchain 1.27.5, `golang.org/x/net` 0.64.0 and `golang.org/x/crypto` 0.60.0 (security fixes), SQLite driver 0.38.2, OpenTelemetry 1.48.0, grpc-gateway 2.34.0 and newer genproto. The rest of upstream's new commits are this fork's own pull requests (#279–#287), already here in a newer form, so the fork's code was kept for them, and the fork stays on its own version number.
 
 ### Changed
