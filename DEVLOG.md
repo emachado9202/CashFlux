@@ -1,3 +1,7 @@
+## 2026-12-16 — Release v3.0.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-14 — Release v2.6.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
