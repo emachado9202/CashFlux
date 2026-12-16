@@ -170,6 +170,12 @@ type Config struct {
 	// the incoming value without asking. Nil means none: every clash
 	// outside the activity log waits for the person.
 	AppBookkeeping func(table, id string) bool
+	// AppBookkeepingFields lists, for a row that mixes a person's choices
+	// with values the app writes by itself (when a job last ran, say), the
+	// top-level fields that are pure bookkeeping. A clash confined to those
+	// fields takes their incoming values; the person's fields still merge as
+	// usual, and a clash on one of them waits. Nil means no such rows.
+	AppBookkeepingFields func(table, id string) []string
 }
 
 // KeptCopy describes a device's earlier data saved before a clone.
@@ -712,8 +718,8 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 			return e.cfg.LocalizeRecord(k.Table, k.ID, incoming, local)
 		}
 	}
-	w.autoResolve = func(h HeldConflict) (syncconflict.Choice, bool) {
-		return autoResolvePolicy(h, e.cfg.AppBookkeeping)
+	w.autoResolve = func(h HeldConflict) (syncconflict.Resolution, bool) {
+		return autoResolvePolicy(h, e.cfg.AppBookkeeping, e.cfg.AppBookkeepingFields)
 	}
 	return w
 }
@@ -723,22 +729,41 @@ func (e *Engine) newWorksetLocked(base *BaseCopy, outbox []OutboxEntry, held []H
 //   - Activity rows are this device's own history, so a same-ID clash keeps
 //     both and anything else takes the incoming row;
 //   - rows bookkeeping says are pure app bookkeeping (a "last seen" marker,
-//     say) take the incoming value.
+//     say) take the incoming value;
+//   - a clash confined to fields bookkeepingFields names takes the incoming
+//     value of each such field, keeping the merge of every other field.
 //
 // Everything else waits for the person: household records, household
 // settings, and every stored preference or per-person setting, whose loss
 // someone would notice.
-func autoResolvePolicy(h HeldConflict, bookkeeping func(table, id string) bool) (syncconflict.Choice, bool) {
+func autoResolvePolicy(h HeldConflict, bookkeeping func(table, id string) bool, bookkeepingFields func(table, id string) []string) (syncconflict.Resolution, bool) {
+	settle := func(choice syncconflict.Choice) (syncconflict.Resolution, bool) {
+		return syncconflict.Resolution{Table: h.Table, ID: h.ID, Choice: choice}, true
+	}
 	if h.Table == "audit_log" {
 		if h.Kind == syncconflict.KindCreateCreate {
-			return syncconflict.ChoiceBoth, true
+			return settle(syncconflict.ChoiceBoth)
 		}
-		return syncconflict.ChoiceTheirs, true
+		return settle(syncconflict.ChoiceTheirs)
 	}
 	if bookkeeping != nil && bookkeeping(h.Table, h.ID) {
-		return syncconflict.ChoiceTheirs, true
+		return settle(syncconflict.ChoiceTheirs)
 	}
-	return "", false
+	if bookkeepingFields == nil || h.Kind != syncconflict.KindEditEdit || len(h.ConflictingFields) == 0 {
+		return syncconflict.Resolution{}, false
+	}
+	allowed := map[string]bool{}
+	for _, f := range bookkeepingFields(h.Table, h.ID) {
+		allowed[f] = true
+	}
+	fields := make(map[string]syncconflict.Side, len(h.ConflictingFields))
+	for _, f := range h.ConflictingFields {
+		if !allowed[f] {
+			return syncconflict.Resolution{}, false
+		}
+		fields[f] = syncconflict.SideTheirs
+	}
+	return syncconflict.Resolution{Table: h.Table, ID: h.ID, Choice: syncconflict.ChoiceFields, Fields: fields}, true
 }
 
 // commitWorksetLocked applies the step to the local store (guarded against

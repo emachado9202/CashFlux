@@ -746,6 +746,93 @@ func TestOnlyAppBookkeepingClashesSettleWithoutAsking(t *testing.T) {
 	}
 }
 
+// A row that mixes a person's choices with fields the app writes by itself:
+// a clash confined to those fields settles by taking their incoming values,
+// keeping each side's other changes, while a clash over a choice waits.
+func TestBookkeepingFieldClashesSettleWithoutAsking(t *testing.T) {
+	const table, id = "settingskv", "cashflux:smart-settings"
+	fields := func(c *Config) {
+		c.AppBookkeepingFields = func(tb, k string) []string {
+			if tb == table && k == id {
+				return []string{"lastRun", "results"}
+			}
+			return nil
+		}
+	}
+	tests := []struct {
+		name     string
+		fromA    string
+		fromB    string
+		wantHeld bool
+		want     string
+	}{
+		{
+			name:  "both devices ran a feature",
+			fromA: `{"enabled":{"x":true},"lastRun":{"x":2}}`,
+			fromB: `{"enabled":{"x":true},"lastRun":{"x":3}}`,
+			want:  `{"enabled":{"x":true},"lastRun":{"x":2}}`,
+		},
+		{
+			name:  "a choice on one device and runs on both",
+			fromA: `{"enabled":{"x":true},"lastRun":{"x":2},"results":{"x":"a"}}`,
+			fromB: `{"enabled":{"x":false},"lastRun":{"x":3},"results":{"x":"b"}}`,
+			want:  `{"enabled":{"x":false},"lastRun":{"x":2},"results":{"x":"a"}}`,
+		},
+		{
+			name:     "different choices on both devices",
+			fromA:    `{"enabled":{"x":false},"lastRun":{"x":2}}`,
+			fromB:    `{"enabled":{"y":true},"lastRun":{"x":3}}`,
+			wantHeld: true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			put := func(v string) func(db *store.SQLiteStore) error {
+				return func(db *store.SQLiteStore) error {
+					raw, _ := json.Marshal(v)
+					return db.ReplayChanges([]store.RecordChange{{Table: table, ID: id, After: raw}})
+				}
+			}
+			server := newMemBlobSyncServer()
+			a := newDevice(t, server, "A", fields)
+			seedHousehold(t, a.local.db)
+			a.edit(put(`{"enabled":{"x":true},"lastRun":{"x":1}}`))
+			a.sync()
+			b := newDevice(t, server, "B", fresh, fields)
+			b.sync()
+			a.edit(put(tc.fromA))
+			a.sync()
+			b.edit(put(tc.fromB))
+			b.sync()
+			if got := len(b.held()) == 1; got != tc.wantHeld {
+				t.Fatalf("held = %+v, want held %v", b.held(), tc.wantHeld)
+			}
+			if tc.wantHeld {
+				return
+			}
+			a.sync()
+			assertConverged(t, a, b)
+			got, _, err := b.local.db.GetSettingKV(id)
+			if err != nil {
+				t.Fatalf("read settled row: %v", err)
+			}
+			if !jsonEqual(got, tc.want) {
+				t.Fatalf("settled row = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func jsonEqual(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return false
+	}
+	ax, _ := json.Marshal(x)
+	by, _ := json.Marshal(y)
+	return string(ax) == string(by)
+}
+
 // A device that never synced this workspace but already holds data of its
 // own (rule 8): it clones the server copy, uploads nothing it held before,
 // and keeps that earlier data as a downloadable copy first.

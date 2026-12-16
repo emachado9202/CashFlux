@@ -16,6 +16,10 @@ var appBookkeepingKeys = map[string]map[string]bool{
 		"cashflux:notify:delivered": true,
 		"cashflux:notifhistory":     true,
 		"cashflux:wins-seen":        true,
+		// Each device stamps these when the app opens, to tell a new visit
+		// from a reload for the "since your last visit" card.
+		"cashflux:visit:baseline": true,
+		"cashflux:visit:lastOpen": true,
 	},
 	"settingskv": {
 		// Counts the app keeps of how payees were recategorized; the
@@ -27,4 +31,22 @@ var appBookkeepingKeys = map[string]map[string]bool{
 // AppBookkeeping reports whether a synced row is pure app bookkeeping.
 func AppBookkeeping(table, id string) bool {
 	return appBookkeepingKeys[table][id]
+}
+
+// appBookkeepingFields are, for rows that hold a person's choices beside
+// values the app writes by itself, the top-level fields that are pure
+// bookkeeping. The SMART settings keep which features someone turned on next
+// to when each feature last ran and its cached result: every device that runs
+// a feature rewrites those two, so they settle by taking the incoming value
+// while a clash over the person's own choices still waits for them.
+var appBookkeepingFields = map[string]map[string][]string{
+	"settingskv": {
+		"cashflux:smart-settings": {"lastRun", "results"},
+	},
+}
+
+// AppBookkeepingFields returns the pure-bookkeeping fields of a synced row
+// that mixes them with a person's choices, or nil.
+func AppBookkeepingFields(table, id string) []string {
+	return appBookkeepingFields[table][id]
 }

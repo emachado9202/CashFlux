@@ -57,7 +57,7 @@ type workset struct {
 	now          func() time.Time
 	newID        func() string
 	localize     func(key RecordKey, incoming, local json.RawMessage) (json.RawMessage, error)
-	autoResolve  func(h HeldConflict) (syncconflict.Choice, bool)
+	autoResolve  func(h HeldConflict) (syncconflict.Resolution, bool)
 	changedHeld  bool
 }
 
@@ -349,11 +349,11 @@ func (w *workset) autoResolveHeld(h *HeldConflict) error {
 	if w.autoResolve == nil {
 		return nil
 	}
-	choice, ok := w.autoResolve(*h)
+	res, ok := w.autoResolve(*h)
 	if !ok {
 		return nil
 	}
-	return w.resolve(*h, syncconflict.Resolution{Table: h.Table, ID: h.ID, Choice: choice})
+	return w.resolve(*h, res)
 }
 
 // resolve turns a decision into the record's final value: a local commit
