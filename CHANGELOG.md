@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
+- Telling debt payments apart from spending, before looking for unusual charges, no longer re-reads and lower-cases every payee when there are no payee rules or matching schedules to compare with. The results are the same.
 - Spotting unusual charges is about four times faster and uses far less memory on large ledgers. The results are the same.
 
 ### Added
