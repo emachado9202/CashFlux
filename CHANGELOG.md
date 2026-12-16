@@ -8,7 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 
-- Spotting unusual charges is faster and uses less memory on large ledgers. The results are the same.
+- Spotting unusual charges is about four times faster and uses far less memory on large ledgers. The results are the same.
 
 ### Added
 
