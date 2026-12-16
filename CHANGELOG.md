@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Changed
+
+- Spotting unusual charges is faster and uses less memory on large ledgers. The results are the same.
+
 ### Added
 
 - Tests that pin the Smart insights and the data-disagreement checks on a large generated household, plus speed benchmarks, so upcoming speedups can be proven not to change any result.
