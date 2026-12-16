@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Security
+- Merged the original repository's `main` (up to 7eadd6e8). New from upstream are only the dependency updates: Go toolchain 1.27.5, `golang.org/x/net` 0.64.0 and `golang.org/x/crypto` 0.60.0 (security fixes), SQLite driver 0.38.2, OpenTelemetry 1.48.0, grpc-gateway 2.34.0 and newer genproto. The rest of upstream's new commits are this fork's own pull requests (#279–#287), already here in a newer form, so the fork's code was kept for them, and the fork stays on its own version number.
+
 ### Changed
 - The repository no longer names the fork's personal server. The deploy files moved from `deploy/cash-emachado/` to `deploy/droplet/` and use `cash.example.com` as a placeholder, and the docs, README and history entries refer to production generically.
 - The README now opens with what this fork adds to the original CashFlux: Plaid bank feeds, git-like sync with conflict review and field-loss protection, shared households, Claude as AI provider, phone polish, debts entered as the amount owed, the v3.0.1 performance numbers, and the release and Dependabot setup, plus the fixes sent upstream.
