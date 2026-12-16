@@ -6,6 +6,10 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Scrolling no longer stutters while CashFlux checks for new reminders in the background: the check stopped re-reading the workspace list from scratch many times a second.
+
 ## [3.0.0] - 2026-12-16
 
 

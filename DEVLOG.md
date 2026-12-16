@@ -1,3 +1,7 @@
+## 2026-12-15: The workspace list is decoded once per change
+
+The notification catch-up job checks, before and after every slice, that the active workspace has not changed. `recordWorkspace` went through `loadRegistry`, which decoded the registry JSON every time, so a big ledger paid for hundreds of identical decodes while the user scrolled. `registryMemo` keeps the last decoded registry keyed by the exact stored string. Because the key is the raw value, every writer (saveRegistry, switches, restore, recovery) invalidates it just by storing something different; nothing has to remember to clear it. `loadRegistry` still reads storage every time and returns its own copy of the workspace list, so callers that edit it cannot corrupt the memo; `recordWorkspace` reads only the active id from the shared value. Malformed JSON gives the same partial result as before.
+
 ## 2026-12-16 — Release v3.0.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
