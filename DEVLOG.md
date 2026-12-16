@@ -1,3 +1,7 @@
+## 2026-12-15 — README: what this fork adds
+
+Added a "What this fork adds" section under the README's hero screenshot, with a fork notice linking upstream and cash.emachado.ai. Each claim was checked against the fork's CHANGELOG (2.0.0–3.0.1) and against upstream `main` (7eadd6e8), whose CHANGELOG has no Plaid, git-like sync, shared households or pull to reload. Performance figures are the v3.0.1 medians; the insights speed-up is stated as about 3× (Run 1.46 s → 0.39–0.46 s CPU).
+
 ## 2026-12-15 — Dependabot covers every manifest
 
 The inherited `.github/dependabot.yml` only covered `gomod` and the workflow actions. Added `npm` for `/`, `/e2e` and `/desktop` (desktop has no lockfile, so it updates the manifest only), `docker` for `Dockerfile.server`, and the composite actions under `.github/actions`. Each ecosystem is one grouped weekly PR on Monday with `chore(deps)` / `chore(ci)` commit prefixes and ecosystem labels (created in the repo). Vulnerability alerts and Dependabot security updates were enabled in the repository settings, so advisories open fixes outside the weekly schedule.

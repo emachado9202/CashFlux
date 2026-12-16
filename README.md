@@ -20,6 +20,24 @@ Your accounts, transactions, budgets, goals, forecasts, bills, and reports run e
 
 ![CashFlux dashboard — reconfigurable bento layout](docs/screenshots/dashboard.png)
 
+> **This is a fork** of [monstercameron/CashFlux](https://github.com/monstercameron/CashFlux), running in production at **[cash.emachado.ai](https://cash.emachado.ai)**. It keeps the same local-first, end-to-end encrypted core and adds the pieces below. Fixes that apply to everyone are sent back upstream as pull requests.
+
+## What this fork adds
+
+| Area | What's different |
+|---|---|
+| **Automatic bank feeds (Plaid)** | Link checking, savings, cards and loans. The server fetches each bank login on a schedule and seals every change to a key only the household's devices hold, so it never stores readable transactions. Devices apply changes strictly in order, match a bank row to one already entered by hand, show pending purchases, follow a purchase from pending to posted, map the bank's category to yours, and keep loan and card balances current. |
+| **Git-like sync you can trust** | Each device pulls, rebases its own edits and pushes only those, record by record. A record changed on two devices waits for your decision on an "Items that need your decision" screen instead of one copy silently winning. Since v3.0.0 an older app can never erase a field it doesn't know about (such as a bank link) on every device, and the server refuses changes from app versions that could. |
+| **Shared households** | Invite another account as an editor with a link and a security code. Every change is signed and encrypted end to end; removing a member rotates the household key. |
+| **Claude as AI provider** | Choose OpenAI or Claude in Settings → AI. Every AI feature (assistant, insights, smart suggestions, receipt and statement import) follows the chosen provider, through Anthropic's official Go SDK. Keys stay on the device, encrypted. |
+| **Feels native on a phone** | Pull to reload with a haptic tap, no accidental zoom, and phone layouts for the transactions list, forms, date fields, the notifications panel and the monthly recap. |
+| **Money that reads naturally** | Credit cards and loans are entered as the amount owed (6000, not −6000), and recurring items can be transfers between your own accounts, such as a car loan paid from checking. |
+| **Faster with a big history** | v3.0.1 on a 31-account, 13,300-transaction household: ready in 25.9 s instead of 37.7 s, 339 MB of memory instead of 552 MB, half the CPU to open Accounts, and an insights engine about 3× faster with identical results. See the [v3.0.1 release](https://github.com/emachado9202/CashFlux/releases/tag/v3.0.1). |
+| **Release discipline** | Semantic versions cut by `tools/release.sh`, each with a [GitHub release](https://github.com/emachado9202/CashFlux/releases) (changelog notes plus a comparison with the previous version). A tag builds the image and deploys itself, with a database copy, a health gate and automatic rollback. Dependabot covers Go, npm, Docker and GitHub Actions. |
+
+Sent upstream so far: security fixes ([#279](https://github.com/monstercameron/CashFlux/pull/279), [#280](https://github.com/monstercameron/CashFlux/pull/280), [#281](https://github.com/monstercameron/CashFlux/pull/281)) and the searchable, grouped account picker ([#286](https://github.com/monstercameron/CashFlux/pull/286)).
+
+
 ---
 
 ## What it does

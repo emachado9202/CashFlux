@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Changed
+- The README now opens with what this fork adds to the original CashFlux: Plaid bank feeds, git-like sync with conflict review and field-loss protection, shared households, Claude as AI provider, phone polish, debts entered as the amount owed, the v3.0.1 performance numbers, and the release and Dependabot setup, plus the fixes sent upstream.
 
 - Dependabot now also watches the npm manifests (root, `e2e`, `desktop`), the server's Docker base images and the repository's composite GitHub actions, alongside Go modules and workflows. Updates are grouped per ecosystem into one weekly pull request, labelled by ecosystem.
 
