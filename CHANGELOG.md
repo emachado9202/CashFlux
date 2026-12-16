@@ -11,7 +11,7 @@ and every commit updates this file under `Unreleased`.
 - Smart insights work out each account's balance once per refresh instead of once per insight type. The results are the same.
 - Smart insights for refunds, new merchants, card limits and per-account activity are computed with far less repeated work on large ledgers. The results are the same.
 - Telling debt payments apart from spending, before looking for unusual charges, no longer re-reads and lower-cases every payee when there are no payee rules or matching schedules to compare with. The results are the same.
-- Spotting unusual charges is about four times faster and uses far less memory on large ledgers. The results are the same.
+- Spotting unusual charges is about five times faster and uses far less memory on large ledgers. The results are the same.
 
 ### Added
 
