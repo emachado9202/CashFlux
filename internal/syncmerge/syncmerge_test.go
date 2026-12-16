@@ -209,18 +209,20 @@ func TestWithFieldAndField(t *testing.T) {
 func TestKeepMissingFields(t *testing.T) {
 	tests := []struct {
 		name, record, from, want string
+		fields                   []string
 	}{
-		{"adds a missing field", `{"id":"a","name":"x"}`, `{"id":"a","name":"y","bankLink":{"p":1}}`, `{"id":"a","name":"x","bankLink":{"p":1}}`},
-		{"keeps the record's own values", `{"id":"a","name":"x"}`, `{"id":"a","name":"y"}`, `{"id":"a","name":"x"}`},
-		{"keeps an explicit null", `{"id":"a","note":null}`, `{"id":"a","note":"n"}`, `{"id":"a","note":null}`},
-		{"string-wrapped records", `"{\"k\":1}"`, `"{\"k\":2,\"j\":3}"`, `"{\"k\":1,\"j\":3}"`},
-		{"not an object", `[1]`, `{"a":1}`, `[1]`},
-		{"different shapes", `{"a":1}`, `"{\"b\":2}"`, `{"a":1}`},
+		{"adds a named missing field", `{"id":"a","name":"x"}`, `{"id":"a","name":"y","bankLink":{"p":1}}`, `{"id":"a","name":"x","bankLink":{"p":1}}`, []string{"bankLink"}},
+		{"leaves an unnamed missing field out", `{"id":"a"}`, `{"id":"a","notes":"n"}`, `{"id":"a"}`, []string{"bankLink"}},
+		{"keeps the record's own value", `{"id":"a","bankLink":{"p":2}}`, `{"id":"a","bankLink":{"p":1}}`, `{"id":"a","bankLink":{"p":2}}`, []string{"bankLink"}},
+		{"no fields named", `{"id":"a"}`, `{"id":"a","bankLink":{"p":1}}`, `{"id":"a"}`, nil},
+		{"string-wrapped records", `"{\"k\":1}"`, `"{\"k\":2,\"j\":3}"`, `"{\"k\":1,\"j\":3}"`, []string{"j"}},
+		{"not an object", `[1]`, `{"a":1}`, `[1]`, []string{"a"}},
+		{"different shapes", `{"a":1}`, `"{\"b\":2}"`, `{"a":1}`, []string{"b"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := KeepMissingFields(json.RawMessage(tt.record), json.RawMessage(tt.from))
-			if !Equal(got, json.RawMessage(tt.want)) && string(got) != tt.want {
+			got := KeepMissingFields(json.RawMessage(tt.record), json.RawMessage(tt.from), tt.fields)
+			if string(got) != tt.want && !Equal(got, json.RawMessage(tt.want)) {
 				t.Fatalf("got %s, want %s", got, tt.want)
 			}
 		})

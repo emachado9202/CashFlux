@@ -699,10 +699,10 @@ func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int
 	sort.Slice(keys, func(i, j int) bool { return keyLess(keys[i], keys[j]) })
 	n := 0
 	for _, k := range keys {
-		if filled := keepMissingFields(have[k], expected[k]); !syncmerge.Equal(filled, have[k]) {
-			// The store lost fields the device should hold (an older build
-			// dropped what it did not know). They are not an edit: the store
-			// gets them back, and only a real difference is sent.
+		if filled := keepMissingFields(k, have[k], expected[k]); !syncmerge.Equal(filled, have[k]) {
+			// The store lost fields an older build drops. That is not an
+			// edit: the store gets them back, and only a real difference is
+			// sent.
 			w.healStore(k, have[k])
 			have[k] = filled
 		}
@@ -741,14 +741,26 @@ func (w *workset) healStore(k RecordKey, stored json.RawMessage) {
 	w.seen[k], w.start[k] = true, stored
 }
 
-// keepMissingFields fills in the fields a stored record lacks from the value
-// the device should hold; see syncmerge.KeepMissingFields. A record missing on
+// fieldsOlderBuildsDrop names, per table, the fields older app builds did not
+// know and drop when they save a record (bank-feed fields arrived in 2.5.0).
+// Such a build's saved copy lacks them without anyone having removed them, so
+// a comparison without the outbox restores them instead of sending their
+// removal. People never clear these by hand (Unlink is an outbox edit), so
+// restoring them cannot undo someone's change. Add a field here, and raise
+// backendrpc.ClientProtocolCurrent, whenever a synced record gains one.
+var fieldsOlderBuildsDrop = map[string][]string{
+	"accounts":     {"bankLink"},
+	"transactions": {"externalId", "pending"},
+}
+
+// keepMissingFields fills in the fields an older build may have dropped from
+// a stored record from the value the device should hold. A record missing on
 // either side is left alone.
-func keepMissingFields(stored, expected json.RawMessage) json.RawMessage {
+func keepMissingFields(k RecordKey, stored, expected json.RawMessage) json.RawMessage {
 	if stored == nil || expected == nil {
 		return stored
 	}
-	return syncmerge.KeepMissingFields(stored, expected)
+	return syncmerge.KeepMissingFields(stored, expected, fieldsOlderBuildsDrop[k.Table])
 }
 
 // adoptAppliedCopy makes server the base after it was applied to the local

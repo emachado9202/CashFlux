@@ -357,14 +357,16 @@ func WithField(record json.RawMessage, field string, value json.RawMessage) (jso
 	return encodeRecord(obj, false)
 }
 
-// KeepMissingFields returns record with every top-level field that from holds
-// and record lacks added from from, keeping record's other fields as they are.
-// A copy compared without a trusted ancestor cannot say whether a missing
-// field was removed on purpose or dropped by an older app build that did not
-// know it, so it keeps the field: an older build's copy must never erase
-// newer data (a bank link, say) on every device. Records that are not objects,
-// or not of the same shape, come back unchanged.
-func KeepMissingFields(record, from json.RawMessage) json.RawMessage {
+// KeepMissingFields returns record with each of fields that from holds and
+// record lacks added from from, keeping record's other fields as they are.
+// The caller names fields that older app builds are known to drop (they did
+// not exist yet), so a copy such a build saved cannot erase newer data (a bank
+// link, say) on every device. Records that are not objects, or not of the same
+// shape, come back unchanged.
+func KeepMissingFields(record, from json.RawMessage, fields []string) json.RawMessage {
+	if len(fields) == 0 {
+		return record
+	}
 	wrapped := isString(record) && isString(from)
 	r, okR := decodeRecord(record, wrapped)
 	f, okF := decodeRecord(from, wrapped)
@@ -372,9 +374,11 @@ func KeepMissingFields(record, from json.RawMessage) json.RawMessage {
 		return record
 	}
 	added := false
-	for _, k := range f.keys {
-		if _, ok := r.get(k); !ok {
-			v, _ := f.get(k)
+	for _, k := range fields {
+		if _, ok := r.get(k); ok {
+			continue
+		}
+		if v, ok := f.get(k); ok {
 			r.set(k, v)
 			added = true
 		}

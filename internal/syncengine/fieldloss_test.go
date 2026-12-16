@@ -139,3 +139,32 @@ func TestUnknownAncestorMergeKeepsAFieldOnlyTheServerHas(t *testing.T) {
 		t.Fatalf("a missing field raised a decision: %+v", held)
 	}
 }
+
+// TestAClearOutsideTheOutboxStillReachesOtherDevices pins the limit of the
+// restore: a field a person clears while sync could not queue the edit is a
+// real change and still reaches the other devices.
+func TestAClearOutsideTheOutboxStillReachesOtherDevices(t *testing.T) {
+	_, a, b := twoDevices(t)
+	a.edit(func(db *store.SQLiteStore) error {
+		acc, _, err := db.GetAccount("acc-1")
+		if err != nil {
+			return err
+		}
+		acc.Notes = "Joint with Ana"
+		return db.PutAccount(acc)
+	})
+	a.sync()
+	b.sync()
+	stripFieldInStore(t, b, "accounts", "acc-1", "notes")
+	if err := b.engine.MarkUntracked(); err != nil {
+		t.Fatal(err)
+	}
+	b.sync()
+	a.sync()
+	for _, d := range []*testDevice{a, b} {
+		if acc, _, _ := d.local.db.GetAccount("acc-1"); acc.Notes != "" {
+			t.Fatalf("%s: the cleared note came back as %q", d.name, acc.Notes)
+		}
+	}
+	assertConverged(t, a, b)
+}

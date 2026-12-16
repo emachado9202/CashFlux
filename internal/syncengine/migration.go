@@ -337,10 +337,10 @@ func (e *Engine) adoptServerState(w *workset, server, actual []store.RecordRow, 
 			continue
 		}
 		w.seen[k], w.start[k] = true, ours
-		// Without a trusted ancestor a field only the server holds was not
-		// removed here: an older build may have dropped it. Keep it.
+		// Without a trusted ancestor, a field an older build drops and only
+		// the server holds was not removed here. Keep it.
 		if _, known := anc[k]; !known {
-			if ours = keepMissingFields(ours, theirs); syncmerge.Equal(ours, theirs) {
+			if ours = keepMissingFields(k, ours, theirs); syncmerge.Equal(ours, theirs) {
 				continue
 			}
 		}

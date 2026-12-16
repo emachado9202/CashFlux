@@ -28,7 +28,9 @@ const ClientProtocolRecordSync = 2
 // clients below it: their pushes could unlink accounts on every device.
 const ClientProtocolKeepsFields = 3
 
-// ClientProtocolCurrent is the protocol this build speaks.
+// ClientProtocolCurrent is the protocol this build speaks. Raise it (and list
+// the field in syncengine's fieldsOlderBuildsDrop) whenever a synced record
+// gains a field, so builds that would drop it can no longer push.
 const ClientProtocolCurrent = ClientProtocolKeepsFields
 
 // BlobChange carries one opaque encrypted change and its server-assigned sequence.
