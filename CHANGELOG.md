@@ -13,6 +13,11 @@ and every commit updates this file under `Unreleased`.
 
 - On phones and narrow windows, a long Monthly recap value (such as a bank-imported payee in "Biggest expense") no longer spills over the amount under it, over the next cell, or off the bottom of the card. It now wraps to two lines and ends with "…"; with a mouse, hover over it to see the full text.
 
+- The background check for new reminders does less work while you scroll: it no longer re-reads the workspace list from scratch many times a second.
+- Background checks no longer search the page on every step to learn whether this is the hosted app; the answer is read once per page load.
+- The background reminder check now works in short bursts of about 5 ms with a pause between them, instead of hundreds of tiny steps that each paid the full set of safety checks, which should cut the pauses it caused while scrolling big ledgers. A single heavy step can still take longer than one burst.
+- A sync, bank import or burst of settings saves no longer restarts the background reminder check over and over; it waits until the changes settle (about 1.5 seconds) and runs once on the latest data.
+
 ## [3.0.0] - 2026-12-16
 
 
