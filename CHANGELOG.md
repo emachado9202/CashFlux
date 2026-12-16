@@ -6,6 +6,11 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+
+### Fixed
+
+- On a phone the notifications panel no longer runs off the left of the screen. It hung from the bell, which sits in the middle of the top bar on small screens; it now spans the screen under the top bar.
+
 ## [3.0.0] - 2026-12-16
 
 

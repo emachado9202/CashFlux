@@ -2,6 +2,10 @@
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.2 to 3.0.0, and the CHANGELOG's Unreleased section becomes [3.0.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
 
+## 2026-12-15: Notifications panel off-screen on phones
+
+The bell's tray (`.cf-tray`) is absolutely positioned with `right: 0` against `.notify-wrap` and sized to `min(23rem, 100vw - 1.5rem)`. On phones the bell is mid-row (lock, mute, sync and bell sit before Add and More), so the tray's left edge went off-screen. Below 640px the wrapper is now `position: static`, so the tray hangs from the sticky top bar with `left`/`right` set to `var(--space-3)` and `width: auto`. Checked in a 390px frame of the app; style test TestNotifyTrayHangsFromTheTopBarOnPhones.
+
 ## 2026-12-14 — Release v2.6.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 2.6.1 to 2.6.2, and the CHANGELOG's Unreleased section becomes [2.6.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
