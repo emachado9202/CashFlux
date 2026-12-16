@@ -1,3 +1,7 @@
+## 2026-12-15 — v3.0.1 performance comparison
+
+Same rig for both builds: `main` at 824876ac and the integrated branch, each with the sample dataset inflated to 31 accounts and 13,300 transactions, served by `e2e/serve.go`, one Chrome tab on a desktop Mac under heavy unrelated load (load average 150–250). Each build was seeded once and then measured on three alternating reloads: time to `__cashfluxReady`, Go wasm memory (`instance.exports.mem`), long tasks in the first minute, then opening Accounts. Medians: ready 37.7 → 25.9 s; memory 431 → 307 MB at ready and 552 → 339 MB a minute later; long tasks 40.5 → 24.1 s; Accounts rows visible 2.4 → ~1.8 s. Per-task maxima on Accounts were noisy (0.5–0.7 s vs 0.7–1.5 s), so the CPU profiler settled it: 167 → 75 busy 10 ms samples. Idle scrolling held 100 fps in both. What remains on Accounts is the recurring-charge discovery panel (recurdiscover), untouched here. Phones are slower; no mobile measurement was taken.
+
 ## 2026-12-15 — Releases get a GitHub release page
 
 Deploys were tag-only, so the repository had no release pages. `tools/release.sh --push` now runs `gh release create --verify-tag` after pushing, with the version's CHANGELOG section as the notes and a compare link to the previous `v*` tag (`git describe` from the tag's parent). Without `--push` it prints the matching command.
