@@ -51,6 +51,29 @@ function webDir() {
     : path.join(__dirname, "..", "web");
 }
 
+// A personal build can point the shell at a CashFlux server instead of the
+// bundled files: the server then supplies the app, sign-in, sync and updates,
+// exactly as in a browser tab. The address comes from CASHFLUX_SERVER_URL or from
+// desktop-config.json ({"serverURL": "https://..."}), which is git-ignored and
+// packaged only when present. Plain http is accepted for localhost only.
+function serverURL() {
+  let raw = process.env.CASHFLUX_SERVER_URL;
+  if (!raw) {
+    try {
+      raw = JSON.parse(fs.readFileSync(path.join(__dirname, "desktop-config.json"), "utf8")).serverURL;
+    } catch {
+      return null;
+    }
+  }
+  if (!raw) return null;
+  const url = new URL(raw);
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+    throw new Error(`CashFlux server must use https: ${raw}`);
+  }
+  return url;
+}
+
 // Serves web/ for app://cashflux/. A path outside web/ is refused, and a route
 // with no file behind it (an SPA deep link such as /p/taxes) gets index.html.
 function serveWeb() {
@@ -81,7 +104,7 @@ function serveWeb() {
   });
 }
 
-function createWindow() {
+function createWindow(startURL) {
   const win = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -99,15 +122,23 @@ function createWindow() {
     },
   });
 
-  win.loadURL(APP_URL);
+  win.loadURL(startURL);
 
-  // Open external links in the user's browser, not a new app window.
+  // The app's own origin stays in the window; any other web page opens in the
+  // user's browser.
+  const appOrigin = new URL(startURL).origin;
+  const openOutside = (url) => {
+    if (/^https?:/.test(url)) shell.openExternal(url);
+  };
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("http")) {
-      shell.openExternal(url);
-      return { action: "deny" };
-    }
-    return { action: "allow" };
+    if (new URL(url).origin === appOrigin) return { action: "allow" };
+    openOutside(url);
+    return { action: "deny" };
+  });
+  win.webContents.on("will-navigate", (event, url) => {
+    if (new URL(url).origin === appOrigin) return;
+    event.preventDefault();
+    openOutside(url);
   });
 
   return win;
@@ -140,12 +171,18 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
-  serveWeb();
+  const server = serverURL();
+  let startURL = APP_URL;
+  if (server) {
+    startURL = server.toString();
+  } else {
+    serveWeb();
+  }
   buildMenu();
-  createWindow();
+  createWindow(startURL);
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(startURL);
   });
 });
 

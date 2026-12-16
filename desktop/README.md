@@ -33,8 +33,22 @@ npm run dist:linux  # Linux AppImage + .deb
 Each `dist` script rebuilds the wasm first, then runs `electron-builder` with the
 config in `package.json` → `build`. macOS targets must be built on macOS.
 
+## Open a CashFlux server instead of the bundled app
+A personal build can open your own CashFlux server, so the desktop app signs in,
+syncs and updates exactly like a browser tab on that server:
+
+```bash
+cd desktop
+echo '{ "serverURL": "https://cash.example.com" }' > desktop-config.json   # git-ignored
+npm run dist:mac:server   # universal .app (Apple silicon + Intel), without the bundled web/
+```
+`CASHFLUX_SERVER_URL` overrides the file at launch. Only `https` is accepted (plain
+`http` for localhost). Pages on other sites open in your browser.
+
+Without an Apple Developer ID the build is unsigned. Sign it ad hoc with
+`codesign --force --deep --sign - dist/mac-universal/CashFlux.app`; on another Mac
+run `xattr -dr com.apple.quarantine /Applications/CashFlux.app` once after copying.
+
 ## Remaining
-- **`icon.png`** — add a 512×512 app icon here (referenced by `main.js` and the
-  builder config). Until then Electron falls back to its default icon.
 - **Verify** — install + launch the produced artifact on each OS and confirm
   offline load + PWA parity (requires the Electron/`electron-builder` toolchain).

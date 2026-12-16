@@ -12,7 +12,8 @@
     "dist": "npm run build:wasm && electron-builder",
     "dist:win": "npm run build:wasm && electron-builder --win",
     "dist:mac": "npm run build:wasm && electron-builder --mac",
-    "dist:linux": "npm run build:wasm && electron-builder --linux"
+    "dist:linux": "npm run build:wasm && electron-builder --linux",
+    "dist:mac:server": "test -f desktop-config.json && electron-builder --mac --universal --config builder-server.config.js"
   },
   "devDependencies": {
     "electron": "^45.7.0",
@@ -24,7 +25,8 @@
     "files": [
       "main.js",
       "preload.js",
-      "icon.png"
+      "icon.png",
+      "desktop-config.json"
     ],
     "extraResources": [
       {

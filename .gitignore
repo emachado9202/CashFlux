@@ -95,3 +95,7 @@ UsersmrecaAppDataLocalTempclaude*/
 *.db-shm
 *.db-wal
 e2e/node_modules
+
+# Personal desktop build target (server address); see desktop/README.md
+desktop/desktop-config.json
+desktop/dist/
