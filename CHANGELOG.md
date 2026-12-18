@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Two devices left open on the same account no longer send the Smart settings back and forth about every second. The money digest, which runs live by default, saved the time it last ran. That time synced to the other device, which took it as a reason to run the digest again and save a new time. Now the digest saves that time only on a daily, weekly or monthly schedule, the only ones that use it.
+
 ## [3.1.2] - 2026-12-18
 
 ### Added

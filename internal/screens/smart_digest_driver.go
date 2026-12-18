@@ -37,12 +37,18 @@ const digestCode = "SMART-DIGEST"
 //  5. The period key has not already been delivered (DeliveredLog dedup).
 //
 // The driver reads the shared Smart result first (so it reuses what the peek
-// computed for this data revision), then stamps LastRun BEFORE building and
-// posting the digest, in the same synchronous effect, so the effect-key (which
-// embeds LastRun) changes before anything can re-render — at most one digest per
-// due window. If the store is not ready the effect posts and stamps nothing, so
-// the window stays due for the next time the effect runs (before, it stamped
-// and then summarized an unavailable store, using up the window for nothing).
+// computed for this data revision). On a daily, weekly or monthly cadence it
+// then stamps LastRun BEFORE building and posting the digest, in the same
+// synchronous effect, so the effect key (which embeds LastRun) changes before
+// anything can re-render — at most one digest per due window. If the store is
+// not ready the effect posts and stamps nothing, so the window stays due for the
+// next time the effect runs.
+//
+// Live, on-open and on-change cadences do not read LastRun, so the driver
+// neither stamps it nor keys on it: the effect runs once per mount (or cadence
+// change, or once the app becomes ready) and the delivered log stops a repeat. Stamping them made two open
+// devices loop: each one's stamp synced to the other, changed its effect key,
+// re-ran the always-due digest and stamped again, about every second.
 func SmartDigestDriver(_ struct{}) ui.Node {
 	_ = uistate.UseDataRevision().Get() // re-render on data/settings change
 
@@ -50,9 +56,16 @@ func SmartDigestDriver(_ struct{}) ui.Node {
 	cad := settings.CadenceFor(digestCode)
 	last := settings.LastRunAt(digestCode)
 
-	// Effect key: changes when LastRun changes (after the stamp), so the effect
-	// cannot re-enter within the same cadence window.
-	effectKey := "smart-digest|" + string(cad) + "|" + strconv.FormatInt(last.Unix(), 10)
+	// Effect key: on a windowed cadence it changes when LastRun changes (after
+	// the stamp), so the effect cannot re-enter within the same window. Other
+	// cadences leave LastRun out, so a stamp synced from another device does not
+	// re-run the digest here.
+	// The key also carries whether the app is ready, so a mount that came up
+	// before the store gets its run once the store arrives.
+	effectKey := "smart-digest|" + string(cad) + "|" + strconv.FormatBool(appstate.Default != nil)
+	if cad.Windowed() {
+		effectKey += "|" + strconv.FormatInt(last.Unix(), 10)
+	}
 
 	ui.UseEffect(func() func() {
 		// Re-read inside the effect — render-time reads can be stale.
@@ -90,8 +103,11 @@ func SmartDigestDriver(_ struct{}) ui.Node {
 			return nil
 		}
 
-		// Stamp BEFORE posting — changes the effect key so we cannot re-enter.
-		uistate.MarkSmartRun(digestCode, now)
+		// Stamp BEFORE posting — changes the effect key so we cannot re-enter
+		// within the window. Only windowed cadences read the stamp.
+		if cadInner.Windowed() {
+			uistate.MarkSmartRun(digestCode, now)
+		}
 
 		// Load the delivered log from persisted storage.
 		deliveredLog := uistate.LoadDigestDeliveredLog()

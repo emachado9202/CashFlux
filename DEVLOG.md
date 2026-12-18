@@ -1,3 +1,15 @@
+## 2026-12-18 — Fix: the live digest no longer answers another device's stamp
+
+With v3.1.2's key logging, the owner's Safari console named the record: `settingskv/cashflux:smart-settings`, captured every ~2.5s on the phone, each time right after a pull ("read before the last pull").
+
+Cause: `SmartDigestDriver` (mounted once in the Shell) keyed its effect on `LastRun[SMART-DIGEST]` and called `MarkSmartRun` before each run. The digest is a Free feature, so it is on by default with the Live cadence, which is always due. Each device's stamp synced to the other. `lastRun` is a bookkeeping field (`sharedws.appBookkeepingFields`), so the incoming value wins, the effect key changes, the always-due digest runs again, and it stamps a new time. That repeats while both devices are open.
+
+Fix: `smart.Cadence.Windowed()` (daily/weekly/monthly, the only cadences whose `Due` reads `lastRun`). The driver stamps and keys on `LastRun` only for those. For live, on-open and on-change the key is cadence plus app-ready, so it runs once per mount (or when the app becomes ready), and `smartdigest.Build`'s delivered log still stops a repeat post.
+
+Why v3.1.2's two-browser test did not see it: the suite pins `Date.now()` (`FIXED_NOW`), so both devices stamped the same instant. Even on the real clock, a local sync round takes under a second, so the two stamps usually land on the same Unix second and the exchange stops after one answer. `idle_devices_settle.spec.mjs` now opens both devices on the real clock. It fails on any untracked or stale capture of `smart-settings`, which catches that one answer: it fails on the old driver and passes on the fix. A wasm test covers the driver directly: a live digest never stamps and does not rewrite settings when another device's stamp arrives; a daily digest still stamps.
+
+Production check still pending: with both devices on the new version, the server `change_log` should show no alternating commits.
+
 ## 2026-12-18 — Release v3.1.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.1 to 3.1.2, and the CHANGELOG's Unreleased section becomes [3.1.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

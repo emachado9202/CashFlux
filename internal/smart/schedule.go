@@ -83,6 +83,13 @@ func (c Cadence) period() time.Duration {
 	}
 }
 
+// Windowed reports whether c limits runs by the time since the last one (daily,
+// weekly, monthly). Only these cadences read a feature's last-run time to decide
+// whether to run, so only these need a run stamped. Stamping the others writes
+// a synced setting for nothing, and a device that reruns when that stamp
+// changes keeps two open devices answering each other's stamps.
+func (c Cadence) Windowed() bool { return c.period() > 0 }
+
 // Due reports whether a feature scheduled at cadence c is due to (re)run now,
 // given when it last ran, the current time, whether the data has changed since
 // the last run, and whether this is a fresh app open. Live is always due; Manual

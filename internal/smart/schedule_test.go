@@ -149,3 +149,20 @@ func TestActiveDropsMuted(t *testing.T) {
 		t.Errorf("muted feature's insight should be filtered, got %d", len(got))
 	}
 }
+
+func TestCadenceWindowed(t *testing.T) {
+	want := map[Cadence]bool{
+		CadenceLive: false, CadenceManual: false, CadenceOnOpen: false, CadenceOnChange: false,
+		CadenceDaily: true, CadenceWeekly: true, CadenceMonthly: true,
+	}
+	for _, c := range AllCadences() {
+		if got, ok := want[c]; !ok {
+			t.Errorf("cadence %q has no expectation", c)
+		} else if c.Windowed() != got {
+			t.Errorf("%q.Windowed() = %v, want %v", c, c.Windowed(), got)
+		}
+	}
+	if Cadence("nope").Windowed() {
+		t.Error("an unknown cadence reported windowed")
+	}
+}
