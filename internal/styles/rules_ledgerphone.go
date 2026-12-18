@@ -95,6 +95,18 @@ func registerRulesLedgerPhone() {
 	ruleMedia(phoneMax, ledgerTable+" tbody tr.row > td.td-actions",
 		display("flex"),
 	)
+	// No entrance animation for the ledger on a phone. The tile animation's
+	// forwards fill keeps a transform on each tile after it ends, so the ledger
+	// tile stays a compositing layer as tall as the whole list, and the page
+	// animation makes the entire page one while it plays. With every row shown
+	// that is hundreds of thousands of pixels; on an iPhone the system process
+	// that composites the screen ran out of memory and the app was closed.
+	ruleMedia(phoneMax, ".bento-ledger > .w",
+		animation("none"),
+	)
+	ruleMedia(phoneMax, "#cf-page-view.page-enter:has(.bento-ledger)",
+		animation("none"),
+	)
 	// At 320px the select boxes give way, as rules_lane3mobile.go intends.
 	ruleMedia("(max-width: 360px)", ledgerTable+" tbody tr.row > td.td-select, "+ledgerTable+" thead th.td-select",
 		display("none !important"),
