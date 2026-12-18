@@ -1,3 +1,19 @@
+## 2026-12-18 — Card payments imported as two rows: the matcher
+
+Owner report: card payments counted as income for the month. Plaid sends a card payment as two rows: a `LOAN_PAYMENTS` debit on checking and a credit on the card. The bank feed filed both as ordinary rows (`IsTransfer()` false), so the card side counted as income or spending, depending on the card's liability sign. Every aggregator (`reports.IncomeVsExpense`, cash flow, budgets) already drops `IsTransfer()`, so linking the legs is the whole fix.
+
+`transferpair.For` acts alone only on a descriptor naming the far account's mask, and card payments rarely have one ("PAYMENT THANK YOU"). `transferpair.CardPayment` accepts different evidence, all required:
+- Shape: money arriving on a liability from an asset account. A card charge paired with a deposit is never taken.
+- `For`'s amount and four-day window, with a single candidate from both sides.
+- A payment phrase (`DescribesPayment`: payment/pmt/autopay/epay/thank you/pago/abono, matched as whole words) or the caller's bank-category evidence.
+
+Without the last, a card refund and a same-amount debit purchase look identical; there is a test for that case. `txnclassify.LinkCardPayments` links the pairs it finds:
+- It starts only from given subjects and visits them in ID order. The group ID is `cardpay-` plus a hash of the two row IDs, so every device writes the same records.
+- It does not set `Reviewed` or `BillAccountID`, since this is an inference, not a person's decision.
+- It skips any row a person has reviewed (that is how `Apply` records an unlink).
+
+A test shows the month's income dropping from 3,250 to 3,000 once the legs are linked.
+
 ## 2026-12-18 — Release v3.1.3
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.2 to 3.1.3, and the CHANGELOG's Unreleased section becomes [3.1.3]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

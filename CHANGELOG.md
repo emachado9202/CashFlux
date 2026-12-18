@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- The app can now recognise a credit-card or loan payment that a bank sent as two separate rows: money leaving your checking account and money arriving on the card. It treats them as one payment only when four things hold. The money arrives on the debt from one of your own accounts. The amounts match exactly, within four days. There is only one possible match looking from either side. A word like "payment", "autopay" or "pago", or the bank's own category, says it is a payment.
+
 ## [3.1.3] - 2026-12-18
 
 ### Fixed
