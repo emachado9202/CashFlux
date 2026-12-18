@@ -8,7 +8,9 @@ The ledger it searches is the dataset as it will be after this item: stored rows
 
 `appkv` `cashflux:bankfeed:payments-linked` marks that the history was searched, and it is written in the same commit. After that only new rows are subjects, so a pair someone unlinked by editing a row (which does not set `Reviewed`) is not re-linked by the next sync.
 
-The other leg can be anywhere in the ledger, because the card and the checking account usually come from different enrollments in different items. Plaid's primary category (`LOAN_PAYMENTS`, `TRANSFER_IN`, `TRANSFER_OUT`) counts as payment evidence for this item's rows, since the hint is not stored.
+The other leg can be anywhere in the ledger, because the card and the checking account usually come from different enrollments in different items. Plaid's primary category counts as payment evidence for this item's rows (the hint is not stored): `LOAN_PAYMENTS` or `TRANSFER_IN` on the debt side, and only `LOAN_PAYMENTS` on the paying side, because `TRANSFER_OUT` also covers Zelle and savings sweeps. Test cards are recorded as `LiabilityNegativeOwed`, as every new debt is (`WithOwedOpening`). On those cards a payment is positive, so an unlinked one is exactly the income the owner saw.
+
+Mixed versions: a device still on v3.1.3 that applies the same item before syncing writes the row unlinked under the same ID, which clashes with the linked copy. That needs both devices to apply one new item before either syncs. The owner should update both.
 
 Everything is derived from the item and the dataset, so two devices write the same records, and applying an item again changes nothing (test). Other tests cover:
 - linking across two banks;
@@ -26,9 +28,9 @@ Owner report: card payments counted as income for the month. Plaid sends a card 
 `transferpair.For` acts alone only on a descriptor naming the far account's mask, and card payments rarely have one ("PAYMENT THANK YOU"). `transferpair.CardPayment` accepts different evidence, all required:
 - Shape: money arriving on a liability from an asset account. A card charge paired with a deposit is never taken.
 - `For`'s amount and four-day window, with a single candidate from both sides.
-- A payment phrase (`DescribesPayment`: payment/pmt/autopay/epay/thank you/pago/abono, matched as whole words) or the caller's bank-category evidence.
+- Evidence read from the DEBT side: a payment phrase on the row arriving on the card (`DescribesPayment`: payment/pmt/autopay/epay/thank you/pago/abono, matched as whole words), a descriptor naming the other account's mask (`ReasonDescriptorNames`; Apple Card writes "transfer from account ending in 1234"), or the caller's `Evidence` (the bank's category, told which side it is reading).
 
-Without the last, a card refund and a same-amount debit purchase look identical; there is a test for that case. `txnclassify.LinkCardPayments` links the pairs it finds:
+Without that evidence, a card refund and a same-amount debit purchase look identical. The paying side's descriptor alone is not enough, because "ZELLE PAYMENT TO …" says payment too. Both cases are in the table. `txnclassify.LinkCardPayments` links the pairs it finds:
 - It starts only from given subjects and visits them in ID order. The group ID is `cardpay-` plus a hash of the two row IDs, so every device writes the same records.
 - It does not set `Reviewed` or `BillAccountID`, since this is an inference, not a person's decision.
 - It skips any row a person has reviewed (that is how `Apply` records an unlink).

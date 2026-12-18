@@ -31,16 +31,16 @@ func TestDescribesPayment(t *testing.T) {
 }
 
 func TestCardPayment(t *testing.T) {
-	never := func(domain.Transaction) bool { return false }
+	never := func(domain.Transaction, bool) bool { return false }
 	pending := tx("p", "card", "PAYMENT THANK YOU", 25000, day(11))
 	pending.Pending = true
 	linked := asTransfer(tx("l", "chk", "CHASE CREDIT CRD AUTOPAY", -25000, day(10)), "sav")
 	tests := []struct {
-		name        string
-		leg         string
-		txns        []domain.Transaction
-		saysPayment func(domain.Transaction) bool
-		partner     string // "" means no pair
+		name     string
+		leg      string
+		txns     []domain.Transaction
+		evidence Evidence
+		partner  string // "" means no pair
 	}{
 		{
 			name: "both descriptors, asked from the card",
@@ -55,10 +55,37 @@ func TestCardPayment(t *testing.T) {
 			name: "asked from the checking side",
 			leg:  "out",
 			txns: []domain.Transaction{
-				tx("out", "chk", "APPLECARD GSBANK PAYMENT", -25000, day(10)),
-				tx("in", "card", "ACH DEPOSIT", 25000, day(12)),
+				tx("out", "chk", "APPLECARD GSBANK", -25000, day(10)),
+				tx("in", "card", "Payment - thank you", 25000, day(12)),
 			},
 			partner: "in",
+		},
+		{
+			name: "the card names the paying account instead of saying payment",
+			leg:  "in",
+			txns: []domain.Transaction{
+				tx("out", "chk", "APPLECARD GSBANK", -20000, day(10)),
+				tx("in", "card", "ACH Deposit Internet transfer from account ending in 8945", 20000, day(11)),
+			},
+			partner: "out",
+		},
+		{
+			name: "a payment word only on the paying side is not enough",
+			leg:  "in",
+			txns: []domain.Transaction{
+				tx("out", "chk", "ZELLE PAYMENT TO ALEX", -20000, day(10)),
+				tx("in", "card", "TARGET REFUND", 20000, day(12)),
+			},
+		},
+		{
+			name: "the bank's category on the paying side counts",
+			leg:  "in",
+			txns: []domain.Transaction{
+				tx("out", "chk", "GSBANK 0099", -20000, day(10)),
+				tx("in", "card", "ACH CREDIT", 20000, day(11)),
+			},
+			evidence: func(t domain.Transaction, debtSide bool) bool { return t.ID == "out" && !debtSide },
+			partner:  "out",
 		},
 		{
 			name: "loan payment counts too",
@@ -76,8 +103,8 @@ func TestCardPayment(t *testing.T) {
 				tx("out", "chk", "GSBANK 0099", -25000, day(10)),
 				tx("in", "card", "ACH CREDIT", 25000, day(10)),
 			},
-			saysPayment: func(t domain.Transaction) bool { return t.ID == "in" },
-			partner:     "out",
+			evidence: func(t domain.Transaction, debtSide bool) bool { return t.ID == "in" && debtSide },
+			partner:  "out",
 		},
 		{
 			name: "refund on the card and a debit purchase of the same amount",
@@ -86,7 +113,7 @@ func TestCardPayment(t *testing.T) {
 				tx("out", "chk", "TARGET 1234", -25000, day(10)),
 				tx("in", "card", "TARGET REFUND", 25000, day(11)),
 			},
-			saysPayment: never,
+			evidence: never,
 		},
 		{
 			name: "a charge on the card matched to a deposit is not a payment",
@@ -155,7 +182,7 @@ func TestCardPayment(t *testing.T) {
 					leg = r
 				}
 			}
-			m, ok := CardPayment(leg, tt.txns, accounts(), tt.saysPayment)
+			m, ok := CardPayment(leg, tt.txns, accounts(), tt.evidence)
 			if tt.partner == "" {
 				if ok {
 					t.Fatalf("paired with %q, want no pair (reasons %v)", m.Partner.ID, m.Reasons)

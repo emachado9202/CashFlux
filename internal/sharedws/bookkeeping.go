@@ -20,6 +20,9 @@ var appBookkeepingKeys = map[string]map[string]bool{
 		// from a reload for the "since your last visit" card.
 		"cashflux:visit:baseline": true,
 		"cashflux:visit:lastOpen": true,
+		// Set once a bank import has searched the stored bank rows for card
+		// payments imported as two rows; every device writes the same value.
+		"cashflux:bankfeed:payments-linked": true,
 	},
 	"settingskv": {
 		// Counts the app keeps of how payees were recategorized; the

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/CashFlux/internal/domain"
+	"github.com/monstercameron/CashFlux/internal/transferpair"
 	"github.com/monstercameron/CashFlux/internal/txnclassify"
 )
 
@@ -15,10 +16,24 @@ import (
 // linked again by the next import.
 const bankPaymentsLinkedKey = "cashflux:bankfeed:payments-linked"
 
-// plaidPaymentCategories are Plaid's primary categories for money moved
-// between a person's own accounts. A row the bank files under one of them is a
-// payment as far as the bank knows, even when its description does not say so.
-var plaidPaymentCategories = map[string]bool{"LOAN_PAYMENTS": true, "TRANSFER_IN": true, "TRANSFER_OUT": true}
+// plaidDebtPaymentCategories are Plaid's primary categories that, on the row
+// arriving on a card or loan, mean a payment: the bank files it as a loan
+// payment or as money moved in from another account. On the paying account
+// only LOAN_PAYMENTS counts, because money moved out (TRANSFER_OUT) is as
+// often a person-to-person transfer or a savings sweep.
+var plaidDebtPaymentCategories = map[string]bool{"LOAN_PAYMENTS": true, "TRANSFER_IN": true}
+
+// bankPaymentEvidence reads the bank's category of this item's rows as
+// evidence that a row is a debt payment.
+func bankPaymentEvidence(hints map[string]string) transferpair.Evidence {
+	return func(t domain.Transaction, debtSide bool) bool {
+		code := strings.ToUpper(strings.TrimSpace(hints[t.ID]))
+		if debtSide {
+			return plaidDebtPaymentCategories[code]
+		}
+		return code == "LOAN_PAYMENTS"
+	}
+}
 
 // linkBankPayments links each credit-card or loan payment that arrived as two
 // unlinked rows, one leaving an account and one arriving on the debt, as one
@@ -67,10 +82,7 @@ func linkBankPayments(w *bankWrite, accounts []domain.Account, txns, added []dom
 			}
 		}
 	}
-	saysPayment := func(t domain.Transaction) bool {
-		return plaidPaymentCategories[strings.ToUpper(strings.TrimSpace(hints[t.ID]))]
-	}
-	linked := txnclassify.LinkCardPayments(subjects, ledger, accounts, saysPayment)
+	linked := txnclassify.LinkCardPayments(subjects, ledger, accounts, bankPaymentEvidence(hints))
 	at := make(map[string]int, len(added))
 	for i, t := range added {
 		at[t.ID] = i

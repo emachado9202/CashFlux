@@ -24,7 +24,7 @@ import (
 // The result depends only on its arguments: subjects are visited in ID order
 // and each pair's group ID is derived from its two row IDs, so every device
 // linking the same rows writes the same records.
-func LinkCardPayments(subjects, ledger []domain.Transaction, accounts []domain.Account, saysPayment func(domain.Transaction) bool) []domain.Transaction {
+func LinkCardPayments(subjects, ledger []domain.Transaction, accounts []domain.Account, evidence transferpair.Evidence) []domain.Transaction {
 	if len(subjects) == 0 {
 		return nil
 	}
@@ -47,7 +47,7 @@ func LinkCardPayments(subjects, ledger []domain.Transaction, accounts []domain.A
 		if leg.Reviewed {
 			continue
 		}
-		m, ok := transferpair.CardPayment(leg, work, accounts, saysPayment)
+		m, ok := transferpair.CardPayment(leg, work, accounts, evidence)
 		if !ok || m.Partner.Reviewed {
 			continue
 		}

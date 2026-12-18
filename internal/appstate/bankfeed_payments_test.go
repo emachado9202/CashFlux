@@ -18,13 +18,16 @@ import (
 var bankCard = domain.BankLink{Provider: domain.BankProviderPlaid, EnrollmentID: "enr_card",
 	ExternalAccountID: "acc_card", LinkedAt: bankDay(1)}
 
-// cardBankApp is bankApp plus a credit card linked through a second bank.
+// cardBankApp is bankApp plus a credit card linked through a second bank,
+// recorded as every new debt is (WithOwedOpening): a charge is negative and a
+// payment positive, so an unlinked payment counts as income.
 func cardBankApp(t *testing.T) *App {
 	t.Helper()
 	a := bankApp(t)
 	link := bankCard
 	if err := a.PutAccount(domain.Account{ID: "card", Name: "Visa", OwnerID: "m1", Scope: domain.ScopeIndividual,
-		Class: domain.ClassLiability, Type: domain.TypeCreditCard, Currency: "USD", OpeningBalance: money.New(0, "USD"), BankLink: &link}); err != nil {
+		Class: domain.ClassLiability, Type: domain.TypeCreditCard, Currency: "USD", OpeningBalance: money.New(0, "USD"),
+		LiabilitySign: domain.LiabilityNegativeOwed, BankLink: &link}); err != nil {
 		t.Fatal(err)
 	}
 	return a
@@ -53,7 +56,7 @@ func monthFlow(t *testing.T, a *App) reports.PeriodFlow {
 func TestBankImportLinksACardPaymentAcrossTwoBanks(t *testing.T) {
 	a := cardBankApp(t)
 	mustApply(t, a, bankPayload("", bankRow("p-chk", "-250.00", 10, "posted", "CHASE CREDIT CRD AUTOPAY", "LOAN_PAYMENTS")))
-	res := mustApply(t, a, cardPayload(1, "p-card", "250.00", 11, "PAYMENT THANK YOU", "LOAN_PAYMENTS"))
+	res := mustApply(t, a, cardPayload(1, "p-card", "250.00", 11, "PAYMENT THANK YOU", ""))
 	if res.PaymentsLinked != 1 {
 		t.Fatalf("PaymentsLinked = %d, want 1", res.PaymentsLinked)
 	}
@@ -71,19 +74,16 @@ func TestBankImportLinksACardPaymentAcrossTwoBanks(t *testing.T) {
 
 func TestBankImportLinksPaymentsAlreadyInTheDatasetOnce(t *testing.T) {
 	a := cardBankApp(t)
-	card, _ := domain.AccountByID(a.Accounts(), "card")
 	for _, r := range []domain.Transaction{
 		{ID: "old-out", AccountID: "chk", Desc: "CARD PAYMENT", Amount: money.New(-9000, "USD"), Date: bankDay(2), Source: domain.TxnSourceBankFeed},
-		// A payment arriving on the card, booked in the card's own sign.
-		{ID: "old-in", AccountID: "card", Desc: "PAYMENT THANK YOU", Amount: money.New(9000*card.InflowSign(), "USD"), Date: bankDay(3), Source: domain.TxnSourceBankFeed},
+		{ID: "old-in", AccountID: "card", Desc: "PAYMENT THANK YOU", Amount: money.New(9000, "USD"), Date: bankDay(3), Source: domain.TxnSourceBankFeed},
 	} {
 		if err := a.PutTransaction(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	counted := monthFlow(t, a)
-	if counted.Income+counted.Expense <= 400 {
-		t.Fatalf("before the import the old payment counted nowhere: %+v", counted)
+	if got := monthFlow(t, a); got.Income != 9000 {
+		t.Fatalf("before the import income = %d, want the old payment counted (9000)", got.Income)
 	}
 	res := mustApply(t, a, bankChanges([]bankfeed.PlaidTransaction{bankRow("coffee", "-4.00", 8, "posted", "BEANERY", "")}))
 	if got := monthFlow(t, a); res.PaymentsLinked != 1 || got.Income != 0 || got.Expense != 400 {

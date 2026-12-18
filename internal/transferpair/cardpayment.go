@@ -26,15 +26,27 @@ import (
 //   - the amount and window For already requires, with exactly one candidate
 //     looking from EITHER side, so two payments of the same amount in a week
 //     are left for a person;
-//   - something that names the movement a payment: a payment phrase in either
-//     row, or the bank's own category (the caller's saysPayment).
+//   - something that names the movement a payment, read from the DEBT side: a
+//     payment phrase in the row arriving on the card, a descriptor naming the
+//     other account by its mask ("transfer from account ending in 8945", For's
+//     own evidence), or what the caller knows about either row (Evidence, the
+//     bank's own category).
 //
 // Without the last one, a refund on the card and an unrelated debit purchase of
-// the same amount a few days apart would look exactly like a payment.
+// the same amount a few days apart would look exactly like a payment. The
+// paying side's own descriptor is not enough: "payment" appears in bills and
+// person-to-person transfers ("ZELLE PAYMENT TO …") as often as in card
+// payments.
 
 // ReasonCardPayment: one leg pays a debt from an asset account, and a payment
 // phrase or the bank's category says so.
 const ReasonCardPayment Reason = "card-payment"
+
+// Evidence reports whether the caller knows t to be a payment beyond its
+// descriptor (the bank's category). debtSide says whether t is the row
+// arriving on the debt or the row leaving the paying account, since the same
+// category can mean more on one side than the other.
+type Evidence func(t domain.Transaction, debtSide bool) bool
 
 // paymentPhrases name a payment in a bank descriptor, in English and Spanish.
 // Matched as whole words on the lowercased text, so "pmt" does not match
@@ -59,9 +71,8 @@ func DescribesPayment(t domain.Transaction) bool {
 
 // CardPayment finds the other leg of a debt payment imported as two unlinked
 // rows, and reports false unless every condition above holds. leg may be either
-// side. saysPayment adds the caller's own evidence that a row is a payment (the
-// bank's category); a nil saysPayment relies on descriptors alone.
-func CardPayment(leg domain.Transaction, txns []domain.Transaction, accounts []domain.Account, saysPayment func(domain.Transaction) bool) (Match, bool) {
+// side. A nil evidence relies on the debt side's descriptor alone.
+func CardPayment(leg domain.Transaction, txns []domain.Transaction, accounts []domain.Account, evidence Evidence) (Match, bool) {
 	if !cardPaymentLeg(leg) {
 		return Match{Leg: leg}, false
 	}
@@ -80,10 +91,9 @@ func CardPayment(leg domain.Transaction, txns []domain.Transaction, accounts []d
 	if back.Partner.ID != leg.ID || len(back.Others) > 0 {
 		return m, false
 	}
-	payment := func(t domain.Transaction) bool {
-		return DescribesPayment(t) || (saysPayment != nil && saysPayment(t))
-	}
-	if !payment(leg) && !payment(m.Partner) {
+	said := DescribesPayment(debt) || m.Has(ReasonDescriptorNames) ||
+		(evidence != nil && (evidence(debt, true) || evidence(from, false)))
+	if !said {
 		return m, false
 	}
 	m.Reasons = append(m.Reasons, ReasonCardPayment)
