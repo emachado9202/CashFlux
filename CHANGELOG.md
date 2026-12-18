@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Fixed
 - Your Transactions filter (period, page size, sort and search) now stays on the device where you chose it. It used to travel with sync, so a computer showing every transaction on one page handed that to the phone, which then laid out the whole ledger at once and was closed by the system. Each device starts from this month's first page and remembers its own choice.
+- On a phone, a Transactions list showing every row ("All") is laid out with the height the rows really have. Each row there is a two-line card, about twice the height the list assumed, so the space reserved for the rows off screen did not match and the rows on screen could end up far from where you had scrolled. Computers, where rows fit, keep the list exactly as before.
 
 ## [3.1.0] - 2026-12-16
 

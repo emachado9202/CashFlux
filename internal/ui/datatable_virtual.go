@@ -6,7 +6,6 @@ package ui
 
 import (
 	"fmt"
-	"math"
 	"runtime/debug"
 	"strconv"
 	"syscall/js"
@@ -32,13 +31,6 @@ type VirtualSpec struct {
 	ColSpan   int                 // columns the spacer rows span (defaults to the table's column count)
 	RowAt     func(i int) ui.Node // builds the <tr> for row i — called only for the window
 	KeyAt     func(i int) any     // stable key for row i (for keyed reconciliation)
-}
-
-// vWindow is the currently-rendered row window: first visible row index + how many
-// rows fit the viewport. Stored in state and updated from the scroll handler.
-type vWindow struct {
-	first int
-	count int
 }
 
 // recoverVirtual contains a panic in a raw scroll/resize callback (which runs
@@ -145,6 +137,16 @@ func dtVirtualBody(vs VirtualSpec) ui.Node {
 	}
 
 	win := ui.UseState(vWindow{first: 0, count: 40})
+	// The height the rows really have once laid out (0 until measured). The
+	// declared height stays the starting guess, so a first paint needs no
+	// measurement.
+	measured := ui.UseState(0)
+	rowHeight := func() int {
+		if h := measured.Get(); h > 0 {
+			return h
+		}
+		return rowH
+	}
 
 	// Attach scroll (on the container) + resize (on the window) listeners; recompute
 	// which rows are near the viewport and store the window. fastEqual skips the state
@@ -156,26 +158,34 @@ func dtVirtualBody(vs VirtualSpec) ui.Node {
 		if !doc.Truthy() {
 			return nil
 		}
-		compute := func() {
+		compute := func(measure bool) {
 			defer recoverVirtual()
 			scroller := doc.Call("querySelector", scrollerSel)
 			tbody := doc.Call("querySelector", "tbody.dt-vbody")
 			if !scroller.Truthy() || !tbody.Truthy() {
 				return
 			}
+			// A layout can make rows taller than declared (a phone shows each
+			// ledger row as a two-line card), and spacers sized with the declared
+			// height leave the rows far from the scroll position. Measured on
+			// mount and resize only: re-averaging whichever rows scroll into the
+			// window would keep rescaling every spacer under the reader.
+			if measure {
+				rows := tbody.Call("querySelectorAll", "tr:not([aria-hidden])")
+				heights := make([]float64, rows.Length())
+				for i := range heights {
+					heights[i] = rows.Index(i).Call("getBoundingClientRect").Get("height").Float()
+				}
+				if h, adopt := measuredRowHeight(heights, rowH, rowHeight()); adopt {
+					measured.Set(h)
+				}
+			}
 			sTop := scroller.Call("getBoundingClientRect").Get("top").Float()
 			tTop := tbody.Call("getBoundingClientRect").Get("top").Float()
 			// How far the list's top has scrolled above the container's top edge. tbody.top
 			// is row 0's virtual position (the top spacer starts there), so this tracks the
 			// real scroll offset into the list and self-corrects against spacer math.
-			pixelsIn := sTop - tTop
-			if pixelsIn < 0 {
-				pixelsIn = 0
-			}
-			viewH := scroller.Get("clientHeight").Float()
-			first := int(pixelsIn) / rowH
-			count := int(math.Ceil(viewH/float64(rowH))) + 1
-			next := vWindow{first: first, count: count}
+			next := virtualWindowAt(sTop-tTop, scroller.Get("clientHeight").Float(), rowHeight())
 			if win.Get() != next {
 				win.Set(next)
 			}
@@ -183,37 +193,51 @@ func dtVirtualBody(vs VirtualSpec) ui.Node {
 		rafPending := false
 		var rafID js.Value
 		hasRAF := win2.Get("requestAnimationFrame").Type() == js.TypeFunction
+		measureNext := false
 		onFrame := js.FuncOf(func(js.Value, []js.Value) any {
 			rafPending = false
-			compute()
+			measure := measureNext
+			measureNext = false
+			compute(measure)
 			return nil
 		})
-		cb := js.FuncOf(func(js.Value, []js.Value) any {
+		schedule := func(measure bool) {
+			measureNext = measureNext || measure
 			if !hasRAF {
-				compute()
-				return nil
+				measure := measureNext
+				measureNext = false
+				compute(measure)
+				return
 			}
 			if !rafPending {
 				rafPending = true
 				rafID = win2.Call("requestAnimationFrame", onFrame)
 			}
+		}
+		onScroll := js.FuncOf(func(js.Value, []js.Value) any {
+			schedule(false)
+			return nil
+		})
+		onResize := js.FuncOf(func(js.Value, []js.Value) any {
+			schedule(true)
 			return nil
 		})
 		scroller := doc.Call("querySelector", scrollerSel)
 		if scroller.Truthy() {
-			scroller.Call("addEventListener", "scroll", cb, map[string]any{"passive": true})
+			scroller.Call("addEventListener", "scroll", onScroll, map[string]any{"passive": true})
 		}
-		win2.Call("addEventListener", "resize", cb)
-		compute() // initial window on mount
+		win2.Call("addEventListener", "resize", onResize)
+		compute(true) // initial window and row height on mount
 		return func() {
 			if rafPending && rafID.Truthy() && win2.Get("cancelAnimationFrame").Type() == js.TypeFunction {
 				win2.Call("cancelAnimationFrame", rafID)
 			}
 			if scroller.Truthy() {
-				scroller.Call("removeEventListener", "scroll", cb)
+				scroller.Call("removeEventListener", "scroll", onScroll)
 			}
-			win2.Call("removeEventListener", "resize", cb)
-			cb.Release()
+			win2.Call("removeEventListener", "resize", onResize)
+			onScroll.Release()
+			onResize.Release()
 			onFrame.Release()
 		}
 	}, scrollerSel)
@@ -238,8 +262,8 @@ func dtVirtualBody(vs VirtualSpec) ui.Node {
 		end = start
 	}
 
-	topH := start * rowH
-	botH := (total - end) * rowH
+	topH := start * rowHeight()
+	botH := (total - end) * rowHeight()
 	if botH < 0 {
 		botH = 0
 	}
