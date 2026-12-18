@@ -358,7 +358,8 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 		expected = e.newWorksetLocked(base, outbox, held)
 	}
 	var queued []store.RecordChange
-	heldChanged, stale := false, false
+	heldChanged := false
+	var stale []RecordKey
 	for _, c := range changes {
 		k := RecordKey{Table: c.Table, ID: c.ID}
 		if i, ok := heldIndex[k]; ok {
@@ -369,13 +370,13 @@ func (e *Engine) EnqueueRecords(changeID string, changes []store.RecordChange) e
 			continue
 		}
 		if expected != nil && !expected.sameOnThisDevice(k, expected.local(k), c.Before) {
-			stale = true
+			stale = append(stale, k)
 			continue
 		}
 		queued = append(queued, c)
 	}
-	if stale && !cursor.Untracked {
-		e.cfg.Logger.Info("v2 local change read before the last pull; comparing the store instead", "workspace", e.cfg.Scope.WorkspaceID)
+	if len(stale) > 0 && !cursor.Untracked {
+		e.cfg.Logger.Info("v2 local change read before the last pull; comparing the store instead", "workspace", e.cfg.Scope.WorkspaceID, "records", recordKeyList(stale))
 		cursor.Untracked = true
 		heldChanged = true // saves the cursor with the rest
 	}
@@ -876,7 +877,7 @@ func (e *Engine) pullOnceLocked(ctx context.Context, cursor *WorkspaceCursor) (i
 			return head, err
 		}
 		if n > 0 {
-			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n, "replaced", cursor.Replaced)
+			e.cfg.Logger.Info("v2 untracked local changes turned into commits", "workspace", e.cfg.Scope.WorkspaceID, "records", n, "replaced", cursor.Replaced, "keys", recordKeyList(w.captured))
 		}
 	}
 	for _, h := range w.heldList() {

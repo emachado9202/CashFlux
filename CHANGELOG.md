@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Changed
+- When sync finds a change this device made but has not sent, or one read before the latest download, the log now names which records they are (table and ID only, never their contents, at most eight per line). Two devices left open were rewriting one record to each other about every second, and the log only gave a count.
+
 ## [3.1.1] - 2026-12-18
 
 ### Fixed

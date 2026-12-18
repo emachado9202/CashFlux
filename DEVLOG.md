@@ -1,3 +1,11 @@
+## 2026-12-18 — Sync log names the records it captures
+
+With the owner's iPhone and Mac both open, the server's `change_log` showed the two devices committing a ~4 KB change in alternation every ~1.3s (seq 1187–1198 at 02:08 UTC on 2026-12-18, and again at 02:11–02:12). The phone's console showed the cycle: "untracked local changes turned into commits records=1", then "local change read before the last pull; comparing the store instead". So something on each device rewrites a record right after a pull lands, from a value read before it. The blobs are end-to-end encrypted, so the server cannot say which record.
+
+Both log lines now carry the record keys (`recordKeyList`: `table/id`, at most eight, then a count). Keys are appkv/settingskv names or opaque IDs, never values. `captureUntracked` collects them in `workset.captured`; the stale branch of the change hook collects its own. Table test for the formatting; syncengine tests pass.
+
+Tried to reproduce with two Playwright browsers on a new account (one at 390px), idle on Dashboard and on Transactions for 45s each: no loop. Whatever rewrites the record depends on the owner's data or features (bank links, bills, notifications). Next: release this and read the phone's console with both devices open.
+
 ## 2026-12-18 — Release v3.1.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.0 to 3.1.1, and the CHANGELOG's Unreleased section becomes [3.1.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

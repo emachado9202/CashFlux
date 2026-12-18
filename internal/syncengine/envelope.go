@@ -39,6 +39,26 @@ type RecordKey struct {
 // String formats the key for deterministic sorting and diagnostics.
 func (k RecordKey) String() string { return k.Table + "/" + k.ID }
 
+// recordKeyListLimit caps how many keys one log line names.
+const recordKeyListLimit = 8
+
+// recordKeyList names records for a log line: table and ID only, never a
+// value, so a log stays safe to share. Past the limit it gives the count left.
+func recordKeyList(keys []RecordKey) string {
+	var b strings.Builder
+	for i, k := range keys {
+		if i == recordKeyListLimit {
+			fmt.Fprintf(&b, " and %d more", len(keys)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(k.String())
+	}
+	return b.String()
+}
+
 // ChangeBatch is the decrypted payload carried inside one v2 BlobChange.Blob.
 // Every batch is encrypted client-side before leaving the browser; the server
 // only stores opaque ciphertext and assigns a monotonic gap-free sequence.

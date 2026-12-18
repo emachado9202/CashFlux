@@ -57,8 +57,11 @@ type workset struct {
 	now          func() time.Time
 	newID        func() string
 	localize     func(key RecordKey, incoming, local json.RawMessage) (json.RawMessage, error)
-	autoResolve  func(h HeldConflict) (syncconflict.Resolution, bool)
-	changedHeld  bool
+	// captured lists the records captureUntracked found changed on this
+	// device, for the log line that reports them.
+	captured    []RecordKey
+	autoResolve func(h HeldConflict) (syncconflict.Resolution, bool)
+	changedHeld bool
 }
 
 func newWorkset(base *BaseCopy, outbox []OutboxEntry, held []HeldConflict, tmpl OutboxEntry, now func() time.Time, newID func() string) *workset {
@@ -710,6 +713,7 @@ func (w *workset) captureUntracked(actual []store.RecordRow, replaced bool) (int
 			continue
 		}
 		n++
+		w.captured = append(w.captured, k)
 		if replaced && have[k] == nil {
 			if err := w.holdImpliedDelete(k); err != nil {
 				return n, err
