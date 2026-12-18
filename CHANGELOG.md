@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.1.2] - 2026-12-18
+
 ### Added
 - A browser test leaves two devices signed in to one account open on Dashboard and on Transactions, and fails if either keeps sending changes once they are in step.
 

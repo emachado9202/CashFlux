@@ -1,3 +1,7 @@
+## 2026-12-18 — Release v3.1.2
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.1 to 3.1.2, and the CHANGELOG's Unreleased section becomes [3.1.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-18 — Test: idle devices settle
 
 `e2e/regression/idle_devices_settle.spec.mjs` signs two Playwright browsers (one at 390×844) in to a new account, waits for both to sync, then leaves them 30s on `/` and 30s on `/transactions` and fails on any "turned into commits" or "read before the last pull" line. It passes today (1.8 min locally); it does not reproduce the owner's loop, which needs their data, but it keeps the plain case from regressing.
