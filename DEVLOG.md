@@ -1,3 +1,7 @@
+## 2026-12-18 — Release v3.1.1
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.0 to 3.1.1, and the CHANGELOG's Unreleased section becomes [3.1.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-17 — No ledger entrance animation on phones
 
 The JetsamEvent named `backboardd`, not the page, so the memory went to compositing. At 390px with page size "All", `getComputedStyle` showed the ledger tile (`.w[data-widget="txn-table"]`, 281,654px tall) holding `transform: matrix(1, 0, 0, 1, 0, 0)` at rest: `wonder-bento-enter` uses `animation-fill-mode: forwards` (kept on purpose so a dropped animation leaves tiles visible), and the filled transform keeps the tile a compositing layer of its full height. `#cf-page-view` (282,452px) also plays `wonder-page-enter` with a transform when the screen opens. At the iPhone's 3x scale a layer that size is gigabytes if the compositor backs it in full.
