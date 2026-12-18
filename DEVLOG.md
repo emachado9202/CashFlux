@@ -1,3 +1,7 @@
+## 2026-12-18 — Release v3.2.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.3 to 3.2.0, and the CHANGELOG's Unreleased section becomes [3.2.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-18 — Fix: bank sync links card payments as transfers
 
 `ApplyBankPayload` now calls `linkBankPayments` after planning every account and before the row workflows.

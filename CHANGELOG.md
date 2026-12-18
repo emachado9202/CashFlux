@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-18
+
 ### Fixed
 - Credit-card and loan payments from a linked bank no longer count as income or spending for the month. When a bank sync brings in either side of a payment, the app joins it to the other side as one transfer between your accounts, even when the card and the paying account are at different banks. The first sync after this update also checks the payments you already have, once. A payment you unlinked yourself is left as you set it.
 
