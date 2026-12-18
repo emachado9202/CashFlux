@@ -1,3 +1,7 @@
+## 2026-12-18 — Release v3.1.3
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.2 to 3.1.3, and the CHANGELOG's Unreleased section becomes [3.1.3]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-18 — Fix: the live digest no longer answers another device's stamp
 
 With v3.1.2's key logging, the owner's Safari console named the record: `settingskv/cashflux:smart-settings`, captured every ~2.5s on the phone, each time right after a pull ("read before the last pull").
