@@ -49,7 +49,8 @@ import (
 //     These are scoped to this device/authenticator and must not travel in a shared blob.
 //   - Sync identity/transport — "cashflux:sync-device-id/status/queue". Per-device
 //     transport bookkeeping, not user content; sharing it across clients is meaningless.
-//   - Device presentation — budget density and rail collapse choices. Independent,
+//   - Device presentation — budget density, rail collapse and the Transactions
+//     filter (period, page size, sort), which suits one screen size. Independent,
 //     encrypted records with frozen server/account/workspace keys; a chrome click
 //     does not mutate, export or sync the household dataset.
 //
@@ -83,8 +84,13 @@ func kvGet(key string) string {
 }
 
 // kvSet persists key→val into SQLite. Before the store is ready (very early boot)
-// it falls back to the browser store; the next read migrates it in.
+// it falls back to the browser store; the next read migrates it in. A chrome
+// preference goes to this device's own store instead, like kvGet reads it.
 func kvSet(key, val string) {
+	if isChromePreference(key) {
+		chromePreferenceSet(key, val)
+		return
+	}
 	if app := appstate.Default; app != nil {
 		_ = app.SetKV(key, val)
 		return
@@ -93,6 +99,10 @@ func kvSet(key, val string) {
 }
 
 func kvDelete(key string) {
+	if isChromePreference(key) {
+		chromePreferenceSet(key, "")
+		return
+	}
 	if app := appstate.Default; app != nil {
 		_ = app.DeleteKV(key)
 	}
@@ -224,7 +234,17 @@ func SettingKVSetDeferred(key, val string) {
 // include the page's frozen server/account/workspace tuple even in legacy profiles
 // whose physical IndexedDB database is shared by several accounts.
 func isChromePreference(key string) bool {
-	return key == budgetDensityStoreID || key == "cashflux:rail-collapsed" || key == "cashflux:rail-tool-groups"
+	return key == budgetDensityStoreID || key == "cashflux:rail-collapsed" || key == "cashflux:rail-tool-groups" ||
+		key == txFilterStoreID
+}
+
+// readsLegacyCopy reports whether a chrome preference without its own saved
+// value falls back to the copy it once kept in the dataset. The Transactions
+// filter does not: that copy synced between devices, so a phone took the
+// computer's "All" page size and laid out the whole ledger at once. A device
+// with no filter of its own starts from this month's first page.
+func readsLegacyCopy(key string) bool {
+	return key != txFilterStoreID
 }
 
 type chromePreference struct {
@@ -261,6 +281,9 @@ func chromePreferenceGet(key string) string {
 	}
 	if v, ok := browserstore.Get(storageKey); ok {
 		return v
+	}
+	if !readsLegacyCopy(key) {
+		return ""
 	}
 	// Read old dataset preferences without mutating SQL during render. Keep the
 	// source intact until an explicit choice supersedes it in the scoped store.

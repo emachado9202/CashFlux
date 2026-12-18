@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/appstate"
+	"github.com/monstercameron/CashFlux/internal/browserstore"
 	"github.com/monstercameron/CashFlux/internal/txnfilter"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/state"
@@ -27,7 +28,39 @@ func txFilterInitialApp(t *testing.T) *appstate.App {
 	previous := appstate.Default
 	appstate.Default = app
 	t.Cleanup(func() { appstate.Default = previous; _ = app.Store().Close() })
+	isolateDevicePreferences(t)
 	return app
+}
+
+// isolateDevicePreferences gives a test its own device preference store, so
+// the filter written in one test never reaches another.
+func isolateDevicePreferences(t *testing.T) {
+	t.Helper()
+	priorPreferences := chromePreferences
+	priorScope, priorScopeApp := chromeScope, chromeScopeApp
+	chromePreferences = make(map[string]*chromePreference)
+	chromeScope, chromeScopeApp = "", nil
+	t.Cleanup(func() {
+		chromePreferences = priorPreferences
+		chromeScope, chromeScopeApp = priorScope, priorScopeApp
+	})
+}
+
+// openTxFilterWorkspace makes id the active workspace for the device store's
+// key, as a workspace switch does before the runtime reloads.
+func openTxFilterWorkspace(t *testing.T, app *appstate.App, id string) {
+	t.Helper()
+	const key = "cashflux:workspaces"
+	previous, had := browserstore.Get(key)
+	browserstore.Set(key, `{"activeId":"`+id+`"}`)
+	t.Cleanup(func() {
+		browserstore.Remove(key)
+		if had {
+			browserstore.Set(key, previous)
+		}
+	})
+	appstate.Default = app
+	chromeScope, chromeScopeApp = "", nil
 }
 
 type txFilterInitialReaderProps struct {
@@ -116,9 +149,7 @@ func TestTxFilterInitialLoadPreservesMigrationAndInvalidDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.SetKV(txFilterStoreID, string(raw)); err != nil {
-		t.Fatal(err)
-	}
+	kvSet(txFilterStoreID, string(raw))
 	f := render.New(t, render.WithQueuedScheduler())
 	loads := 0
 	var atom state.Atom[TxFilter]
@@ -150,9 +181,7 @@ func TestTxFilterInitialLoadPreservesMigrationAndInvalidDefaults(t *testing.T) {
 	}
 	f.Cleanup()
 	for _, raw := range []string{"", "{invalid"} {
-		if err := app.SetKV(txFilterStoreID, raw); err != nil {
-			t.Fatal(err)
-		}
+		kvSet(txFilterStoreID, raw)
 		f := render.New(t)
 		f.Render(ui.CreateElement(func() ui.Node { atom = UseTxFilter(); return P(atom.Get().Text) }))
 		if atom.Get() != defaultTxFilterAt(time.Now()) {
@@ -171,24 +200,24 @@ func TestTxFilterInitialLoadUsesFreshRuntimeWorkspaceAndRollingDates(t *testing.
 	}
 	defer second.Store().Close()
 	for _, tc := range []struct {
-		app  *appstate.App
-		text string
-	}{{first, "First household"}, {second, "Second household"}} {
-		appstate.Default = tc.app
+		app       *appstate.App
+		workspace string
+		text      string
+	}{{first, "first", "First household"}, {second, "second", "Second household"}} {
+		openTxFilterWorkspace(t, tc.app, tc.workspace)
 		// Stale absolute dates with a rolling preset must resolve at mount time.
 		raw, err := json.Marshal(TxFilter{Text: tc.text, PeriodPreset: txnfilter.PeriodThisMonth, From: "1999-01-01", To: "1999-01-31", Sort: "payee", Dir: txnfilter.Asc})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := tc.app.SetKV(txFilterStoreID, string(raw)); err != nil {
-			t.Fatal(err)
-		}
+		kvSet(txFilterStoreID, string(raw))
 	}
 	for _, tc := range []struct {
-		app  *appstate.App
-		text string
-	}{{first, "First household"}, {second, "Second household"}, {first, "First household"}} {
-		appstate.Default = tc.app
+		app       *appstate.App
+		workspace string
+		text      string
+	}{{first, "first", "First household"}, {second, "second", "Second household"}, {first, "first", "First household"}} {
+		openTxFilterWorkspace(t, tc.app, tc.workspace)
 		f := render.New(t)
 		loads := 0
 		var got TxFilter

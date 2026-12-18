@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Your Transactions filter (period, page size, sort and search) now stays on the device where you chose it. It used to travel with sync, so a computer showing every transaction on one page handed that to the phone, which then laid out the whole ledger at once and was closed by the system. Each device starts from this month's first page and remembers its own choice.
+
 ## [3.1.0] - 2026-12-16
 
 ### Added

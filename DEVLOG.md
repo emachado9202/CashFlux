@@ -1,3 +1,13 @@
+## 2026-12-17 — Transactions filter stays on each device
+
+The owner's iPhone (installed app) closed as soon as Transactions opened; the Mac opened it fine with the same 2,321 transactions. A JetsamEvent report showed iOS killing `backboardd`, the process that composites the screen, at 3,542 MB (its per-process limit), while the page itself held 1.1 GB. Reproduced at a 390px viewport with the sample data (2,811 rows): with page size "All" the ledger takes the windowed body, which sizes its spacers at a fixed 52px per row, but phone rows are two-line cards of about 92px, so the page grows to about 149,000px. The bento tile keeps its entrance animation filled, and both it and the page are animated when the screen opens.
+
+The page size reached the phone through sync. `cashflux:tx-filter` lives in `appkv`, which every device replicates, so the Mac's choice became the freshly installed phone's. It is now a device presentation preference, like budget density and the rail's collapse state: `kvSet`, `kvGet` and `kvDelete` route it to the encrypted, workspace-scoped device store. Unlike those two, it does not fall back to the dataset copy, because that copy may be another device's; a device without its own filter starts from this month's first page. The old `appkv` row is left alone: deleting it would sync a removal for no benefit. `kvSet` never routed chrome preferences before (only the settings helpers did); it does now.
+
+The tx-filter wasm tests seeded the filter through `app.SetKV`; they now use the device store and an isolated preference map, and the workspace test switches the registry's active workspace as a real switch does. A new test checks that a synced copy is ignored and that a write does not reach the dataset. uistate, screens and app wasm tests match `main` (the app package's `TestENC35LiveSessionBoundaries` fails on both).
+
+Two more fixes follow separately: the windowed ledger will measure its rows instead of assuming 52px, and the phone ledger loses its entrance animation.
+
 ## 2026-12-16 — Release v3.1.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.0.1 to 3.1.0, and the CHANGELOG's Unreleased section becomes [3.1.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
