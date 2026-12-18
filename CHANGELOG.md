@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- A browser test leaves two devices signed in to one account open on Dashboard and on Transactions, and fails if either keeps sending changes once they are in step.
+
 ### Changed
 - When sync finds a change this device made but has not sent, or one read before the latest download, the log now names which records they are (table and ID only, never their contents, at most eight per line). Two devices left open were rewriting one record to each other about every second, and the log only gave a count.
 

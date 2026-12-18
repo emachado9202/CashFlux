@@ -1,3 +1,7 @@
+## 2026-12-18 — Test: idle devices settle
+
+`e2e/regression/idle_devices_settle.spec.mjs` signs two Playwright browsers (one at 390×844) in to a new account, waits for both to sync, then leaves them 30s on `/` and 30s on `/transactions` and fails on any "turned into commits" or "read before the last pull" line. It passes today (1.8 min locally); it does not reproduce the owner's loop, which needs their data, but it keeps the plain case from regressing.
+
 ## 2026-12-18 — Sync log names the records it captures
 
 With the owner's iPhone and Mac both open, the server's `change_log` showed the two devices committing a ~4 KB change in alternation every ~1.3s (seq 1187–1198 at 02:08 UTC on 2026-12-18, and again at 02:11–02:12). The phone's console showed the cycle: "untracked local changes turned into commits records=1", then "local change read before the last pull; comparing the store instead". So something on each device rewrites a record right after a pull lands, from a value read before it. The blobs are end-to-end encrypted, so the server cannot say which record.
