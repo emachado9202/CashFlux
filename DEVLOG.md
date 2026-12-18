@@ -1,3 +1,24 @@
+## 2026-12-18 — Fix: bank sync links card payments as transfers
+
+`ApplyBankPayload` now calls `linkBankPayments` after planning every account and before the row workflows.
+
+The ledger it searches is the dataset as it will be after this item: stored rows minus removals, plus updates (`bankWrite` now tracks `wrote`/`removed`), plus the new rows. It starts from:
+- the rows the item brought, both added and reissued pending rows;
+- on the dataset's first run only, every bank-feed row already stored.
+
+`appkv` `cashflux:bankfeed:payments-linked` marks that the history was searched, and it is written in the same commit. After that only new rows are subjects, so a pair someone unlinked by editing a row (which does not set `Reviewed`) is not re-linked by the next sync.
+
+The other leg can be anywhere in the ledger, because the card and the checking account usually come from different enrollments in different items. Plaid's primary category (`LOAN_PAYMENTS`, `TRANSFER_IN`, `TRANSFER_OUT`) counts as payment evidence for this item's rows, since the hint is not stored.
+
+Everything is derived from the item and the dataset, so two devices write the same records, and applying an item again changes nothing (test). Other tests cover:
+- linking across two banks;
+- the one-time history pass, and an edit-unlink surviving the next item;
+- a reviewed row left alone.
+
+`BankImportResult.PaymentsLinked` is logged.
+
+Limitation: a payment whose paying account is not linked to the bank, or not in CashFlux, has no other leg. It still counts until someone uses Transactions → "Link transfers".
+
 ## 2026-12-18 — Card payments imported as two rows: the matcher
 
 Owner report: card payments counted as income for the month. Plaid sends a card payment as two rows: a `LOAN_PAYMENTS` debit on checking and a credit on the card. The bank feed filed both as ordinary rows (`IsTransfer()` false), so the card side counted as income or spending, depending on the card's liability sign. Every aggregator (`reports.IncomeVsExpense`, cash flow, budgets) already drops `IsTransfer()`, so linking the legs is the whole fix.

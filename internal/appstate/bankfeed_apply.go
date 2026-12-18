@@ -60,6 +60,10 @@ type BankImportResult struct {
 	// more than the row itself (dataset-wide figures, or a task that resolves
 	// itself) and so did not run on bank rows.
 	WorkflowsNotRun int
+	// PaymentsLinked counts debt payments, imported as a row leaving one
+	// account and a row arriving on the card or loan, that were linked as one
+	// transfer so neither counts as income or spending.
+	PaymentsLinked int
 }
 
 // Added is the number of new bank rows across accounts.
@@ -106,19 +110,21 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 	}
 	plan := bankfeed.PlanPayload(p, accounts, txns)
 	result.Unlinked = plan.Unlinked
-	stored, err := a.storedRecords("accounts", "transactions")
+	stored, err := a.storedRecords("accounts", "transactions", "appkv")
 	if err != nil {
 		return result, err
 	}
 	workflows, notRun := bankRowWorkflows(a.Workflows())
 	result.WorkflowsNotRun = notRun
-	w := bankWrite{stored: stored, used: make(map[string]bool, len(txns))}
+	w := bankWrite{stored: stored, used: make(map[string]bool, len(txns)),
+		wrote: map[string]domain.Transaction{}, removed: map[string]bool{}}
 	for _, t := range txns {
 		w.used[t.ID] = true
 	}
 	categories := a.Categories()
 	var added []domain.Transaction
 	var addedTo []int
+	hints := map[string]string{}
 	for i, ap := range plan.Accounts {
 		ai := BankAccountImport{AccountID: ap.Account.ID, ExternalAccountID: ap.Account.BankLink.ExternalAccountID,
 			Skipped: ap.Skipped, KeptForReview: len(ap.Plan.Keep)}
@@ -160,6 +166,7 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 			if strings.TrimSpace(next.CategoryID) == "" {
 				next = a.categorizeBankRow(next, r.New.CategoryHint, categories)
 			}
+			hints[next.ID] = r.New.CategoryHint
 			if err := w.remove(r.Old); err != nil {
 				return result, err
 			}
@@ -178,6 +185,7 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 			}
 			w.used[next.ID] = true
 			next = a.categorizeBankRow(next, m.CategoryHint, categories)
+			hints[next.ID] = m.CategoryHint
 			added = append(added, next)
 			addedTo = append(addedTo, i)
 			post[next.ID] = next
@@ -187,6 +195,9 @@ func (a *App) ApplyBankPayload(p bankfeed.InboxPayload) (BankImportResult, error
 			return result, err
 		}
 		result.Accounts = append(result.Accounts, ai)
+	}
+	if err := linkBankPayments(&w, accounts, txns, added, hints, &result); err != nil {
+		return result, err
 	}
 	var effects importEffects
 	if len(added) > 0 {
@@ -324,6 +335,10 @@ type bankWrite struct {
 	stored  map[string]map[string]json.RawMessage
 	used    map[string]bool
 	changes []store.RecordChange
+	// wrote and removed are the transactions this import has written and
+	// deleted so far, by id, so a later step sees the ledger as it will be.
+	wrote   map[string]domain.Transaction
+	removed map[string]bool
 }
 
 func (w *bankWrite) change(table, id string, after any) error {
@@ -342,10 +357,14 @@ func (w *bankWrite) change(table, id string, after any) error {
 func (w *bankWrite) put(t domain.Transaction) error {
 	t.NormalizeOwners()
 	w.used[t.ID] = true
+	w.wrote[t.ID] = t
+	delete(w.removed, t.ID)
 	return w.change("transactions", t.ID, t)
 }
 
 func (w *bankWrite) remove(t domain.Transaction) error {
+	delete(w.wrote, t.ID)
+	w.removed[t.ID] = true
 	return w.change("transactions", t.ID, nil)
 }
 
@@ -364,5 +383,5 @@ func (a *App) logBankImport(r BankImportResult) {
 	a.log.Info("bank import applied", "enrollment", r.EnrollmentID, "accounts", len(r.Accounts),
 		"added", r.Added(), "categorized", r.Categorized(), "updated", updated, "removed", removed,
 		"keptForReview", kept, "duplicatesRemoved", duplicates, "skipped", skipped, "anchored", anchored,
-		"unlinked", len(r.Unlinked), "workflowsNotRun", r.WorkflowsNotRun)
+		"unlinked", len(r.Unlinked), "workflowsNotRun", r.WorkflowsNotRun, "paymentsLinked", r.PaymentsLinked)
 }

@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Credit-card and loan payments from a linked bank no longer count as income or spending for the month. When a bank sync brings in either side of a payment, the app joins it to the other side as one transfer between your accounts, even when the card and the paying account are at different banks. The first sync after this update also checks the payments you already have, once. A payment you unlinked yourself is left as you set it.
+
 ### Added
 - The app can now recognise a credit-card or loan payment that a bank sent as two separate rows: money leaving your checking account and money arriving on the card. It treats them as one payment only when four things hold. The money arrives on the debt from one of your own accounts. The amounts match exactly, within four days. There is only one possible match looking from either side. A word like "payment", "autopay" or "pago", or the bank's own category, says it is a payment.
 
