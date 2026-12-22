@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-22
+
 ### Fixed
 - On an iPhone the app no longer closes when you open an account's transactions from Accounts. A phone now skips the entrance animations, the scroll-reveal effect and the page cross-fade on every page, not only on Transactions. Those effects kept whole pages in graphics memory, and a long page such as Accounts with a few dozen accounts used more than iOS allows. Wider screens keep the animations.
 

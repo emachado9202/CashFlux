@@ -1,3 +1,7 @@
+## 2026-12-22 — Release v3.2.1
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.2.0 to 3.2.1, and the CHANGELOG's Unreleased section becomes [3.2.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-21 — Fix: no page-tall layers on a phone, on any page
 
 Owner report: on the iPhone, Accounts → an account's "transactions" closed the installed app. v3.1.1 had fixed the same symptom for Transactions only (`.bento-ledger`).
