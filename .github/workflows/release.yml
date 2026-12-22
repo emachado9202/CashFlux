@@ -1,15 +1,22 @@
-# Build the CashFlux server image, publish it to ghcr.io, and tell the droplet
-# to pick it up.
+# Check the tagged commit, build the CashFlux server image, publish it to
+# ghcr.io, and tell the droplet to look.
 #
-# Build and notify live in ONE workflow on purpose. A `workflow_run` trigger
-# would be the tidier split, but pushes made with GITHUB_TOKEN do not trigger
-# further workflows, so a deploy chain waiting on one waits forever.
+# Three jobs, so each holds only what it needs:
+#   verify   read-only: is this commit fit to release?
+#   publish  may write packages; never sees the deploy hook secret
+#   notify   holds the hook secret; no token permissions, no third-party code
 #
-# The droplet is never given a tag to trust. This workflow only POSTs "something
-# new may exist" to a webhook; the box then decides for itself which tag to move
-# to, verifies the image is really published, and gates the rollout on the
-# container reporting healthy. That is why a compromised Actions run cannot
-# deploy an arbitrary image.
+# They live in ONE workflow on purpose. A `workflow_run` trigger would be the
+# tidier split, but pushes made with GITHUB_TOKEN do not trigger further
+# workflows, so a deploy chain waiting on one waits forever.
+#
+# What this file can and cannot protect. GitHub reads the workflow from the
+# tagged commit, so whoever can push a tag can also push a commit whose
+# release.yml has no checks at all, and whoever can write the package can
+# replace the image behind a tag. The checks below catch mistakes and contain a
+# hijacked action or dependency; they do not stop a stolen GitHub account or
+# token. Only the droplet can do that, with a check anchored in a key GitHub
+# does not hold; see deploy/droplet/README.md.
 name: Release image
 
 on:
@@ -18,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: "Type 'yes' to build and publish from the current ref"
+        description: "Type 'yes' to build a sha- test image from the current ref (never deployed)"
         required: true
         default: "no"
 
@@ -26,18 +33,88 @@ concurrency:
   group: release-image
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
+  verify:
+    name: Verify the commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.event_name == 'push' || inputs.confirm == 'yes'
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The ancestry check needs the history of main.
+          fetch-depth: 0
+
+      - name: Tag is on main and matches version.go
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # tools/release.sh pushes main and the tag together, so main is
+          # fetched again here instead of trusting what the checkout saw.
+          git fetch --quiet --no-tags origin '+refs/heads/main:refs/remotes/origin/main'
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} (${GITHUB_SHA}) is not on main; releases are cut from main"
+            exit 1
+          fi
+          # The version baked into the binary must match the tag being published,
+          # or "what is running?" gets two different answers.
+          FILE_VERSION="$(sed -n 's/.*Version = "\(.*\)".*/\1/p' internal/version/version.go)"
+          if [[ "v${FILE_VERSION}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match internal/version/version.go (${FILE_VERSION})"
+            exit 1
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # No shared cache in the release chain; see the build step below.
+          cache: false
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+      # The packages that guard money, secrets and other people's data. The full
+      # suite is CI's job; this gate must not depend on CI, which a fork may
+      # have switched off.
+      - name: Test the security-relevant packages
+        run: >-
+          go test
+          ./internal/plaid ./internal/bankfeed ./internal/webpush
+          ./internal/atrest ./internal/cryptobox
+          ./internal/syncengine ./internal/syncmerge ./internal/sharing
+          ./internal/store ./internal/toolperm
+
+      # On its own, and with one retry. Its rate-limit tests make up to 35
+      # attempts, each hashing a password, and expect them to fall inside the
+      # limiter's one-minute window. That takes seconds on an idle machine, but
+      # on a starved runner the window rolls over and the limit is never
+      # reached. Running alone leaves the package the whole CPU; a real
+      # regression fails both times.
+      - name: Test the server
+        shell: bash
+        run: |
+          go test ./internal/server && exit 0
+          echo "::warning::internal/server failed once; retrying in case the runner was starved"
+          go test -count=1 ./internal/server
+
   publish:
     name: Build and publish
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.confirm == 'yes'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,22 +130,20 @@ jobs:
           # its own registry and never to the upstream author's. GHCR names must
           # be lowercase.
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cashflux"
-          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          echo "sha_tag=${SHA_TAG}" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/}"
-          else
-            VERSION="${SHA_TAG}"
+          # Only a tag push publishes a version. A manual run gets the sha- tag
+          # alone, even when started from a tag, so it cannot replace a release.
+          VERSION="${SHA_TAG}"
+          TAGS="${IMAGE}:${SHA_TAG}"
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+            TAGS="${IMAGE}:${VERSION},${TAGS}"
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          # The version baked into the binary must match the tag being published,
-          # or "what is running?" gets two different answers.
-          FILE_VERSION="$(sed -n 's/.*Version = "\(.*\)".*/\1/p' internal/version/version.go)"
-          if [[ "${GITHUB_REF}" == refs/tags/v* && "v${FILE_VERSION}" != "${VERSION}" ]]; then
-            echo "::error::tag ${VERSION} does not match internal/version/version.go (${FILE_VERSION})"
-            exit 1
-          fi
+          {
+            echo "image=${IMAGE}"
+            echo "version=${VERSION}"
+            echo "tags=${TAGS}"
+            echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -79,7 +154,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # No cache-from on purpose. The Actions cache of the default branch is
+      # readable here and writable by any workflow on main, so a poisoned layer
+      # would end up inside an otherwise honest release.
       - name: Build and push
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -89,37 +168,42 @@ jobs:
           # (builder's arch) is only correct by accident on a GitHub runner.
           platforms: linux/amd64
           push: true
+          # Without attestations the tag points at one plain manifest instead of
+          # an index, so the digest reported here is the one the droplet reads.
           provenance: false
-          tags: |
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha_tag }}
+          tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
-      # Notify only. No tag, no command and no payload the box will act on — the
-      # secret proves the request came from here, and the box decides the rest.
-      #
-      # The hook URL comes from the CASHFLUX_DEPLOY_HOOK_URL repository variable,
-      # never from this file, so a fork cannot send its secret to someone else's
-      # server by accident.
-      #
-      # Skipped rather than failed when the URL or secret is absent, so publishing
-      # still works before the hook is wired up; the droplet's daily fallback timer
-      # picks the release up within a day either way.
+  # Notify only. No tag, no command and no payload the box will act on: the
+  # secret proves the request came from here, and the box decides the rest.
+  #
+  # The hook URL is a secret, not a variable: GitHub prints a step's environment
+  # in the log, these logs are public, and only secrets are masked. It is never
+  # in this file, so a fork cannot call someone else's server by accident.
+  #
+  # Skipped rather than failed when the URL or secret is absent, so publishing
+  # still works before the hook is wired up; the droplet's daily fallback timer
+  # picks the release up within a day either way.
+  notify:
+    name: Ask the droplet to check
+    needs: publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
       - name: Trigger droplet deploy
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           HOOK_SECRET: ${{ secrets.CASHFLUX_DEPLOY_HOOK_SECRET }}
-          HOOK_URL: ${{ vars.CASHFLUX_DEPLOY_HOOK_URL }}
+          HOOK_URL: ${{ secrets.CASHFLUX_DEPLOY_HOOK_URL }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ -z "${HOOK_URL}" || -z "${HOOK_SECRET}" ]]; then
-            echo "::warning::CASHFLUX_DEPLOY_HOOK_URL variable or CASHFLUX_DEPLOY_HOOK_SECRET secret is not set — skipping the deploy hook."
+            echo "::warning::the CASHFLUX_DEPLOY_HOOK_URL or CASHFLUX_DEPLOY_HOOK_SECRET secret is not set; skipping the deploy hook."
             echo "The droplet's fallback timer will pick this release up within a day."
             exit 0
           fi
@@ -127,14 +211,17 @@ jobs:
             echo "::error::CASHFLUX_DEPLOY_HOOK_URL must be an https:// URL"
             exit 1
           fi
-          code="$(curl -sS -o /dev/stderr -w '%{http_code}' -X POST \
+          # Print only curl's exit status and the HTTP code: its error text and
+          # the response body can name the host.
+          rc=0
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
             -H "X-Cashflux-Deploy-Token: ${HOOK_SECRET}" \
             --max-time 30 \
-            "${HOOK_URL}" || true)"
-          echo "deploy hook responded ${code}"
+            "${HOOK_URL}" 2>/dev/null)" || rc=$?
+          echo "deploy hook responded ${code} (curl exit ${rc})"
           # 2xx means accepted. The rollout itself is gated on the box, so this
           # step must not claim success for the DEPLOY, only for the request.
           case "${code}" in
-            2*) echo "Deploy requested. Health gating happens on the droplet." ;;
-            *)  echo "::error::deploy hook rejected the request (${code})"; exit 1 ;;
+            2*) echo "Deploy requested. Verification and health gating happen on the droplet." ;;
+            *)  echo "::error::deploy hook rejected the request (HTTP ${code}, curl exit ${rc})"; exit 1 ;;
           esac
