@@ -1,3 +1,7 @@
+## 2026-12-22 — Release v3.3.1
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.3.0 to 3.3.1, and the CHANGELOG's Unreleased section becomes [3.3.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-22 — Push row: say when sync is off
 
 The owner's iPhone showed "Sign in and sync this household with a server…" and no switch, while signed in. The server log agreed: the phone refreshed its session and then made no sync call for 13 minutes. Sync was turned off on the device (Settings → Cloud). What turned it off is not established: the phone was syncing on v3.1.2. Turning it on fixed it: the phone subscribed, the server sent the test and Apple accepted it. This is the first real-device delivery of a push.
