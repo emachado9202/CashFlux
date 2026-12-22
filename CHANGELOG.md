@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Amounts from an Excel file are read as Excel shows them. A value stored as 42.369999999999997 no longer makes its line disappear, and a damaged file no longer crashes the import.
+
 ## [3.4.0] - 2026-12-23
 
 ### Security
