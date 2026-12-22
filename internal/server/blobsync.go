@@ -241,6 +241,9 @@ func (s *BlobSyncService) AppendChanges(ctx context.Context, req backendrpc.Appe
 	if req.ExpectedHead < 0 {
 		return backendrpc.AppendChangesResponse{}, status.Error(codes.InvalidArgument, "expected head must not be negative")
 	}
+	if err := checkClientProtocol(req.ClientProtocol); err != nil {
+		return backendrpc.AppendChangesResponse{}, err
+	}
 	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, true)
 	if err != nil {
 		return backendrpc.AppendChangesResponse{}, err
@@ -283,6 +286,9 @@ func (s *BlobSyncService) ListChanges(ctx context.Context, req backendrpc.ListCh
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" || req.Since < 0 {
 		return backendrpc.ListChangesResponse{}, status.Error(codes.InvalidArgument, "workspace and non-negative cursor are required")
+	}
+	if err := checkClientProtocol(req.ClientProtocol); err != nil {
+		return backendrpc.ListChangesResponse{}, err
 	}
 	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, ws, false)
 	if err != nil {
@@ -349,6 +355,9 @@ func (s *BlobSyncService) PutSnapshot(ctx context.Context, req backendrpc.PutSna
 	}
 	if int64(len(req.Blob)) > max {
 		return backendrpc.PutSnapshotResponse{}, status.Error(codes.ResourceExhausted, "snapshot exceeds configured size limit")
+	}
+	if err := checkClientProtocol(req.ClientProtocol); err != nil {
+		return backendrpc.PutSnapshotResponse{}, err
 	}
 	owner, err := resolveWorkspaceScope(ctx, s.cfg, s.store, u.ID, req.Owner, strings.TrimSpace(req.Workspace), true)
 	if err != nil {
@@ -588,6 +597,9 @@ func mapBlobSyncError(err error) error {
 	}
 	if errors.Is(err, errClientUpgradeRequired) {
 		return status.Error(codes.FailedPrecondition, errClientUpgradeRequired.Error())
+	}
+	if errors.Is(err, errServerUpgradeRequired) {
+		return status.Error(codes.FailedPrecondition, errServerUpgradeRequired.Error())
 	}
 	if err == errWorkspaceDeleted {
 		return status.Error(codes.FailedPrecondition, "workspace has been deleted")
