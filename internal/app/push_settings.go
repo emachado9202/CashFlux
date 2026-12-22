@@ -81,6 +81,8 @@ func bankPushRow(_ struct{}) uic.Node {
 	switch {
 	case !cur.Loaded:
 		message = uistate.T("push.checking")
+	case cur.Busy:
+		message = uistate.T("push.working")
 	case cur.Note != "":
 		message = uistate.T(cur.Note)
 	case cur.Snapshot.Failed:

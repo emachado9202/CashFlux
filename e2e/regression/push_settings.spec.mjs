@@ -159,3 +159,33 @@ test("bank notifications turn on and off for this device", async ({ app: page, r
   await signOutSettled(page);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("__e2e_push_subscription")), { timeout: 30_000 }).toBeNull();
 });
+
+// The page's real helper (web/push.js), which the test above replaces.
+test("the page's push helper answers for this browser and never rejects", async ({ app: page, context }) => {
+  const state = await page.evaluate(() => window.cashfluxPush.state());
+  expect(state).toMatchObject({ supported: true, needsInstall: false, endpoint: "", p256dh: "", auth: "", key: "", error: "" });
+  expect(["default", "denied", "granted"]).toContain(state.permission);
+
+  // Refused permission: no subscription, and no error to explain away.
+  const refused = await page.evaluate(() => window.cashfluxPush.enable("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"));
+  expect(refused.endpoint).toBe("");
+  expect(typeof refused.error).toBe("string");
+
+  // Allowed, where the browser honours it (headless Chromium keeps
+  // notifications denied): it has no push service, so subscribing either
+  // works or fails, and a failure comes back as a result, not a rejection.
+  await context.grantPermissions(["notifications"]);
+  const allowed = await page.evaluate(() => window.cashfluxPush.enable("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"));
+  if (allowed.permission !== "granted") {
+    expect(allowed.endpoint).toBe("");
+  } else if (allowed.endpoint) {
+    expect(allowed.key).toBe("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4");
+    expect(allowed.p256dh).not.toBe("");
+    expect(allowed.auth).not.toBe("");
+  } else {
+    expect(allowed.error).not.toBe("");
+  }
+  const off = await page.evaluate(() => window.cashfluxPush.disable());
+  expect(off.error).toBe("");
+  expect((await page.evaluate(() => window.cashfluxPush.state())).endpoint).toBe("");
+});

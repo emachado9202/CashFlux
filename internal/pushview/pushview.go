@@ -22,7 +22,8 @@ type Browser struct {
 	// Endpoint is the address of the browser's push subscription; empty when
 	// it has none.
 	Endpoint string
-	// Key is the server key the subscription was made with (base64url).
+	// Key is the server key the subscription was made with (base64url);
+	// empty when the browser does not report it.
 	Key string
 }
 
@@ -106,7 +107,14 @@ func (st State) MessageKey() string {
 }
 
 func registered(b Browser, s Server) bool {
-	return b.Permission == "granted" && b.Endpoint != "" && b.Key == s.PublicKey && s.Subscribed
+	return b.Permission == "granted" && b.Endpoint != "" && !staleKey(b, s) && s.Subscribed
+}
+
+// staleKey reports whether the browser's subscription was made with a key
+// the server no longer uses. A browser that does not say which key it used
+// is taken at its word: the server holding its endpoint is the evidence.
+func staleKey(b Browser, s Server) bool {
+	return b.Key != "" && b.Key != s.PublicKey
 }
 
 // Action is what the app does, without asking, to keep a device that was
@@ -132,7 +140,7 @@ func Reconcile(b Browser, s Server) Action {
 	if !s.SignedIn || !s.Enabled || s.PublicKey == "" || !b.Supported || b.Permission != "granted" || b.Endpoint == "" {
 		return ActionNone
 	}
-	if b.Key != s.PublicKey {
+	if staleKey(b, s) {
 		return ActionResubscribe
 	}
 	if !s.Subscribed {

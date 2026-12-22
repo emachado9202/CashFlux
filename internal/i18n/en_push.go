@@ -14,6 +14,7 @@ func init() {
 		"push.unsupported":  "Notifications are not available in this app or browser. Open CashFlux in Safari, Chrome, Firefox or Edge to turn them on.",
 		"push.blocked":      "Notifications are blocked for CashFlux. Allow them in your browser or phone settings, then come back here.",
 		"push.checking":     "Checking this device…",
+		"push.working":      "One moment…",
 		"push.failed":       "That did not work. Check your connection and try again.",
 		"push.test":         "Send a test",
 		"push.testSent":     "Sent. It should arrive in a moment.",

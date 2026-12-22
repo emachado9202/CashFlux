@@ -24,6 +24,8 @@ func TestStateOfAndReconcile(t *testing.T) {
 		{"server lost the row", func(_ *Browser, s *Server) { s.Subscribed = false }, StateOff, ActionRegister},
 		{"server changed its key", func(_ *Browser, s *Server) { s.PublicKey, s.Subscribed = "K2", false }, StateOff, ActionResubscribe},
 		{"key changed but row matches endpoint", func(_ *Browser, s *Server) { s.PublicKey = "K2" }, StateOff, ActionResubscribe},
+		{"browser does not report its key", func(b *Browser, _ *Server) { b.Key = "" }, StateOn, ActionNone},
+		{"no reported key, server lost the row", func(b *Browser, s *Server) { b.Key, s.Subscribed = "", false }, StateOff, ActionRegister},
 		{"signed out", func(_ *Browser, s *Server) { s.SignedIn = false }, StateSignedOut, ActionNone},
 		{"server not set up", func(_ *Browser, s *Server) { s.Enabled, s.PublicKey, s.Subscribed = false, "", false }, StateServerOff, ActionNone},
 		{"iPhone in Safari", func(b *Browser, s *Server) { *b = Browser{NeedsInstall: true}; s.Subscribed = false }, StateNeedsInstall, ActionNone},

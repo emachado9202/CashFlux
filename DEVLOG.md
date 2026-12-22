@@ -1,3 +1,14 @@
+## 2026-12-21 — Web Push: review fixes before merging
+
+A review of the three push commits found gaps the checks had not covered.
+
+- **A browser that does not say which key it subscribed with.** "On" required `subscription.options.applicationServerKey` to equal the server's key. If Safari leaves it empty, an iPhone would read Off forever and subscribe again on every open. WebKit cannot be tested here, so `pushview` now treats an empty key as unknown: the server holding the endpoint is the evidence, and only a key that is present and different means "subscribe again". Cost: such a browser would not notice a server key change, which only happens if the key is deleted.
+- **The real `web/push.js` had never run.** The browser test replaces it. A second test now calls the real one in Chromium: `state()`, a refused `enable()`, `disable()`. Headless Chromium keeps notifications denied even when granted, so the subscribe path itself still has no machine test.
+- **A click that seemed to do nothing.** One run showed "On" ten seconds after tapping the switch. The row showed the old sentence while it worked, so a lost click and a slow server call looked the same. It now says "One moment…" while busy. A temporary log in the handler showed it firing on every one of 17 taps across reloads, so no lost click was reproduced; the slow path is the likely cause.
+- **Full suites.** Native `go test ./...` passes. The app's wasm suite fails only `TestENC35LiveSessionBoundaries`, with the same message on `main`. `sv0_account_switch.spec.mjs` fails on `main` the same way, before it reaches sign-out.
+
+Known and left as is: a device has one subscription, so it follows the workspace that is open. Someone in a shared household who opens a personal workspace on that device stops getting the household's notifications there until they open the household again.
+
 ## 2026-12-21 — Web Push: the device turns it on
 
 Last steps of push: the service worker, the page helper, the client flow and the Settings row.
