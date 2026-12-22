@@ -16,6 +16,7 @@ and every commit updates this file under `Unreleased`.
 - The monthly review counts only the goals that need a decision.
 - "Last month" asked on the 31st means the month before, and years and quarters include their first day in every time zone.
 - The check for transfers recorded twice keeps each currency apart.
+- "This month" on an investment shows only the money of this month.
 
 ## [3.4.0] - 2026-12-23
 
