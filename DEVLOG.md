@@ -1,3 +1,11 @@
+## 2026-12-22 — Push row: say when sync is off
+
+The owner's iPhone showed "Sign in and sync this household with a server…" and no switch, while signed in. The server log agreed: the phone refreshed its session and then made no sync call for 13 minutes. Sync was turned off on the device (Settings → Cloud). What turned it off is not established: the phone was syncing on v3.1.2. Turning it on fixed it: the phone subscribed, the server sent the test and Apple accepted it. This is the first real-device delivery of a push.
+
+The row treated "no workspace syncing" as signed out. `pushview` now has `StateSyncOff`, used when the device holds a sign-in but `BackendDisabled` is set, with its own sentence pointing to Cloud. A row in either waiting state looks again every four seconds while it is on screen, with no server call and no re-render unless something changed, so it offers the switch as soon as sync starts.
+
+Not covered by a browser test: reaching "signed in, sync off" means changing a preference kept in the encrypted store, which the test cannot reach from the page. The state logic is table-tested.
+
 ## 2026-12-22 — Release v3.3.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.2.1 to 3.3.0, and the CHANGELOG's Unreleased section becomes [3.3.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

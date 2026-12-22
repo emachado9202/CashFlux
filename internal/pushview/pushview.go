@@ -32,6 +32,9 @@ type Server struct {
 	// SignedIn is whether the app syncs this workspace to a server the person
 	// is signed in to.
 	SignedIn bool
+	// SyncOff is whether the person is signed in to a server but sync is
+	// turned off on this device. It only matters when SignedIn is false.
+	SyncOff bool
 	// Enabled is whether the server sends push notifications at all.
 	Enabled bool
 	// PublicKey is the key a browser must subscribe with (base64url).
@@ -60,12 +63,17 @@ const (
 	// StateBlocked means the person refused notifications for this app in
 	// the browser, and only they can allow them again there.
 	StateBlocked
+	// StateSyncOff means the person is signed in but sync is turned off on
+	// this device, so the server cannot be asked.
+	StateSyncOff
 )
 
 // StateOf is what the setting shows for b and s. The reasons a device cannot
 // be turned on are ordered by what the person can do about them first.
 func StateOf(b Browser, s Server) State {
 	switch {
+	case !s.SignedIn && s.SyncOff:
+		return StateSyncOff
 	case !s.SignedIn:
 		return StateSignedOut
 	case !s.Enabled:
@@ -83,6 +91,10 @@ func StateOf(b Browser, s Server) State {
 	}
 }
 
+// Waiting reports whether st can change without the person touching this
+// setting: signing in or turning sync on happens elsewhere.
+func (st State) Waiting() bool { return st == StateSignedOut || st == StateSyncOff }
+
 // CanTurnOn reports whether the toggle does anything in st.
 func (st State) CanTurnOn() bool { return st == StateOff || st == StateOn }
 
@@ -93,6 +105,8 @@ func (st State) MessageKey() string {
 		return "push.on"
 	case StateSignedOut:
 		return "push.signedOut"
+	case StateSyncOff:
+		return "push.syncOff"
 	case StateServerOff:
 		return "push.serverOff"
 	case StateNeedsInstall:

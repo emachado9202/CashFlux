@@ -9,6 +9,7 @@ func init() {
 		"push.off":          "Off on this device.",
 		"push.on":           "On for this device. Everyone in this household who turns this on gets the same notifications.",
 		"push.signedOut":    "Sign in and sync this household with a server to get bank notifications.",
+		"push.syncOff":      "Sync is turned off on this device. Turn it on in Settings, under Cloud, to get bank notifications.",
 		"push.serverOff":    "This server is not set up to send notifications yet.",
 		"push.needsInstall": "On iPhone and iPad, add CashFlux to your Home Screen first: tap Share, then Add to Home Screen, and open it from there.",
 		"push.unsupported":  "Notifications are not available in this app or browser. Open CashFlux in Safari, Chrome, Firefox or Edge to turn them on.",

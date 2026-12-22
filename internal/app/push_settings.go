@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/monstercameron/CashFlux/internal/pushview"
 	"github.com/monstercameron/CashFlux/internal/ui"
@@ -15,6 +16,10 @@ import (
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	uic "github.com/monstercameron/GoWebComponents/v8/ui"
 )
+
+// pushWaitRecheck is how often a row that is waiting for a sign-in or for
+// sync to be turned on looks again.
+const pushWaitRecheck = 4 * time.Second
 
 // bankPushRowState is what the bank-notifications row shows.
 type bankPushRowState struct {
@@ -33,12 +38,35 @@ type bankPushRowState struct {
 func bankPushRow(_ struct{}) uic.Node {
 	state := uic.UseState(bankPushRowState{})
 	uic.UseEffect(func() func() {
+		stop := make(chan struct{})
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), pushCallLimit)
-			defer cancel()
-			state.Set(bankPushRowState{Snapshot: loadPushSnapshot(ctx), Loaded: true})
+			var shown *pushSnapshot
+			for {
+				ctx, cancel := context.WithTimeout(context.Background(), pushCallLimit)
+				snap := loadPushSnapshot(ctx)
+				cancel()
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if shown == nil || *shown != snap {
+					state.Set(bankPushRowState{Snapshot: snap, Loaded: true})
+					shown = &snap
+				}
+				// Signing in and turning sync on happen elsewhere, so a row
+				// waiting on either looks again until it can offer the switch.
+				if !snap.State().Waiting() {
+					return
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(pushWaitRecheck):
+				}
+			}
 		}()
-		return nil
+		return func() { close(stop) }
 	}, "mount")
 
 	cur := state.Get()

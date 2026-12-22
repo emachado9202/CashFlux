@@ -14,6 +14,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/pushview"
+	"github.com/monstercameron/CashFlux/internal/uistate"
 )
 
 const (
@@ -105,11 +106,11 @@ func pushDeviceState(ctx context.Context) pushDevice {
 }
 
 // pushServerState asks the server about this device for the active
-// workspace. Signed out, it answers without calling.
+// workspace. Signed out or with sync turned off, it answers without calling.
 func pushServerState(ctx context.Context, endpoint string) (pushview.Server, error) {
 	ws, ok := bankWorkspace()
 	if !ok || !backendSessionReady() {
-		return pushview.Server{}, nil
+		return pushview.Server{SyncOff: pushSyncTurnedOff()}, nil
 	}
 	resp, err := sharingCall[backendrpc.PushConfigRequest, backendrpc.PushConfigResponse](ctx, backendrpc.MethodPushConfig,
 		backendrpc.PushConfigRequest{BankWorkspace: ws, Endpoint: endpoint})
@@ -117,6 +118,13 @@ func pushServerState(ctx context.Context, endpoint string) (pushview.Server, err
 		return pushview.Server{SignedIn: true}, err
 	}
 	return pushview.Server{SignedIn: true, Enabled: resp.Enabled, PublicKey: resp.PublicKey, Subscribed: resp.Subscribed}, nil
+}
+
+// pushSyncTurnedOff reports whether this device holds a sign-in but has sync
+// turned off, which reads as signed out to everything that needs the server.
+func pushSyncTurnedOff() bool {
+	pr := uistate.LoadPrefs().Normalize()
+	return pr.BackendDisabled && (signedInUserID() != "" || effectiveServerToken(pr) != "")
 }
 
 // pushRegister gives the server this device's subscription for the active

@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Fixed
+- Settings → Alerts no longer tells you to sign in when you already are. If sync is turned off on the device, the "Bank notifications on this device" row now says so and points to Settings → Cloud. The row also notices by itself when you sign in or turn sync on, and shows the switch without leaving the page.
+
 ## [3.3.0] - 2026-12-22
 
 ### Added

@@ -27,6 +27,8 @@ func TestStateOfAndReconcile(t *testing.T) {
 		{"browser does not report its key", func(b *Browser, _ *Server) { b.Key = "" }, StateOn, ActionNone},
 		{"no reported key, server lost the row", func(b *Browser, s *Server) { b.Key, s.Subscribed = "", false }, StateOff, ActionRegister},
 		{"signed out", func(_ *Browser, s *Server) { s.SignedIn = false }, StateSignedOut, ActionNone},
+		{"sync turned off", func(_ *Browser, s *Server) { s.SignedIn, s.SyncOff = false, true }, StateSyncOff, ActionNone},
+		{"sync flag ignored while syncing", func(_ *Browser, s *Server) { s.SyncOff = true }, StateOn, ActionNone},
 		{"server not set up", func(_ *Browser, s *Server) { s.Enabled, s.PublicKey, s.Subscribed = false, "", false }, StateServerOff, ActionNone},
 		{"iPhone in Safari", func(b *Browser, s *Server) { *b = Browser{NeedsInstall: true}; s.Subscribed = false }, StateNeedsInstall, ActionNone},
 		{"browser without push", func(b *Browser, s *Server) { *b = Browser{}; s.Subscribed = false }, StateUnsupported, ActionNone},
@@ -48,7 +50,7 @@ func TestStateOfAndReconcile(t *testing.T) {
 
 func TestStateMessagesAndToggle(t *testing.T) {
 	seen := map[string]State{}
-	for st := StateOff; st <= StateBlocked; st++ {
+	for st := StateOff; st <= StateSyncOff; st++ {
 		key := st.MessageKey()
 		if other, dup := seen[key]; dup {
 			t.Errorf("states %v and %v share the message %q", other, st, key)
@@ -56,6 +58,9 @@ func TestStateMessagesAndToggle(t *testing.T) {
 		seen[key] = st
 		if want := st == StateOff || st == StateOn; st.CanTurnOn() != want {
 			t.Errorf("CanTurnOn(%v) = %v", st, st.CanTurnOn())
+		}
+		if want := st == StateSignedOut || st == StateSyncOff; st.Waiting() != want {
+			t.Errorf("Waiting(%v) = %v", st, st.Waiting())
 		}
 	}
 }
