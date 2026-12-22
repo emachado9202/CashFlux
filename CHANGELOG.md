@@ -13,6 +13,7 @@ and every commit updates this file under `Unreleased`.
 - A receipt is only offered for a payment in its own currency.
 - Formulas no longer count an overpaid card as debt, lose a day of the month in the evening, or add budgets in different currencies as if they were one.
 - Written amounts are read by one set of rules everywhere: 12,50 is twelve and a half, not 1,250. A debit or credit column decides the direction of an imported row, and a discount lowers its category.
+- The monthly review counts only the goals that need a decision.
 
 ## [3.4.0] - 2026-12-23
 
