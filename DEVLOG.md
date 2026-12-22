@@ -1,3 +1,17 @@
+## 2026-12-21 — Fix: no page-tall layers on a phone, on any page
+
+Owner report: on the iPhone, Accounts → an account's "transactions" closed the installed app. v3.1.1 had fixed the same symptom for Transactions only (`.bento-ledger`).
+
+Measured with Playwright at 430×932 on the sample data (elements over 900px tall that hold a layer):
+- Accounts: `#cf-page-view` 5,680px (page animation + `view-transition-name`), the `acct-list` tile 4,266px (filled `wonder-bento-enter` transform), and its card 4,210px (`.wonder-reveal` keeps `will-change: opacity, transform` for good).
+- The drill-down then lands on a 3,596px ledger page, and the route change snapshots the page for the view transition.
+
+The owner has 27 accounts, so their Accounts layers are several times taller, at 3 device pixels per point. This is the cause v3.1.1 addressed (backboardd killed at its memory limit), just on a page that fix did not cover. It is not confirmed on the device: there is no new crash report for this one.
+
+`registerRulesPhoneLayers` (≤640px, registered after the generated rules): no tile entrance, no page entrance, `view-transition-name: none` on the page, and `.wonder-reveal` shown at rest with no `will-change`. The ledger-only rules from v3.1.1 are removed because these cover them. After the change the same probe finds no tall layer on the phone on Accounts or the drill-down, and the desktop keeps all three effects. A styles test checks each override follows the rule it switches off.
+
+Next: the owner retests. If it still closes, get the JetsamEvent report before changing anything else.
+
 ## 2026-12-18 — Release v3.2.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.1.3 to 3.2.0, and the CHANGELOG's Unreleased section becomes [3.2.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

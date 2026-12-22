@@ -203,6 +203,7 @@ func Register() {
 	registerSyncConflicts()
 	registerBankFeed()
 	registerRulesLedgerPhone()
+	registerRulesPhoneLayers()
 	registerRulesDateFields()
 	// Last, so no later field size can bring back iOS focus zoom.
 	registerRulesNativeFeel()
