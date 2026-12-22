@@ -21,8 +21,14 @@
 #      commit (cosign, GitHub's OIDC identity). As the commit is the one the
 #      owner signed, so is the workflow that built the image.
 # The digest is resolved once and is what gets verified, pulled and pinned; a
-# tag moved afterwards changes nothing. What remains trusted: the signing key,
-# this machine, and GitHub's and Sigstore's own infrastructure.
+# tag moved afterwards changes nothing.
+#
+# What remains trusted: the signing key, this machine, GitHub's and Sigstore's
+# infrastructure, what the build downloads, and the machine the build ran on.
+# The last one is a known gap: whoever holds the GitHub account might register
+# their own runner under the label release.yml asks for and re-run the build of
+# a signed tag there. The certificate records the kind of runner, but cosign has
+# no option to require GitHub's.
 #
 # Anything missing or failing leaves the current version running. There is no
 # setting that skips a check, and the names below are constants, not
@@ -43,10 +49,10 @@ ALLOWED_SIGNERS="/etc/cashflux/release-signers"
 APP_DIR="/opt/cashflux"
 ENV_FILE="${APP_DIR}/.env"
 VERSION_FLOOR_FILE="${APP_DIR}/.version-floor"
-DB_FILE="${CASHFLUX_DB_FILE:-/var/lib/cashflux/cashflux-server.db}"
-BACKUP_DIR="${CASHFLUX_BACKUP_DIR:-/root/cashflux-safety}"
-BACKUPS_KEPT="${CASHFLUX_BACKUPS_KEPT:-10}"
-HEALTH_TIMEOUT="${CASHFLUX_HEALTH_TIMEOUT:-240}"
+DB_FILE="/var/lib/cashflux/cashflux-server.db"
+BACKUP_DIR="/root/cashflux-safety"
+BACKUPS_KEPT=10
+HEALTH_TIMEOUT=240
 SERVICE="cashflux-server"
 # A release normally has its signed image within half an hour of the tag. Until
 # this many seconds have passed its absence is normal; later it is an error.

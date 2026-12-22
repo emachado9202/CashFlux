@@ -134,7 +134,16 @@ included, until step 5 replaces it. Nothing changes there before that.
    systemctl start cashflux-autoupdate && journalctl -u cashflux-autoupdate -n 5 -o cat
    ```
 
-   It should say it is already on the release. The plain tag in `.env` stays until
+   Then check the signers file against the release you just made, so a typo in it
+   shows now and not at the next release:
+
+   ```sh
+   T=v1.20.0; R="$(mktemp -d)"; git init -q --bare "$R"
+   git -C "$R" fetch -q --depth=1 https://github.com/emachado9202/CashFlux.git "refs/tags/$T:refs/tags/$T"
+   git -C "$R" -c gpg.ssh.allowedSignersFile=/etc/cashflux/release-signers verify-tag "$T"
+   ```
+
+   This must print `Good "git" signature for release@cashflux`. The updater should say it is already on the release. The plain tag in `.env` stays until
    the next release, which is the first one the new checks guard; watch that one.
 
 ### Changing or losing the key
@@ -154,7 +163,9 @@ included, until step 5 replaces it. Nothing changes there before that.
 - Settings > Actions > General: read-only default workflow permissions, and
   require actions to be pinned to a full-length commit SHA.
 
-These make an attack harder; the signature is what holds if they fail. An
+These make an attack harder; the signature is what holds if they fail. One gap is
+left: someone with the account might re-run a signed release's build on a runner
+of their own, so look at Settings > Actions > Runners, which should be empty. An
 attacker with the account can still stop updates, for example with a higher
 unsigned tag, which the updater refuses until it is deleted.
 
