@@ -18,6 +18,7 @@ and every commit updates this file under `Unreleased`.
 - The check for transfers recorded twice keeps each currency apart.
 - "This month" on an investment shows only the money of this month.
 - The server's subscription income uses the plans that are sold, leaves out free ones and rounds once.
+- The annual report leaves a debt without an interest rate out of its averages and names it, instead of counting it as 0%.
 
 ## [3.4.0] - 2026-12-23
 
