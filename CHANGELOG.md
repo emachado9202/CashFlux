@@ -13,6 +13,11 @@ and every commit updates this file under `Unreleased`.
 - Release images are signed, after vet, a vulnerability scan and the security-relevant tests pass on the tagged commit.
 - GitHub Actions are pinned to exact commits and each job gets only the permissions it needs.
 - The updater and deploy hook services run sandboxed.
+- Assistant answers can no longer load remote pictures or run code, and a link that leaves the app shows where it goes.
+- The assistant asks before it searches the web or opens a page, and shows exactly what it will send. A tool nobody classified asks too.
+- The web search key is no longer sent to the page-reading service.
+- Every page now has a Content-Security-Policy that blocks injected scripts.
+- The desktop app refuses permissions it does not use and keeps its window on CashFlux.
 
 ### Added
 - A `reset-bank-inbox-key` server command, and a recovery code in Settings → Cloud → Bank connections, for a household whose data lost its bank key.
@@ -22,6 +27,7 @@ and every commit updates this file under `Unreleased`.
 - An installed app still running an older version must be reloaded before it can connect or repair a bank.
 - `tools/release.sh` needs an SSH signing key and pushes main and the tag together or not at all.
 - `CASHFLUX_DEPLOY_HOOK_URL` is now a repository secret instead of a variable, because GitHub prints variables in public logs.
+- DOMPurify, the library that cleans assistant answers, is updated to 3.5.2.
 
 ### Fixed
 - An update whose container fails to start now goes back to the previous version instead of staying on the broken one.

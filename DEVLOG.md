@@ -1,3 +1,13 @@
+## 2026-12-22 — Injected text can no longer carry data out
+
+A bank description, an imported file or a web page can steer what the assistant writes. Three paths let that text reach the outside: remote pictures in answers, web tools that ran without asking, and pages with no script policy.
+
+Answers now go through a tag allow-list in `web/markdown.js`, and show as plain text if a library is missing. The `mutates` flag, which let a tool run silently if someone forgot to set it, became a declared effect in `toolperm`, where undeclared asks. `webrequest` builds one request for both the approval card and the send, so what is shown is what goes out.
+
+The Content-Security-Policy lives in a meta tag in each page: the service worker can pair old HTML with new headers, and the hashes must match their scripts. After editing an inline script run `UPDATE_CSP=1 go test ./internal/server -run TestPagePolicies`. The framework evaluates four fixed snippets, so `web/gwc-csp.js` ships them as code instead of allowing eval.
+
+Limits: `connect-src` must allow any https host, because people choose their own AI and sync servers, so it does not stop a script already running in the page. Not tried yet on a real iPhone. The web search key goes only to DuckDuckGo; whether that endpoint uses it is unverified.
+
 ## 2026-12-22 — A release chain that does not trust GitHub
 
 The updater installed whatever the newest tag's image was, so a stolen GitHub account or a hijacked action meant root on the server. Checks inside release.yml cannot stop the first case, because the workflow is read from the tagged commit. The droplet now verifies an SSH-signed tag against a key GitHub never holds, then uses cosign to tie the image digest to that commit. The digest is resolved once, verified, pulled and pinned.
