@@ -107,14 +107,39 @@ func (g *bankGapRequests) resolved(enrollmentID string) {
 // bankFeedLedger is the household data the import routine reads and writes;
 // *appstate.App implements it.
 type bankFeedLedger interface {
-	EnsureBankInboxKey() (bankfeed.InboxKeyPair, error)
+	EnsureBankInboxKey(registered []byte) (bankfeed.InboxKeyPair, error)
+	RestoreBankInboxKey(pair bankfeed.InboxKeyPair) error
 	ApplyBankPayload(p bankfeed.InboxPayload) (appstate.BankImportResult, error)
 	BankStreamPosition(enrollmentID string) (bankfeed.StreamPosition, error)
 	RecordBankStreamPosition(enrollmentID string, seq int64) error
 }
 
+// bankKeyMemory keeps the key pair of the last pass that found the registered
+// one, in memory only, while the app is open and unlocked. Restoring an older
+// backup replaces the dataset, key included; the pass after it then puts the
+// pair back instead of losing the bank feed.
+type bankKeyMemory struct {
+	mu   sync.Mutex
+	pair bankfeed.InboxKeyPair
+}
+
+func (m *bankKeyMemory) keep(pair bankfeed.InboxKeyPair) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pair = pair
+}
+
+// find returns the kept pair when it is the one with this public key.
+func (m *bankKeyMemory) find(public []byte) (bankfeed.InboxKeyPair, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pair, len(m.pair.Public) > 0 && bytes.Equal(m.pair.Public, public)
+}
+
+func (m *bankKeyMemory) forget() { m.keep(bankfeed.InboxKeyPair{}) }
+
 // bankFeedRun is one pass of the bank import: it syncs, registers the
-// household's inbox key when the server seals to another (or none), opens what
+// household's inbox key when the server has none, opens what
 // waits in the inbox, applies each login's items in Seq order into the
 // household's data, and acknowledges an item only once the changes it caused
 // are on the server. Until then the server keeps the item, and importing it
@@ -135,18 +160,20 @@ type bankFeedRun struct {
 	// of its owner, which, with the workspace id, every item is sealed to.
 	workspace backendrpc.BankWorkspace
 	sealOwner string
-	// saved waits until the local dataset is saved. A new inbox key is saved on
+	// saved waits until the local dataset is saved. An inbox key is saved on
 	// its own, before anything is imported, so undoing an import never takes
 	// the key with it.
 	saved func(context.Context) error
-	// pushed waits until every local change, the import included, is on the
-	// server.
+	// pushed waits until every local change, a new key or the import included,
+	// is on the server.
 	pushed func(context.Context) error
 	// backfills, when set, are asked for before the inbox is read.
 	backfills *bankBackfills
 	// gaps, when set, remembers the logins whose whole history a gap asked
 	// for; without it every pass asks again.
 	gaps *bankGapRequests
+	// keys, when set, remembers the registered key pair across a restore.
+	keys *bankKeyMemory
 	// now is the clock for gaps; nil means time.Now.
 	now func() time.Time
 	log *slog.Logger
@@ -156,6 +183,139 @@ type bankFeedRun struct {
 type bankFeedOutcome struct {
 	Imports []appstate.BankImportResult
 	Acked   int
+	// Key is whether this data can open what the server seals.
+	Key bankKeyState
+}
+
+// bankKeyState is whether the household's data holds the inbox key the server
+// registered.
+type bankKeyState int
+
+const (
+	// bankKeyUnknown: the pass ended before it could tell.
+	bankKeyUnknown bankKeyState = iota
+	// bankKeyFine: it does, or there is no connected bank that needs one.
+	bankKeyFine
+	// bankKeyNotHeld: it does not, so the pass stopped without touching
+	// anything.
+	bankKeyNotHeld
+)
+
+// inboxKey returns the key pair the server seals the workspace's items to, after
+// a sync. It registers the household's when the server has none, and only once
+// the pair is on the server with the rest of the household's data: a registered
+// key cannot be replaced while a bank is connected, so one that lived on a single
+// device would cost the bank feed if that device were lost.
+//
+// When the server registered a key this data does not hold it returns
+// appstate.ErrBankInboxKeyNotHeld and makes none, unless replaceUnused is set and
+// no bank is connected: nothing was ever sealed to that key, and the person is
+// about to connect their first bank.
+func (r bankFeedRun) inboxKey(ctx context.Context, status backendrpc.BankFeedStatusResponse, replaceUnused bool) (bankfeed.InboxKeyPair, error) {
+	for attempt := 0; ; attempt++ {
+		if status.HasInboxKey {
+			key, err := r.registeredKey(status.InboxPublicKey)
+			if err == nil {
+				if err := r.saved(ctx); err != nil {
+					return key, fmt.Errorf("save the bank inbox key: %w", err)
+				}
+				return key, nil
+			}
+			if !errors.Is(err, appstate.ErrBankInboxKeyNotHeld) || !replaceUnused || len(status.Connections) > 0 {
+				return key, err
+			}
+		}
+		key, err := r.ledger.EnsureBankInboxKey(nil)
+		if err != nil {
+			return key, err
+		}
+		if err := r.saved(ctx); err != nil {
+			return key, fmt.Errorf("save the bank inbox key: %w", err)
+		}
+		if err := r.pushed(ctx); err != nil {
+			return key, fmt.Errorf("the bank inbox key waits until it reaches the server: %w", err)
+		}
+		_, err = r.server.SetInboxKey(ctx, backendrpc.SetBankInboxKeyRequest{BankWorkspace: r.workspace, PublicKey: key.Public})
+		if err == nil {
+			r.remember(key)
+			r.log.Info("bank inbox key registered")
+			return key, nil
+		}
+		if attempt > 0 || !rpcprotocol.HasReason(err, backendrpc.BankErrKeyMismatch) {
+			return key, fmt.Errorf("register the bank inbox key: %w", err)
+		}
+		// Another device registered its own first. Its pair is on the server by
+		// now, so look again.
+		if status, err = r.server.Status(ctx, backendrpc.BankFeedStatusRequest{BankWorkspace: r.workspace}); err != nil {
+			return key, fmt.Errorf("read bank connections: %w", err)
+		}
+		if err := r.synced(ctx); err != nil {
+			return key, fmt.Errorf("bank feed waits for sync: %w", err)
+		}
+	}
+}
+
+// registeredKey finds the registered pair in the dataset, putting it back when a
+// restore took it out while the app was open.
+func (r bankFeedRun) registeredKey(public []byte) (bankfeed.InboxKeyPair, error) {
+	key, err := r.ledger.EnsureBankInboxKey(public)
+	if errors.Is(err, appstate.ErrBankInboxKeyNotHeld) && r.keys != nil {
+		if kept, ok := r.keys.find(public); ok {
+			if err := r.ledger.RestoreBankInboxKey(kept); err != nil {
+				return key, err
+			}
+			key, err = r.ledger.EnsureBankInboxKey(public)
+		}
+	}
+	if err == nil {
+		r.remember(key)
+	}
+	return key, err
+}
+
+func (r bankFeedRun) remember(key bankfeed.InboxKeyPair) {
+	if r.keys != nil {
+		r.keys.keep(key)
+	}
+}
+
+// linkKey returns the public key to connect or repair a bank with. It is always
+// the registered one and always one this data holds, so the server never seals
+// the new bank's history to anybody else.
+func (r bankFeedRun) linkKey(ctx context.Context) ([]byte, error) {
+	status, err := r.server.Status(ctx, backendrpc.BankFeedStatusRequest{BankWorkspace: r.workspace})
+	if err != nil {
+		return nil, fmt.Errorf("read bank connections: %w", err)
+	}
+	if err := r.synced(ctx); err != nil {
+		return nil, fmt.Errorf("bank feed waits for sync: %w", err)
+	}
+	key, err := r.inboxKey(ctx, status, true)
+	if err != nil {
+		return nil, err
+	}
+	return key.Public, nil
+}
+
+// recoveryCode returns the code that lets the server's operator register this
+// household's key in place of one its data does not hold. The person asks for
+// it; a pass never makes a key in that state. The pair is on the server with the
+// rest of the data before the code is shown.
+func (r bankFeedRun) recoveryCode(ctx context.Context) (string, error) {
+	if err := r.synced(ctx); err != nil {
+		return "", fmt.Errorf("bank feed waits for sync: %w", err)
+	}
+	key, err := r.ledger.EnsureBankInboxKey(nil)
+	if err != nil {
+		return "", err
+	}
+	if err := r.saved(ctx); err != nil {
+		return "", fmt.Errorf("save the bank inbox key: %w", err)
+	}
+	if err := r.pushed(ctx); err != nil {
+		return "", fmt.Errorf("the bank inbox key waits until it reaches the server: %w", err)
+	}
+	return bankfeed.KeyCode(key.Public), nil
 }
 
 // run does one pass. A workspace with no bank connections, or a server without
@@ -168,31 +328,27 @@ func (r bankFeedRun) run(ctx context.Context) (bankFeedOutcome, error) {
 		return out, fmt.Errorf("read bank connections: %w", err)
 	}
 	if !status.Enabled || len(status.Connections) == 0 {
+		out.Key = bankKeyFine
 		return out, nil
 	}
 	if err := r.synced(ctx); err != nil {
 		return out, fmt.Errorf("bank feed waits for sync: %w", err)
 	}
-	key, err := r.ledger.EnsureBankInboxKey()
+	key, err := r.inboxKey(ctx, status, false)
+	if errors.Is(err, appstate.ErrBankInboxKeyNotHeld) {
+		// Nothing waiting can be opened. It is not an error to retry or to
+		// announce on every pass: the Bank connections card says what to do.
+		out.Key = bankKeyNotHeld
+		return out, nil
+	}
 	if err != nil {
 		return out, err
 	}
-	if err := r.saved(ctx); err != nil {
-		return out, fmt.Errorf("save the bank inbox key: %w", err)
-	}
-	if !status.HasInboxKey || !bytes.Equal(status.InboxPublicKey, key.Public) {
-		// The server then drops what it sealed to another key and fetches
-		// again, so the items below may still be sealed to the old one.
-		if _, err := r.server.SetInboxKey(ctx, backendrpc.SetBankInboxKeyRequest{BankWorkspace: r.workspace, PublicKey: key.Public}); err != nil {
-			return out, fmt.Errorf("register the bank inbox key: %w", err)
-		}
-		r.log.Info("bank inbox key registered")
-		if !status.HasInboxKey {
-			// The server skips fetching while it has no key, and a first key
-			// does not start a fetch by itself.
-			if _, err := r.server.RefreshNow(ctx, backendrpc.RefreshBankNowRequest{BankWorkspace: r.workspace}); err != nil {
-				r.log.Warn("bank refresh after registering the inbox key failed", "err", err)
-			}
+	out.Key = bankKeyFine
+	if !status.HasInboxKey {
+		// The server skips fetching while it has no key.
+		if _, err := r.server.RefreshNow(ctx, backendrpc.RefreshBankNowRequest{BankWorkspace: r.workspace}); err != nil {
+			r.log.Warn("bank refresh after registering the inbox key failed", "err", err)
 		}
 	}
 	r.requestBackfills(ctx)

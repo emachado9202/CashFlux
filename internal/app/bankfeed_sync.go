@@ -39,7 +39,9 @@ var (
 	bankFeedBackfills bankBackfills
 	// bankFeedGaps are bank logins whose stream had a gap and whose whole
 	// history was asked for.
-	bankFeedGaps        bankGapRequests
+	bankFeedGaps bankGapRequests
+	// bankFeedKeys keeps the registered key pair across a restore.
+	bankFeedKeys        bankKeyMemory
 	bankFeedLoopStarted atomic.Bool
 	bankFeedRunning     atomic.Bool
 	bankFeedAgain       atomic.Bool
@@ -175,30 +177,31 @@ func refreshBank(req backendrpc.RefreshBankNowRequest) error {
 	return nil
 }
 
-// runBankFeedPass does one pass for the active workspace when it is unlocked,
-// signed in, past its first sync and editable by this person.
-func runBankFeedPass() {
+// currentBankFeedRun is a bank feed run for the active workspace, when it is
+// unlocked, signed in, past its first sync and editable by this person.
+func currentBankFeedRun() (bankFeedRun, bool) {
 	app := appstate.Default
+	if browserstore.Locked() {
+		bankFeedKeys.forget()
+	}
 	if app == nil || pendingEnvelopeRaw != "" || !hydrationSucceeded || tabSuperseded() ||
 		browserstore.Locked() || syncApplyPaused || uistate.SampleActive() || !app.CanEdit() {
-		return
+		return bankFeedRun{}, false
 	}
 	scope, ok := currentV2Scope()
 	if !ok || sharedWorkspaceFresh(scope) || pushBlockedReason() != "" {
-		return
+		return bankFeedRun{}, false
 	}
 	eng, ok := ensureV2Engine()
 	if !ok {
-		return
+		return bankFeedRun{}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
-	defer cancel()
 	owner, workspace := v2RemoteAddress(scope.WorkspaceID)
 	sealOwner := owner
 	if sealOwner == "" {
 		sealOwner = scope.AccountID
 	}
-	run := bankFeedRun{
+	return bankFeedRun{
 		server:    bankFeedRPC{},
 		ledger:    app,
 		synced:    func(ctx context.Context) error { return syncedForBankFeed(ctx, eng) },
@@ -208,9 +211,25 @@ func runBankFeedPass() {
 		pushed:    func(ctx context.Context) error { return pushLocalChanges(ctx, eng) },
 		backfills: &bankFeedBackfills,
 		gaps:      &bankFeedGaps,
+		keys:      &bankFeedKeys,
 		log:       app.Log(),
+	}, true
+}
+
+// runBankFeedPass does one pass for the active workspace, when it can.
+func runBankFeedPass() {
+	app := appstate.Default
+	run, ok := currentBankFeedRun()
+	if !ok {
+		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), bankFeedPassLimit)
+	defer cancel()
 	out, err := run.run(ctx)
+	if recordBankKeyState(app, out.Key) {
+		app.Log().Info("bank inbox key checked", "held", out.Key == bankKeyFine)
+		uistate.BumpDataRevision()
+	}
 	if len(out.Imports) > 0 {
 		recordBankImports(app, out.Imports)
 		uistate.BumpDataRevision()

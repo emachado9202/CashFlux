@@ -103,9 +103,16 @@ func TestRefusalFor(t *testing.T) {
 		"Unavailable":        StartFailed,
 		"":                   StartFailed,
 	} {
-		if got := RefusalFor(code); got != want {
+		if got := RefusalFor(code, ""); got != want {
 			t.Errorf("RefusalFor(%q) = %v, want %v", code, got, want)
 		}
+	}
+	// A refused key shares its code with "few connections left".
+	if got := RefusalFor("FailedPrecondition", backendrpc.BankErrKeyMismatch); got != StartKeyMismatch {
+		t.Errorf("a refused key = %v, want StartKeyMismatch", got)
+	}
+	if got := RefusalFor("InvalidArgument", backendrpc.BankErrClientOutdated); got != StartFailed {
+		t.Errorf("an outdated app = %v, want StartFailed", got)
 	}
 }
 

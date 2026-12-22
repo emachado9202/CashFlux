@@ -41,8 +41,12 @@ func TestBankFeedRegisteredOnGRPCBridge(t *testing.T) {
 	if !st.Enabled || st.HasInboxKey {
 		t.Fatalf("Status = %+v", st)
 	}
+	if err := conn.Invoke(ctx, backendrpc.MethodBankFeedSetInboxKey, backendrpc.SetBankInboxKeyRequest{BankWorkspace: ws, PublicKey: f.keys.Public},
+		&backendrpc.SetBankInboxKeyResponse{}, grpccodec.CallOptions()...); err != nil {
+		t.Fatalf("SetInboxKey over bridge: %v", err)
+	}
 	var start backendrpc.StartBankLinkResponse
-	if err := conn.Invoke(ctx, backendrpc.MethodBankFeedStartLink, backendrpc.StartBankLinkRequest{BankWorkspace: ws}, &start, grpccodec.CallOptions()...); err != nil {
+	if err := conn.Invoke(ctx, backendrpc.MethodBankFeedStartLink, backendrpc.StartBankLinkRequest{BankWorkspace: ws, PublicKey: f.keys.Public}, &start, grpccodec.CallOptions()...); err != nil {
 		t.Fatalf("StartLink over bridge: %v", err)
 	}
 	if start.SessionID == "" || start.LinkToken == "" {

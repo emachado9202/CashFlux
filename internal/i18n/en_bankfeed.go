@@ -83,6 +83,18 @@ var bankfeedKeys = Catalog{
 	"bankfeed.lastConfirmAction":  "Use one",
 	"bankfeed.connectUnavailable": "This browser can't open the bank sign-in. Try a recent version of Chrome, Edge, Firefox or Safari.",
 
+	// The bank key is not in this household's data (bankKeyCallout).
+	"bankfeed.keyNotHeldTitle":  "New bank transactions can't be opened",
+	"bankfeed.keyNotHeldBody":   "The key that opens your bank transactions doesn't match the one in this household's data. This can happen after an older backup is restored. Nothing in CashFlux was changed, and your banks are still connected.",
+	"bankfeed.keyNotHeldBackup": "If you have a newer backup, restore it. Bank transactions then start again by themselves.",
+	"bankfeed.keyNotHeldReset":  "Otherwise, whoever runs your CashFlux server can switch it to a new key. They need the recovery code from here, and your banks' history is then fetched again.",
+	"bankfeed.keyCodeShow":      "Show the recovery code",
+	"bankfeed.keyCodeWorking":   "Preparing the recovery code…",
+	"bankfeed.keyCodeIntro":     "Recovery code. It isn't a secret, but it must reach the server exactly as shown:",
+	"bankfeed.keyCodeCopy":      "Copy the code",
+	"bankfeed.keyCodeFailed":    "The recovery code couldn't be prepared. Check that this device is syncing, then try again.",
+	"bankfeed.keyRefused":       "No bank was connected: this device's bank key doesn't match the one on the server. Let this device finish syncing, then try again.",
+
 	// Bank accounts waiting for an account.
 	"bankfeed.unlinkedTitle":         "Bank accounts waiting for an account",
 	"bankfeed.unlinkedIntro":         "Choose where each bank account's transactions go: an account you already have, or a new one.",

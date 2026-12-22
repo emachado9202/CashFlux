@@ -43,6 +43,9 @@ const (
 	BankConnectFailed
 	// BankConnectUnavailable means this browser cannot open the bank sign-in.
 	BankConnectUnavailable
+	// BankConnectKeyMismatch means this device does not hold the bank key the
+	// server registered, so no bank was connected.
+	BankConnectKeyMismatch
 )
 
 // BankConnectResult is the end of a connect or repair attempt.
@@ -83,6 +86,12 @@ type BankFeedService interface {
 	// KnownConnections are the bank logins the server last listed, for naming
 	// a linked account's bank; nil before the first answer.
 	KnownConnections() []backendrpc.BankConnection
+	// KeyNotHeld reports that the last check found this household's data does
+	// not hold the key the server seals bank transactions to.
+	KeyNotHeld() bool
+	// RecoveryCode returns the code the server's operator needs to register
+	// this household's key instead.
+	RecoveryCode(ctx context.Context) (string, error)
 }
 
 // BankFeed is the injected bank feed service. Nil hides the card.
@@ -137,6 +146,7 @@ func BankConnectionsCard() ui.Node {
 	busy := ui.UseState("")
 	cancelRef := ui.UseRef((func())(nil))
 	canStop := ui.UseState(false)
+	recovery := ui.UseState("")
 	bump := func() { rev.Update(func(n int) int { return n + 1 }) }
 	svc := BankFeed
 	ready := svc != nil && svc.Ready()
@@ -229,6 +239,8 @@ func BankConnectionsCard() ui.Node {
 				uistate.PostNotice(uistate.T("bankfeed.atLimit"), true)
 			case BankConnectUnavailable:
 				uistate.PostNotice(uistate.T("bankfeed.connectUnavailable"), true)
+			case BankConnectKeyMismatch:
+				uistate.PostNotice(uistate.T("bankfeed.keyRefused"), true)
 			default:
 				uistate.PostNotice(uistate.T("bankfeed.failed"), true)
 			}
@@ -267,6 +279,24 @@ func BankConnectionsCard() ui.Node {
 			}
 			bump()
 		})
+	}
+	keyNotHeld := len(st.Connections) > 0 && svc.KeyNotHeld()
+	onRecoveryCode := func() {
+		if busy.Get() != "" {
+			return
+		}
+		busy.Set(uistate.T("bankfeed.keyCodeWorking"))
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			code, err := svc.RecoveryCode(ctx)
+			busy.Set("")
+			if err != nil {
+				uistate.PostNotice(uistate.T("bankfeed.keyCodeFailed"), true)
+				return
+			}
+			recovery.Set(code)
+		}()
 	}
 	onDisconnect := func(c backendrpc.BankConnection) {
 		name := strings.TrimSpace(c.Institution)
@@ -338,16 +368,17 @@ func BankConnectionsCard() ui.Node {
 				P(css.Class(tw.FontSM, tw.TextDim), Attr("role", "status"), Attr("data-testid", "bank-connections-busy"), working),
 				If(canStop.Get(), uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.stopWaiting"), Class: "btn-sm", TestID: "bank-connect-stop", OnClick: onStopWaiting})),
 			)),
+			If(keyNotHeld, bankKeyCallout(recovery.Get(), canEdit, working != "", onRecoveryCode)),
 			warning,
 			If(!canEdit, P(css.Class(tw.FontSM, tw.TextDim), uistate.T("bankfeed.readOnly"))),
 			IfElse(len(st.Connections) == 0,
 				P(css.Class(tw.FontSM, tw.TextDim), Attr("data-testid", "bank-connections-empty"), uistate.T("bankfeed.noConnections")),
 				Div(css.Class("setting-rows"), Attr("data-testid", "bank-connections-list"), MapKeyed(st.Connections, func(c backendrpc.BankConnection) any { return c.EnrollmentID }, func(c backendrpc.BankConnection) ui.Node {
-					return ui.CreateElement(bankConnectionRow, bankConnectionRowProps{Conn: c, Line: bankfeedview.Status(c, now), CanEdit: canEdit, Busy: working != "", OnFix: onFix, OnDisconnect: onDisconnect})
+					return ui.CreateElement(bankConnectionRow, bankConnectionRowProps{Conn: c, Line: bankfeedview.Status(c, now), CanEdit: canEdit, CanFix: !keyNotHeld, Busy: working != "", OnFix: onFix, OnDisconnect: onDisconnect})
 				})),
 			),
 			Div(css.Class(tw.Flex, tw.Gap2, "flex-wrap"),
-				uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.connect"), Kind: uiw.ActionPrimary, TestID: "bank-connect", Disabled: !canEdit || working != "" || budget.Full, OnClick: onConnect}),
+				uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.connect"), Kind: uiw.ActionPrimary, TestID: "bank-connect", Disabled: !canEdit || keyNotHeld || working != "" || budget.Full, OnClick: onConnect}),
 				If(len(st.Connections) > 0, uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.checkNow"), TestID: "bank-check-now", Disabled: !canEdit || working != "", OnClick: onCheck})),
 			),
 			If(len(unlinked) > 0, Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2), Attr("data-testid", "bank-unlinked"),
@@ -369,6 +400,29 @@ func BankConnectionsCard() ui.Node {
 	}))
 }
 
+// bankKeyCallout says why bank transactions stopped when this data does not hold
+// the key they are sealed to, and how to get them back: a newer backup, or the
+// recovery code for whoever runs the server.
+func bankKeyCallout(code string, canEdit, busy bool, onCode func()) ui.Node {
+	body := Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap2),
+		P(uistate.T("bankfeed.keyNotHeldBody")),
+		P(uistate.T("bankfeed.keyNotHeldBackup")),
+		P(uistate.T("bankfeed.keyNotHeldReset")),
+		If(code != "", Div(css.Class(tw.Flex, tw.FlexCol, tw.Gap1),
+			P(uistate.T("bankfeed.keyCodeIntro")),
+			Code(css.Class(tw.FontMono), Style(map[string]string{"overflow-wrap": "anywhere"}), Attr("data-testid", "bank-key-code"), code),
+		)),
+	)
+	action := uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.keyCodeShow"), Class: "btn-sm", TestID: "bank-key-code-show",
+		Disabled: !canEdit || busy, OnClick: onCode})
+	if code != "" {
+		action = uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.keyCodeCopy"), Class: "btn-sm", TestID: "bank-key-code-copy",
+			OnClick: func() { copyToClipboard(code, "") }})
+	}
+	return uiw.Callout(uiw.CalloutProps{Tone: uiw.CalloutWarn, Live: uiw.CalloutLiveStatus, Title: uistate.T("bankfeed.keyNotHeldTitle"),
+		Body: body, Action: action, TestID: "bank-key-not-held"})
+}
+
 // bankLinkError is the plain message for a refused link or new account.
 func bankLinkError(err error) string {
 	switch {
@@ -384,9 +438,12 @@ func bankLinkError(err error) string {
 }
 
 type bankConnectionRowProps struct {
-	Conn         backendrpc.BankConnection
-	Line         bankfeedview.StatusLine
-	CanEdit      bool
+	Conn    backendrpc.BankConnection
+	Line    bankfeedview.StatusLine
+	CanEdit bool
+	// CanFix is false while a repair would be refused, because this data does
+	// not hold the bank key.
+	CanFix       bool
 	Busy         bool
 	OnFix        func(enrollmentID string)
 	OnDisconnect func(backendrpc.BankConnection)
@@ -410,7 +467,7 @@ func bankConnectionRow(p bankConnectionRowProps) ui.Node {
 	var actions []any
 	if p.Line.CanRepair {
 		actions = append(actions, uiw.ActionButton(uiw.ActionButtonProps{Label: uistate.T("bankfeed.fixIt"), Kind: uiw.ActionPrimary, Class: "btn-sm",
-			TestID: "bank-fix-" + p.Conn.EnrollmentID, AriaLabel: uistate.T("bankfeed.fixItAria", name), Disabled: !p.CanEdit || p.Busy,
+			TestID: "bank-fix-" + p.Conn.EnrollmentID, AriaLabel: uistate.T("bankfeed.fixItAria", name), Disabled: !p.CanEdit || !p.CanFix || p.Busy,
 			OnClick: func() { p.OnFix(p.Conn.EnrollmentID) }}))
 	}
 	if p.Line.Kind != bankfeedview.StatusRemoved {

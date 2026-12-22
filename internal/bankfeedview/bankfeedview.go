@@ -175,10 +175,16 @@ const (
 	StartNeedsConfirm
 	// StartAtLimit means no connections are left.
 	StartAtLimit
+	// StartKeyMismatch means this device's bank key is not the registered one.
+	StartKeyMismatch
 )
 
-// RefusalFor maps the server's status code for a refused StartLink.
-func RefusalFor(code string) StartRefusal {
+// RefusalFor maps the server's status code and structured reason for a refused
+// StartLink.
+func RefusalFor(code, reason string) StartRefusal {
+	if reason == backendrpc.BankErrKeyMismatch {
+		return StartKeyMismatch
+	}
 	switch code {
 	case "FailedPrecondition":
 		return StartNeedsConfirm

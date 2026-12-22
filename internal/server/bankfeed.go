@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -115,6 +116,14 @@ func (s *BankFeedService) scope(ctx context.Context, ws backendrpc.BankWorkspace
 	} else if suspended {
 		return AuthUser{}, "", "", status.Error(codes.PermissionDenied, "account is suspended")
 	}
+	if write {
+		// A read-only account may see the bank feed, never steer it.
+		if role, err := s.store.UserRole(u.ID); err != nil {
+			return AuthUser{}, "", "", status.Error(codes.Internal, "account role check failed")
+		} else if role == RoleViewer {
+			return AuthUser{}, "", "", status.Error(codes.PermissionDenied, "viewer role is read-only")
+		}
+	}
 	workspace = strings.TrimSpace(ws.Workspace)
 	if workspace == "" {
 		return AuthUser{}, "", "", status.Error(codes.InvalidArgument, "workspace is required")
@@ -176,9 +185,12 @@ func (s *BankFeedService) connection(ctx context.Context, e bankEnrollment) (bac
 }
 
 // SetInboxKey registers the public key the workspace's devices open inbox
-// items with. Items already waiting were sealed to the previous key and can no
-// longer be opened, so they are dropped, and every login fetches its whole
-// history again for the new key; that refetch is never throttled.
+// items with. It is write-once while the workspace has a bank login: a session
+// alone proves nothing about holding the household's data, so a replacement
+// would hand its bank history to whoever stole one. Setting the registered key
+// again changes nothing; replacing it then is the operator's
+// reset-bank-inbox-key command. A first key fetches every login's whole
+// history at once.
 func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBankInboxKeyRequest) (backendrpc.SetBankInboxKeyResponse, error) {
 	_, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
@@ -191,6 +203,12 @@ func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBan
 		return backendrpc.SetBankInboxKeyResponse{}, status.Error(codes.InvalidArgument, "inbox public key is not a valid X25519 key")
 	}
 	changed, err := s.store.setBankInboxKey(ctx, owner, workspace, req.PublicKey, s.now())
+	if errors.Is(err, errBankInboxKeyLocked) {
+		s.log.Warn("bank inbox key replacement refused", "workspace", workspace)
+		auditFromContext(ctx, s.store, "bankfeed.inbox_key.replace_refused", "workspace", bankAuditTarget(owner, workspace))
+		return backendrpc.SetBankInboxKeyResponse{}, RichErrorInfo(codes.FailedPrecondition, backendrpc.BankErrKeyMismatch,
+			"another bank key is registered and a bank is connected; only the server's operator can replace it", nil)
+	}
 	if err != nil {
 		return backendrpc.SetBankInboxKeyResponse{}, status.Error(codes.Internal, "bank inbox key could not be saved")
 	}
@@ -199,6 +217,37 @@ func (s *BankFeedService) SetInboxKey(ctx context.Context, req backendrpc.SetBan
 		s.async(func() { s.refreshWorkspace(bg, owner, workspace, "", refreshForNewKey) })
 	}
 	return backendrpc.SetBankInboxKeyResponse{}, nil
+}
+
+// bankAuditTarget names a workspace in the audit log by its owner too, because
+// workspace ids are only unique per account.
+func bankAuditTarget(owner, workspace string) string { return owner + "/" + workspace }
+
+// bankKeyMismatch refuses a link by a device whose inbox key is not the
+// registered one, and records it: it is what a planted key looks like.
+func (s *BankFeedService) bankKeyMismatch(ctx context.Context, owner, workspace string) error {
+	s.log.Warn("bank link refused: the device's inbox key is not the registered one", "workspace", workspace)
+	auditFromContext(ctx, s.store, "bankfeed.link.key_refused", "workspace", bankAuditTarget(owner, workspace))
+	return RichErrorInfo(codes.FailedPrecondition, backendrpc.BankErrKeyMismatch,
+		"this device's bank key is not the one registered for this workspace, so no bank was connected", nil)
+}
+
+// checkLinkKey refuses a link unless publicKey, the key the device holds, is
+// the workspace's registered one. A request without a key comes from an older
+// app, which cannot show that history would reach its household.
+func (s *BankFeedService) checkLinkKey(ctx context.Context, owner, workspace string, publicKey []byte) error {
+	if len(publicKey) == 0 {
+		return RichErrorInfo(codes.InvalidArgument, backendrpc.BankErrClientOutdated,
+			"this version of CashFlux is out of date; reload the app, then connect the bank", nil)
+	}
+	registered, ok, err := s.store.getBankInboxKey(ctx, owner, workspace)
+	if err != nil {
+		return status.Error(codes.Internal, "bank inbox lookup failed")
+	}
+	if !ok || !bytes.Equal(registered, publicKey) {
+		return s.bankKeyMismatch(ctx, owner, workspace)
+	}
+	return nil
 }
 
 // clientUserID is the opaque id Plaid knows a workspace's person by: keyed by
@@ -212,7 +261,8 @@ func (s *BankFeedService) clientUserID(owner, workspace string) string {
 // StartLink opens a Plaid Link session and issues a single-use session id for
 // it. A new link is refused once the plan's login limit is reached, and needs
 // UseLastConnections when only a few are left; a repair opens Link in update
-// mode for the login and is always allowed.
+// mode for the login and uses none. Either is refused before the person reaches
+// the bank when the device does not hold the registered inbox key.
 func (s *BankFeedService) StartLink(ctx context.Context, req backendrpc.StartBankLinkRequest) (backendrpc.StartBankLinkResponse, error) {
 	u, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
@@ -224,6 +274,11 @@ func (s *BankFeedService) StartLink(ctx context.Context, req backendrpc.StartBan
 		if _, err := s.store.getBankEnrollment(ctx, owner, workspace, req.RepairEnrollmentID); err != nil {
 			return backendrpc.StartBankLinkResponse{}, status.Error(codes.NotFound, "bank connection not found")
 		}
+	}
+	if err := s.checkLinkKey(ctx, owner, workspace, req.PublicKey); err != nil {
+		return backendrpc.StartBankLinkResponse{}, err
+	}
+	if req.RepairEnrollmentID != "" {
 		token, err := s.store.bankToken(ctx, req.RepairEnrollmentID, []byte(s.cfg.MasterKey))
 		if err != nil {
 			s.log.Error("read bank token for repair failed", "enrollment_id", req.RepairEnrollmentID, "err", err)
@@ -274,6 +329,11 @@ func (s *BankFeedService) checkBudget(ctx context.Context, useLast bool) error {
 // fetches it in the background. A repair session marks its login active
 // instead, keeping its token. Completing a session again, after a lost reply,
 // answers with the connection it already made.
+//
+// The device's inbox key is checked before the exchange, so a mismatch leaves
+// the public token unused, and again in the transaction that stores the login,
+// because the key may be replaced in between. A login refused that late is
+// removed at Plaid.
 func (s *BankFeedService) CompleteLink(ctx context.Context, req backendrpc.CompleteBankLinkRequest) (backendrpc.CompleteBankLinkResponse, error) {
 	u, owner, workspace, err := s.scope(ctx, req.BankWorkspace, true)
 	if err != nil {
@@ -292,8 +352,11 @@ func (s *BankFeedService) CompleteLink(ctx context.Context, req backendrpc.Compl
 	if sess.Used {
 		return s.completed(ctx, owner, workspace, sess.EnrollmentID)
 	}
+	if err := s.checkLinkKey(ctx, owner, workspace, req.PublicKey); err != nil {
+		return backendrpc.CompleteBankLinkResponse{}, err
+	}
 	if sess.RepairEnrollmentID != "" {
-		if err := s.store.completeBankRepair(ctx, req.SessionID, sess.RepairEnrollmentID, s.now()); err != nil {
+		if err := s.store.completeBankRepair(ctx, req.SessionID, sess.RepairEnrollmentID, req.PublicKey, s.now()); err != nil {
 			return s.completeFailed(ctx, req.SessionID, owner, workspace, u.ID, sess.RepairEnrollmentID, err)
 		}
 		s.log.Info("bank repaired", "enrollment_id", sess.RepairEnrollmentID)
@@ -314,7 +377,14 @@ func (s *BankFeedService) CompleteLink(ctx context.Context, req backendrpc.Compl
 	// could never be repaired.
 	e := bankEnrollment{EnrollmentID: ex.ItemID, OwnerID: owner, WorkspaceID: workspace, Institution: strings.TrimSpace(req.Institution),
 		InstitutionID: strings.TrimSpace(req.InstitutionID), CreatedBy: u.ID, CreatedAt: s.now()}
-	if err := s.store.putBankEnrollment(ctx, e, ex.AccessToken, []byte(s.cfg.MasterKey), req.SessionID, s.now()); err != nil {
+	err = s.store.putBankEnrollment(ctx, e, ex.AccessToken, []byte(s.cfg.MasterKey), req.SessionID, req.PublicKey, s.now())
+	if errors.Is(err, errBankLinkRefusedNewLogin) {
+		// Nothing here will ever use this login, so its access ends at Plaid.
+		if err := s.api.RemoveItem(context.WithoutCancel(ctx), ex.AccessToken); err != nil {
+			s.log.Error("plaid item of a refused link could not be removed", "enrollment_id", ex.ItemID, "code", plaid.Code(err))
+		}
+	}
+	if err != nil {
 		return s.completeFailed(ctx, req.SessionID, owner, workspace, u.ID, ex.ItemID, err)
 	}
 	if resp, err := s.api.Accounts(ctx, ex.AccessToken); err == nil {
@@ -365,6 +435,8 @@ func (s *BankFeedService) completeFailed(ctx context.Context, sessionID, owner, 
 			return s.completed(ctx, owner, workspace, sess.EnrollmentID)
 		}
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.PermissionDenied, "this bank connection expired; start again")
+	case errors.Is(err, errBankInboxKeyMismatch):
+		return backendrpc.CompleteBankLinkResponse{}, s.bankKeyMismatch(ctx, owner, workspace)
 	case errors.Is(err, errBankEnrollmentNotFound):
 		return backendrpc.CompleteBankLinkResponse{}, status.Error(codes.PermissionDenied, "this bank login belongs to another workspace")
 	default:
