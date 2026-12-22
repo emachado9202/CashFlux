@@ -236,6 +236,7 @@ func notifySettings(props notifySettingsProps) uic.Node {
 					},
 				}),
 			}),
+			uic.CreateElement(bankPushRow, struct{}{}),
 			uic.CreateElement(digestCadenceRow, notifySubRowProps{OnChanged: bumpLocal}),
 			uic.CreateElement(quietHoursRow, notifySubRowProps{OnChanged: bumpLocal}),
 		),

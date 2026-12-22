@@ -51,7 +51,7 @@ const CORE_WASM_ALTERNATIVES = ["./bin/main.wasm", "./bin/main.wasm.gz"];
 // same build cache, failures logged. A missing chart library degrades one
 // view offline; it must not block the whole update.
 const CORE_OPTIONAL = [
-  "./services-worker.js", "./bin/services.wasm.gz", "./bin/services.wasm",
+  "./push.js", "./services-worker.js", "./bin/services.wasm.gz", "./bin/services.wasm",
   "./icon-192.png", "./icon-512.png", "./icon-maskable-192.png",
   "./icon-maskable-512.png", "./apple-touch-icon.png", "./favicon-16.png",
   "./chart.js", "./muzak.js", "./wonder.js", "./countup.js", "./mermaid.min.js", "./mermaid.js",
@@ -328,6 +328,43 @@ self.addEventListener("message", (event) => {
   if (data === "SKIP_WAITING" || (data && data.type === "SKIP_WAITING")) {
     event.waitUntil(self.skipWaiting());
   }
+});
+
+// A push notification from the server (internal/pushnotice): a title, a line
+// of text, the page a tap opens and an optional tag. Safari ends a
+// subscription whose push shows nothing, so a notification is ALWAYS shown,
+// even when the message cannot be read.
+self.addEventListener("push", (event) => {
+  let notice = {};
+  try {
+    const sent = event.data ? event.data.json() : null;
+    if (sent && typeof sent === "object") notice = sent;
+  } catch (e) {}
+  const text = (v) => (typeof v === "string" ? v : "");
+  const options = {
+    body: text(notice.body) || "Open CashFlux to see what changed.",
+    icon: "./icon-192.png",
+    badge: "./icon-192.png",
+    data: { url: text(notice.url) },
+  };
+  if (text(notice.tag)) options.tag = text(notice.tag);
+  event.waitUntil(self.registration.showNotification(text(notice.title) || "CashFlux", options));
+});
+
+// A tap brings the open app forward as it is, so nothing the person was
+// writing is lost; with no window open it opens the page the notice names.
+// Only a path inside the app is opened, never an address from the message.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const path = String((event.notification.data && event.notification.data.url) || "/");
+  const target = new URL(/^\/(?!\/)/.test(path) ? "." + path : "./", self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windows) {
+      if ("focus" in client) return client.focus();
+    }
+    return self.clients.openWindow(target);
+  })());
 });
 
 // A guaranteed Response so respondWith() is NEVER handed undefined (which throws

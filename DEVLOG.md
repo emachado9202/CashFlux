@@ -1,3 +1,21 @@
+## 2026-12-21 — Web Push: the device turns it on
+
+Last steps of push: the service worker, the page helper, the client flow and the Settings row.
+
+**On or off is a fact about one device.** The row reads it from the browser's push subscription and the server's row, through the pure `pushview.StateOf`. It is not a setting: `SetBrowserNotifyEnabled` writes `settingskv`, which syncs, and a synced key would turn a phone on because a laptop was. `pushview.Reconcile` says what a device that is on needs when the app opens: register again (the server lost the row, another workspace, another person on this browser) or subscribe again (the server's key changed). A device with no subscription is left alone, so opening the app never asks for permission.
+
+**JavaScript, where it has to be.**
+- `web/sw.js` shows what arrives. It always shows something, even for a message it cannot read, because Safari ends a subscription whose push shows nothing. A tap focuses the open app without navigating it, so nothing being typed is lost; with no window it opens the notice's page, and only a path inside the app.
+- `web/push.js` is the page's half: `state`, `enable`, `disable`, each resolving to a plain object and never rejecting. `enable` calls `Notification.requestPermission()` first thing, because Safari takes it only straight from a tap. For the same reason the row fetches the server's key when it mounts, so the tap handler can call `enable` without waiting on the network.
+- The desktop app has `PushManager` but no push service behind it, so it reports unsupported and the row says to use a browser.
+
+**Sign-out.** `endPageSessionThen` first removes the device's subscription from the browser and the server, bounded to five seconds, while the session can still say so. All four sign-out paths go through it.
+
+**Tests.**
+- `e2e/unit/sw-push.test.mjs` runs the worker's handlers in a VM. It caught a real fault: a message whose JSON is `null` threw before `showNotification`.
+- `e2e/regression/push_settings.spec.mjs` drives the real app against a real server with `web/push.js` replaced by a helper that keeps a made-up subscription with real keys (Chromium under test cannot reach a push service). It covers signed out, off, on, on after a reload, off, and sign-out removing the subscription. 5 of 6 runs pass; the sixth stalled in the shared unlock helper before reaching the row.
+- Not tested by a machine: a real notification arriving on a real device. That needs the owner's phone.
+
 ## 2026-12-21 — Web Push: the server sends
 
 Step two and three of push: storage, RPCs and the sending hooks.

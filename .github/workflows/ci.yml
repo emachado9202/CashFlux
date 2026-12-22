@@ -106,7 +106,7 @@ jobs:
       - uses: ./.github/actions/e2e-build
 
       - name: Browser storage privacy tests
-        run: node --test e2e/unit/sw-cache.test.mjs e2e/unit/device-erase.test.mjs
+        run: node --test e2e/unit/sw-cache.test.mjs e2e/unit/sw-push.test.mjs e2e/unit/device-erase.test.mjs
 
   e2e:
     name: E2E deploy gate (@prod) ${{ matrix.shard }}/2

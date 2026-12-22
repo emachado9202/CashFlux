@@ -176,6 +176,8 @@ func Run() {
 	bootTiming.MeasureDetail("undoBaselineMs", initUndo) // baseline snapshot after hydration (C78)
 	// Bank feed: imports what the server fetched, after sync has had a moment.
 	startBankFeedLoop()
+	// Push notifications: keep a device that turned them on registered.
+	startPushReconcile()
 	if appstate.Default != nil {
 		bootTiming.MeasureDetail("auditFeedRestoreMs", appstate.Default.LoadAuditIntoFeed)
 	}

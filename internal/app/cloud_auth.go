@@ -424,6 +424,12 @@ func installSessionCookie(ctx context.Context, scope refreshScope, pair backendr
 // endPageSessionThen uses the outgoing credential for best-effort revocation
 // before durably deleting it. A failed local delete keeps the page for retry.
 func endPageSessionThen(pr prefs.Prefs, done func(error)) {
+	// This device stops getting the account's notifications first, while the
+	// session can still tell the server.
+	leavePushThen(func() { endPageSession(pr, done) })
+}
+
+func endPageSession(pr prefs.Prefs, done func(error)) {
 	scope := outgoingRefreshScope()
 	if scope == nil {
 		if !backendSessionReady() {
