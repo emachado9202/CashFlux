@@ -16,3 +16,43 @@ ExecStart=/opt/cashflux/bin/cashflux-autoupdate.sh
 TimeoutStartSec=1800
 StandardOutput=journal
 StandardError=journal
+
+# systemd gives root services no HOME. docker looks there for a registry login,
+# and cosign keeps Sigstore's trust root in TUF_ROOT between runs.
+Environment=HOME=/root
+Environment=TUF_ROOT=/var/cache/cashflux-autoupdate/sigstore
+CacheDirectory=cashflux-autoupdate
+CacheDirectoryMode=0700
+
+# Limits for what git, cosign and sqlite3 could do if one of them were tricked by
+# what it downloads. They are not a wall around this script: it needs the Docker
+# socket, and that alone is worth root.
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+# The app directory (.env), the live database (SQLite writes beside it even to
+# copy it), the copies, and the lock. The unit does not start if one is missing.
+ReadWritePaths=/opt/cashflux /var/lib/cashflux /root/cashflux-safety /run/lock
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectProc=invisible
+# The database belongs to the container's user, not to root: DAC_OVERRIDE reads
+# it, and with CHOWN SQLite gives any -wal or -shm file it creates back to that
+# user. Without CHOWN the server could be locked out of its own database.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
