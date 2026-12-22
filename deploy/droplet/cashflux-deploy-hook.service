@@ -23,9 +23,25 @@ ExecStart=/usr/bin/webhook -hooks /opt/cashflux-hook/deploy-hooks.json -template
 # The gateway address exists only once Docker has created the network.
 Restart=always
 RestartSec=5
+
+# The hook starts the updater through sudo, which needs to gain privileges. So
+# NoNewPrivileges must stay off, and with it every option that turns it on by
+# itself for a service with User=: SystemCallFilter, SystemCallArchitectures,
+# RestrictAddressFamilies, RestrictNamespaces, RestrictRealtime,
+# RestrictSUIDSGID, LockPersonality, MemoryDenyWriteExecute, PrivateDevices,
+# ProtectClock, ProtectHostname and ProtectKernel*. systemd-analyze will suggest
+# them; adding one makes every deploy request fail at sudo.
+UMask=0077
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectControlGroups=true
+ProtectProc=invisible
+# What sudo itself needs, and nothing more for anything it starts.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_SYS_RESOURCE
+# Only the Docker network Caddy is on. localhost is for sudo's host name lookup.
+IPAddressDeny=any
+IPAddressAllow=localhost 172.30.10.0/24
 
 [Install]
 WantedBy=multi-user.target

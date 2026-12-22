@@ -9,6 +9,10 @@ and every commit updates this file under `Unreleased`.
 ### Security
 - A signed-in session can no longer redirect a connected bank's history to another key. While a bank is connected, the household's bank key can only be replaced on the server itself, and a bank is only linked by a device that holds the registered key.
 - The sync server refuses client protocol levels it does not know, so one bad write can no longer lock every device out of a workspace.
+- The production updater only installs a release whose tag is signed with the owner's key and whose image was built by the release workflow from that exact commit. The image is pinned by its digest.
+- Release images are signed, after vet, a vulnerability scan and the security-relevant tests pass on the tagged commit.
+- GitHub Actions are pinned to exact commits and each job gets only the permissions it needs.
+- The updater and deploy hook services run sandboxed.
 
 ### Added
 - A `reset-bank-inbox-key` server command, and a recovery code in Settings → Cloud → Bank connections, for a household whose data lost its bank key.
@@ -16,6 +20,11 @@ and every commit updates this file under `Unreleased`.
 ### Changed
 - Read-only accounts can see the bank connections but no longer change them.
 - An installed app still running an older version must be reloaded before it can connect or repair a bank.
+- `tools/release.sh` needs an SSH signing key and pushes main and the tag together or not at all.
+- `CASHFLUX_DEPLOY_HOOK_URL` is now a repository secret instead of a variable, because GitHub prints variables in public logs.
+
+### Fixed
+- An update whose container fails to start now goes back to the previous version instead of staying on the broken one.
 
 ## [3.3.1] - 2026-12-22
 

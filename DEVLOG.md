@@ -1,3 +1,11 @@
+## 2026-12-22 — A release chain that does not trust GitHub
+
+The updater installed whatever the newest tag's image was, so a stolen GitHub account or a hijacked action meant root on the server. Checks inside release.yml cannot stop the first case, because the workflow is read from the tagged commit. The droplet now verifies an SSH-signed tag against a key GitHub never holds, then uses cosign to tie the image digest to that commit. The digest is resolved once, verified, pulled and pinned.
+
+release.yml is split into verify, publish and notify, so the job with the hook secret runs no third-party code and the job that publishes never sees it. The shared build cache is gone: any workflow on main could have poisoned it. Repository variables turned out to be printed in public logs, so the hook URL became a secret.
+
+Known gap: cosign cannot require a GitHub-hosted runner, so whoever holds the account might re-run a signed build on their own. Signing and verifying against GHCR has not run yet; the first signed release is the test. Until the new updater is installed on the droplet, the old one stays in force.
+
 ## 2026-12-22 — The bank inbox key is write-once, and unknown protocol levels are refused
 
 Two server holes from the security review. The bank inbox key could be replaced by any signed-in session, which then received up to two years of history sealed to its own key, without the household's passcode. It is now write-once while a bank is connected, checked in the same write-locked transaction, and linking requires the device to hold the registered key, before the token exchange and again when the login is stored. Recovery is an operator command that installs the household's new key in one step rather than clearing the old one: an empty slot would go to whoever called first.

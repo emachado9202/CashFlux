@@ -6,7 +6,13 @@
 #      a tag that disagrees with it),
 #   2. turns CHANGELOG.md's "Unreleased" section into "[X.Y.Z] - today" under a
 #      fresh empty "Unreleased", and adds a DEVLOG entry,
-#   3. commits "chore: release vX.Y.Z" and creates the annotated tag vX.Y.Z.
+#   3. commits "chore: release vX.Y.Z" and creates the signed tag vX.Y.Z.
+#
+# The tag must be signed with the SSH key the droplet trusts; it deploys nothing
+# else. Name that key's public half (the private half stays beside it, in the
+# ssh agent or on a security key) in CASHFLUX_SIGNING_KEY, or once per clone:
+#   git config --local cashflux.signingKey ~/.ssh/cashflux-release.pub
+# deploy/droplet/README.md explains how to create the key and install it.
 #
 # Without --push it stops there and prints the push command, so the commit and
 # tag can be checked first. Pushing the tag is what releases: release.yml
@@ -37,6 +43,29 @@ CURRENT="$(sed -n 's/.*Version = "\(.*\)".*/\1/p' "${VERSION_FILE}")"
 [ "$(printf '%s\n%s\n' "${CURRENT}" "${VERSION}" | sort -V | tail -1)" = "${VERSION}" ] && [ "${CURRENT}" != "${VERSION}" ] ||
   die "${VERSION} is not newer than the current ${CURRENT}"
 
+# Checked before anything changes, so a missing key leaves nothing half done.
+SIGNING_KEY="${CASHFLUX_SIGNING_KEY:-$(git config --local --type=path cashflux.signingKey || true)}"
+[ -n "${SIGNING_KEY}" ] || die "no release signing key is set up, and the droplet refuses unsigned tags.
+  Create one as deploy/droplet/README.md describes, then run
+    git config --local cashflux.signingKey ~/.ssh/cashflux-release.pub
+  or set CASHFLUX_SIGNING_KEY for this run."
+SIGNING_KEY="${SIGNING_KEY%.pub}.pub"
+ssh-keygen -l -f "${SIGNING_KEY}" >/dev/null 2>&1 || die "${SIGNING_KEY} is not a readable SSH public key"
+
+# sign_tag: create the signed tag, then check it the way the droplet will.
+sign_tag() {
+  local signers
+  git -c gpg.format=ssh -c "user.signingKey=${SIGNING_KEY}" tag -s "${TAG}" -m "CashFlux ${TAG}" || return 1
+  signers="$(mktemp)"
+  echo "release@cashflux namespaces=\"git\" $(cat "${SIGNING_KEY}")" >"${signers}"
+  if ! git -c gpg.ssh.program=ssh-keygen -c "gpg.ssh.allowedSignersFile=${signers}" verify-tag "${TAG}"; then
+    rm -f "${signers}"
+    git tag -d "${TAG}" >/dev/null
+    return 1
+  fi
+  rm -f "${signers}"
+}
+
 TODAY="$(date -u +%Y-%m-%d)"
 sed -i.bak "s/Version = \"${CURRENT}\"/Version = \"${VERSION}\"/" "${VERSION_FILE}" && rm -f "${VERSION_FILE}.bak"
 grep -q "Version = \"${VERSION}\"" "${VERSION_FILE}" || die "could not update ${VERSION_FILE}"
@@ -63,7 +92,10 @@ mv "${DEVLOG_NEW}" DEVLOG.md
 
 git add "${VERSION_FILE}" CHANGELOG.md DEVLOG.md
 git commit --quiet -m "chore: release ${TAG}"
-git tag -a "${TAG}" -m "CashFlux ${TAG}"
+sign_tag || die "the release commit exists but ${TAG} could not be signed. Nothing was pushed.
+  Fix the key, then either finish by hand with
+    git -c gpg.format=ssh -c user.signingKey=${SIGNING_KEY} tag -s ${TAG} -m 'CashFlux ${TAG}'
+  or drop the commit you have not pushed and run this script again."
 echo "Committed and tagged ${TAG} at $(git rev-parse --short HEAD)."
 
 # release_notes prints the CHANGELOG section of VERSION without its heading.
@@ -87,9 +119,10 @@ publish_release() {
 }
 
 if [ "${PUSH}" = "--push" ]; then
-  git push origin main "${TAG}"
+  # Both or neither: release.yml refuses a tag whose commit is not on main.
+  git push --atomic origin main "${TAG}"
   publish_release
   echo "Pushed and published. Watch the build: gh run list -w release.yml -L 1"
 else
-  echo "Check it, then release with: git push origin main ${TAG} && gh release create ${TAG} --verify-tag --title \"CashFlux ${TAG}\" --notes-file <changelog section>"
+  echo "Check it, then release with: git push --atomic origin main ${TAG} && gh release create ${TAG} --verify-tag --title \"CashFlux ${TAG}\" --notes-file <changelog section>"
 fi

@@ -144,7 +144,7 @@ and rollback is `docker compose down && systemctl start cashflux`.
    plus a `sha-` tag, and refuses to publish if the tag disagrees with
    `internal/version/version.go`. The namespace is the repository owner's, so a
    fork publishes to its own registry.
-2. It then POSTs the URL in the `CASHFLUX_DEPLOY_HOOK_URL` repository variable
+2. It then POSTs the URL in the `CASHFLUX_DEPLOY_HOOK_URL` repository secret
    (for example `https://<your domain>/internal/deploy-hook`) with a
    shared-secret header. The step is skipped while the variable or the
    `CASHFLUX_DEPLOY_HOOK_SECRET` secret is unset. **No tag and no command travel with that request** — it
