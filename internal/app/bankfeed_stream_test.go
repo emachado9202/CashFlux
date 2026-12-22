@@ -160,7 +160,7 @@ func TestBankStreamGapAsksForTheWholeHistoryOnceAndAppliesNothing(t *testing.T) 
 	if len(out.Imports) != 0 || len(srv.acked) != 0 || len(d.app.Transactions()) != 0 {
 		t.Fatalf("a gap applied something: imports %d, acked %v, rows %v", len(out.Imports), srv.acked, rowIDs(d.app))
 	}
-	if !reflect.DeepEqual(d.calls, []string{"status", "synced", "setkey", "refresh", "pull", "backfill:enr_1"}) {
+	if !reflect.DeepEqual(d.calls, []string{"status", "synced", "pushed", "setkey", "refresh", "pull", "backfill:enr_1"}) {
 		t.Fatalf("calls = %v", d.calls)
 	}
 	d.calls = nil

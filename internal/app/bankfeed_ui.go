@@ -40,6 +40,9 @@ var bankFeedRecent struct {
 	unlinked []bankfeed.BankAccountSnapshot
 	drift    []bankfeedview.DriftNote
 	conns    []backendrpc.BankConnection
+	// keyNotHeld is whether the last pass found that this data does not hold
+	// the inbox key the server registered.
+	keyNotHeld bool
 }
 
 // bankRecentForLocked makes the cache belong to app, dropping another
@@ -48,6 +51,7 @@ func bankRecentForLocked(app *appstate.App) {
 	if bankFeedRecent.app != app {
 		bankFeedRecent.app = app
 		bankFeedRecent.unlinked, bankFeedRecent.drift, bankFeedRecent.conns = nil, nil, nil
+		bankFeedRecent.keyNotHeld = false
 	}
 }
 
@@ -64,6 +68,39 @@ func recordBankImports(app *appstate.App, imports []appstate.BankImportResult) {
 	bankRecentForLocked(app)
 	bankFeedRecent.unlinked = bankfeedview.MergeUnlinked(bankFeedRecent.unlinked, imports)
 	bankFeedRecent.drift = bankfeedview.MergeDrift(bankFeedRecent.drift, fresh, imports)
+}
+
+// recordBankKeyState keeps what a pass found out about the inbox key for the
+// card and reports whether that changed.
+func recordBankKeyState(app *appstate.App, state bankKeyState) bool {
+	if state == bankKeyUnknown {
+		return false
+	}
+	bankFeedRecent.mu.Lock()
+	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(app)
+	was := bankFeedRecent.keyNotHeld
+	bankFeedRecent.keyNotHeld = state == bankKeyNotHeld
+	return was != bankFeedRecent.keyNotHeld
+}
+
+func (bankFeedUI) KeyNotHeld() bool {
+	bankFeedRecent.mu.Lock()
+	defer bankFeedRecent.mu.Unlock()
+	bankRecentForLocked(appstate.Default)
+	return bankFeedRecent.keyNotHeld
+}
+
+func (bankFeedUI) RecoveryCode(ctx context.Context) (string, error) {
+	run, ok := currentBankFeedRun()
+	if !ok {
+		return "", errors.New("this workspace is not ready to sync")
+	}
+	code, err := run.recoveryCode(ctx)
+	if err != nil {
+		logBankConnect("bank recovery code could not be made", err)
+	}
+	return code, err
 }
 
 func (bankFeedUI) LastUnlinked() []bankfeed.BankAccountSnapshot {
@@ -163,6 +200,15 @@ func rpcCode(err error) string {
 	return ""
 }
 
+// rpcReason is the structured reason of a server error, or "".
+func rpcReason(err error) string {
+	var rpcErr *rpcprotocol.Error
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Reason
+	}
+	return ""
+}
+
 // Connect opens the bank sign-in window straight from the click, so the
 // browser allows it, then starts the connection (or the repair of
 // repairEnrollmentID) on the server, runs Plaid Link in the window, completes
@@ -198,19 +244,33 @@ func (bankFeedUI) Connect(repairEnrollmentID string, useLastConnections bool, do
 // connectBank is one connect or repair attempt in the window w, which it
 // closes before it returns, whatever the outcome.
 func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string, useLast bool, w *bankConnectWindow) screens.BankConnectResult {
+	key, err := bankLinkKey(ctx, ws)
+	if err != nil {
+		w.close()
+		if ctx.Err() != nil {
+			return screens.BankConnectResult{Outcome: screens.BankConnectCancelled}
+		}
+		logBankConnect("bank connection could not start", err)
+		if errors.Is(err, appstate.ErrBankInboxKeyNotHeld) || rpcprotocol.HasReason(err, backendrpc.BankErrKeyMismatch) {
+			return screens.BankConnectResult{Outcome: screens.BankConnectKeyMismatch}
+		}
+		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
+	}
 	start, err := bankFeedRPC{}.StartLink(ctx, backendrpc.StartBankLinkRequest{BankWorkspace: ws,
-		UseLastConnections: useLast, RepairEnrollmentID: repair})
+		UseLastConnections: useLast, RepairEnrollmentID: repair, PublicKey: key})
 	if err != nil {
 		w.close()
 		if ctx.Err() != nil {
 			// Stop waiting, or the attempt timed out.
 			return screens.BankConnectResult{Outcome: screens.BankConnectCancelled}
 		}
-		switch bankfeedview.RefusalFor(rpcCode(err)) {
+		switch bankfeedview.RefusalFor(rpcCode(err), rpcReason(err)) {
 		case bankfeedview.StartNeedsConfirm:
 			return screens.BankConnectResult{Outcome: screens.BankConnectNeedsConfirm}
 		case bankfeedview.StartAtLimit:
 			return screens.BankConnectResult{Outcome: screens.BankConnectAtLimit}
+		case bankfeedview.StartKeyMismatch:
+			return screens.BankConnectResult{Outcome: screens.BankConnectKeyMismatch}
 		}
 		logBankConnect("bank connection could not start", err)
 		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
@@ -225,8 +285,17 @@ func connectBank(ctx context.Context, ws backendrpc.BankWorkspace, repair string
 		return screens.BankConnectResult{Outcome: screens.BankConnectFailed}
 	}
 	req := answer.Link
-	req.BankWorkspace = ws
+	req.BankWorkspace, req.PublicKey = ws, key
 	return completeBankLink(req)
+}
+
+// bankLinkKey is the inbox public key to connect a bank to ws with.
+func bankLinkKey(ctx context.Context, ws backendrpc.BankWorkspace) ([]byte, error) {
+	run, ok := currentBankFeedRun()
+	if !ok || run.workspace != ws {
+		return nil, errors.New("this workspace is not ready to sync")
+	}
+	return run.linkKey(ctx)
 }
 
 func logBankConnect(msg string, err error) {
@@ -255,6 +324,10 @@ func completeBankLink(req backendrpc.CompleteBankLinkRequest) screens.BankConnec
 			if resp.Connection.Institution != "" {
 				result.Institution = resp.Connection.Institution
 			}
+			break
+		}
+		if rpcReason(err) == backendrpc.BankErrKeyMismatch {
+			result.Outcome = screens.BankConnectKeyMismatch
 			break
 		}
 		if code := rpcCode(err); code == "PermissionDenied" || code == "InvalidArgument" || code == "NotFound" {

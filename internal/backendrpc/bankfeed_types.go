@@ -27,6 +27,17 @@ const (
 	BankConnectionNeedsSignin = "needs_signin"
 )
 
+// Structured reasons (rpcprotocol.HasReason) of a refused bank key or link.
+const (
+	// BankErrKeyMismatch: the inbox key the device holds is not the one the
+	// workspace registered, or the registered one cannot be replaced because a
+	// bank is connected.
+	BankErrKeyMismatch = "BANK_KEY_MISMATCH"
+	// BankErrClientOutdated: the request came from an older app that does not
+	// say which inbox key it holds; reloading the app fixes it.
+	BankErrClientOutdated = "BANK_CLIENT_OUTDATED"
+)
+
 // BankWorkspace addresses the shared workspace a bank connection belongs to.
 // Owner is empty for the caller's own workspace.
 type BankWorkspace struct {
@@ -115,7 +126,9 @@ type BankFeedStatusResponse struct {
 }
 
 // SetBankInboxKeyRequest registers the public key the workspace's devices
-// open inbox items with.
+// open inbox items with. While the workspace has a bank connected, a different
+// key than the registered one is refused with BankErrKeyMismatch: only the
+// server's operator can replace it then.
 type SetBankInboxKeyRequest struct {
 	BankWorkspace
 	PublicKey []byte `json:"publicKey"`
@@ -133,6 +146,11 @@ type StartBankLinkRequest struct {
 	// RepairEnrollmentID names the login to repair: Link opens in update mode
 	// for it, and no new login is used.
 	RepairEnrollmentID string `json:"repairEnrollmentId,omitempty"`
+	// PublicKey is the inbox public key the device holds the private half of.
+	// The server links a bank only when it is the registered one, so history is
+	// never sealed to a key somebody else registered. An older app omits it and
+	// is refused with BankErrClientOutdated.
+	PublicKey []byte `json:"publicKey,omitempty"`
 }
 
 // StartBankLinkResponse carries what Plaid Link needs.
@@ -161,6 +179,9 @@ type CompleteBankLinkRequest struct {
 	// institution_id.
 	Institution   string `json:"institution,omitempty"`
 	InstitutionID string `json:"institutionId,omitempty"`
+	// PublicKey is the device's inbox public key, checked again as in
+	// StartBankLinkRequest.
+	PublicKey []byte `json:"publicKey,omitempty"`
 }
 
 // CompleteBankLinkResponse describes the linked connection.

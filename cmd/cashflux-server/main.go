@@ -155,6 +155,25 @@ func main() {
 		fmt.Printf("ai_keys_rotated=%d\n", count)
 		return
 	}
+	// reset-bank-inbox-key is how a household that lost its bank inbox key gets
+	// its bank feed back. It is a command and not an API call on purpose: see
+	// docs/BANK_FEED_PLAID.md, "The inbox key".
+	if len(os.Args) > 1 && os.Args[1] == "reset-bank-inbox-key" {
+		store, err := server.OpenStore(filepath.Join(cfg.DataDir, "cashflux-server.db"))
+		if err != nil {
+			logger.Error("open store failed", "error", err)
+			os.Exit(1)
+		}
+		resetCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		err = server.RunResetBankInboxKey(resetCtx, store, os.Args[2:], os.Stdout)
+		cancel()
+		_ = store.Close()
+		if err != nil {
+			logger.Error("bank inbox key reset failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "gc-blobs" {
 		store, err := server.OpenStore(filepath.Join(cfg.DataDir, "cashflux-server.db"))
 		if err != nil {

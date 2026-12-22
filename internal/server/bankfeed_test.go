@@ -42,6 +42,7 @@ type fakePlaid struct {
 	syncAccounts []bankfeed.BankAccountSnapshot
 	verifyErr    error
 	onSync       func()
+	onExchange   func()
 	linkReqs     []plaid.LinkTokenRequest
 	syncCursors  []string
 	removed      []string
@@ -56,6 +57,12 @@ func (f *fakePlaid) CreateLinkToken(_ context.Context, req plaid.LinkTokenReques
 }
 
 func (f *fakePlaid) ExchangePublicToken(_ context.Context, publicToken string) (plaid.Exchange, error) {
+	f.mu.Lock()
+	hook := f.onExchange
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.exchanges++
@@ -176,16 +183,16 @@ func (f *bankFixture) setKey() {
 	}
 }
 
-// connect runs StartLink and CompleteLink for publicToken without touching
-// the inbox key.
+// connect runs StartLink and CompleteLink for publicToken on a workspace whose
+// inbox key is already registered.
 func (f *bankFixture) connect(publicToken string) backendrpc.BankConnection {
 	f.t.Helper()
-	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws})
+	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, PublicKey: f.keys.Public})
 	if err != nil || start.SessionID == "" || start.LinkToken == "" || start.Environment != plaid.EnvSandbox {
 		f.t.Fatalf("StartLink = %+v, %v", start, err)
 	}
 	resp, err := f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: start.SessionID,
-		PublicToken: publicToken, Institution: "Chase", InstitutionID: "ins_3"})
+		PublicKey: f.keys.Public, PublicToken: publicToken, Institution: "Chase", InstitutionID: "ins_3"})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -415,7 +422,7 @@ func TestBankFeedMarksALoginThatNeedsTheBankSignInAgain(t *testing.T) {
 	// public token and uses no new login, even at the limit.
 	f.svc.cfg.Plaid.ItemLimit = 1
 	f.api.syncErr = nil
-	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1"})
+	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1", PublicKey: f.keys.Public})
 	if err != nil {
 		t.Fatalf("repair at the limit: %v", err)
 	}
@@ -423,7 +430,7 @@ func TestBankFeedMarksALoginThatNeedsTheBankSignInAgain(t *testing.T) {
 		t.Fatalf("repair link token request = %+v", req)
 	}
 	exchanges := f.api.exchanges
-	resp, err := f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: start.SessionID})
+	resp, err := f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: start.SessionID, PublicKey: f.keys.Public})
 	if err != nil || resp.Connection.Status != bankStatusActive || resp.Connection.EnrollmentID != "item_1" || f.api.exchanges != exchanges {
 		t.Fatalf("repair = %+v, %v (exchanges %d → %d)", resp, err, exchanges, f.api.exchanges)
 	}
@@ -433,8 +440,8 @@ func TestBankFeedMarksALoginThatNeedsTheBankSignInAgain(t *testing.T) {
 	}
 	// A repair session resolves only to its own login, even with a public
 	// token for another.
-	start, _ = f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1"})
-	resp, err = f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: start.SessionID, PublicToken: "public-2"})
+	start, _ = f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1", PublicKey: f.keys.Public})
+	resp, err = f.svc.CompleteLink(f.ctx(), backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: start.SessionID, PublicKey: f.keys.Public, PublicToken: "public-2"})
 	if err != nil || resp.Connection.EnrollmentID != "item_1" || f.api.exchanges != exchanges {
 		t.Fatalf("repair with a public token = %+v, %v", resp, err)
 	}
@@ -443,12 +450,12 @@ func TestBankFeedMarksALoginThatNeedsTheBankSignInAgain(t *testing.T) {
 func TestBankFeedLinkSessions(t *testing.T) {
 	f := newBankFixture(t)
 	f.setKey()
-	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws})
+	start, err := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, PublicKey: f.keys.Public})
 	if err != nil {
 		t.Fatal(err)
 	}
 	complete := func(ctx context.Context, session, publicToken string) (backendrpc.CompleteBankLinkResponse, error) {
-		return f.svc.CompleteLink(ctx, backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: session, PublicToken: publicToken})
+		return f.svc.CompleteLink(ctx, backendrpc.CompleteBankLinkRequest{BankWorkspace: f.ws, SessionID: session, PublicKey: f.keys.Public, PublicToken: publicToken})
 	}
 	if _, err := complete(authCtx(f.stranger), start.SessionID, "public-1"); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("another user's session: %v", err)
@@ -474,7 +481,7 @@ func TestBankFeedLinkSessions(t *testing.T) {
 	if err != nil || again.Connection.EnrollmentID != "item_1" || f.api.exchanges != exchanges {
 		t.Fatalf("second completion = %+v, %v", again, err)
 	}
-	expired, _ := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws})
+	expired, _ := f.svc.StartLink(f.ctx(), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, PublicKey: f.keys.Public})
 	f.now = f.now.Add(bankLinkSessionTTL + time.Minute)
 	if _, err := complete(f.ctx(), expired.SessionID, "public-2"); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("an expired session was accepted: %v", err)
@@ -497,7 +504,7 @@ func TestBankFeedKeepsWorkspacesApart(t *testing.T) {
 	if _, err := f.svc.Disconnect(authCtx(f.stranger), backendrpc.DisconnectBankRequest{BankWorkspace: other, EnrollmentID: "item_1"}); status.Code(err) != codes.NotFound {
 		t.Fatalf("a stranger disconnected the bank: %v", err)
 	}
-	if _, err := f.svc.StartLink(authCtx(f.stranger), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1"}); status.Code(err) != codes.NotFound {
+	if _, err := f.svc.StartLink(authCtx(f.stranger), backendrpc.StartBankLinkRequest{BankWorkspace: f.ws, RepairEnrollmentID: "item_1", PublicKey: f.keys.Public}); status.Code(err) != codes.NotFound {
 		t.Fatalf("a stranger repaired another workspace's login: %v", err)
 	}
 	st, err := f.svc.Status(authCtx(f.stranger), backendrpc.BankFeedStatusRequest{BankWorkspace: f.ws})
@@ -679,9 +686,10 @@ VALUES(?, 'someone', 'w', 'removed', 'someone', '')`, fmt.Sprintf("%s_%d", prefi
 			}
 		}
 	}
+	f.setKey()
 	insert("old", plaidDefaultItemLimit-bankLowConnections)
 	start := func(req backendrpc.StartBankLinkRequest) error {
-		req.BankWorkspace = f.ws
+		req.BankWorkspace, req.PublicKey = f.ws, f.keys.Public
 		_, err := f.svc.StartLink(f.ctx(), req)
 		return err
 	}
@@ -713,12 +721,20 @@ func TestBankFeedNewInboxKeyRefetchesTheWholeHistory(t *testing.T) {
 		t.Fatal("setup: want two waiting items")
 	}
 
-	// A device registers a different key, right after a fetch: what waited is
-	// dropped and the whole history is sealed again for the new key, at once.
+	// The operator replaces the key right after a fetch: what waited is dropped
+	// and the next check, not a poll interval later, seals the whole history
+	// again for the new key.
 	f.now = f.now.Add(time.Second)
 	f.api.history = append(f.api.history, plaidRow("txn_2", "3.00", "2026-12-14"))
 	f.keys, _ = bankfeed.GenerateInboxKeyPair()
-	f.setKey()
+	if res, err := f.store.resetBankInboxKey(context.Background(), f.owner, f.ws.Workspace, f.keys.Public, f.now); err != nil ||
+		res != (bankResetResult{Changed: true, Dropped: 2, Logins: 1}) {
+		t.Fatalf("reset = %+v, %v", res, err)
+	}
+	if len(f.inbox()) != 0 {
+		t.Fatal("items sealed to the old key are still waiting")
+	}
+	f.svc.pollDue(context.Background())
 	items := f.inbox()
 	if len(items) != 1 || !items[0].Full || items[0].Seq != 3 || len(items[0].Added) != 2 {
 		t.Fatalf("after a new key = %+v, want one full item for the new key", items)
@@ -751,7 +767,15 @@ func TestBankFeedNewInboxKeyRefetchesTheWholeHistory(t *testing.T) {
 
 func TestBankFeedFirstInboxKeyFetchesWhatWasLinkedBefore(t *testing.T) {
 	f := newBankFixture(t)
-	f.connect("public-1")
+	f.link()
+	// A login linked before linking required a key.
+	for _, q := range []string{`DELETE FROM bank_inbox_keys`, `DELETE FROM bank_inbox`, `UPDATE bank_enrollments SET sync_cursor = ''`} {
+		if _, err := f.store.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.api.syncCursors = nil
+	f.pollLater()
 	if items := f.inbox(); len(items) != 0 {
 		t.Fatalf("sealed with no inbox key: %+v", items)
 	}
@@ -773,7 +797,7 @@ func TestBankFeedDropsAFetchTheInboxMovedPast(t *testing.T) {
 	newKeys, _ := bankfeed.GenerateInboxKeyPair()
 	f.api.onSync = func() {
 		f.api.onSync = nil
-		if _, err := f.store.setBankInboxKey(context.Background(), f.owner, f.ws.Workspace, newKeys.Public, f.now); err != nil {
+		if _, err := f.store.resetBankInboxKey(context.Background(), f.owner, f.ws.Workspace, newKeys.Public, f.now); err != nil {
 			t.Error(err)
 		}
 	}

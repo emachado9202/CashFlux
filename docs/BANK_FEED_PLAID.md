@@ -168,8 +168,9 @@ commit builds.
   never reads as rows gone.
 - **A waiting stream stays bounded.** Past 200 waiting items, or one older than 60 days, the
   next poll fetches the whole history as one full item, which replaces what waited.
-- **A key change refetches from scratch.** Registering a new inbox key drops what waited and
-  resets every login's cursor; a poll that was running when the key changed is dropped.
+- **A key change refetches from scratch.** Installing a new inbox key drops what waited and
+  resets every login's cursor; a poll that was running when the key changed is dropped. Who may
+  change it is in "The inbox key" below.
 - **CompleteLink can be repeated.** A session completed once answers again with the login it
   made, so a lost reply never costs one of the 10 logins.
 - **Balances alone are worth an item.** The server keeps a keyed fingerprint of each login's
@@ -178,3 +179,56 @@ commit builds.
   anyway, with the balances and no rows. Applying an item whose balance matches marks each
   account's balance as checked at the item's fetch time. A bank-fed account therefore never
   shows as out of date while the connection works; the shortest freshness window is 14 days.
+
+## The inbox key
+
+The server seals bank data to one public key per workspace. Whoever can change that key can read
+up to 24 months of bank history, and a signed-in session alone does not show that its holder has
+the household's data. So:
+
+- **It is write-once while a bank is connected**, for every role. The same key again is accepted
+  and changes nothing; another one is refused (`FailedPrecondition`, reason `BANK_KEY_MISMATCH`)
+  and written to the audit log. A login that needs signing in again counts as connected. With no
+  bank connected the key can be replaced, because there is no history to receive.
+- **A bank is only linked to the key the device holds.** Starting and finishing a link, or a
+  repair, send that public key. The server compares it with the registered one before it asks
+  Plaid for anything, again before it exchanges the public token, and again in the transaction
+  that stores the login. If the key changed during the exchange, the new login is removed at
+  Plaid and kept only as a removed row, because Plaid still counts it.
+- **An app that sends no key is refused** (`InvalidArgument`, reason `BANK_CLIENT_OUTDATED`): it is
+  an older cached version. Reloading it fixes that. It is refused before the bank sign-in opens,
+  so no login is used. Its imports from banks already connected keep working.
+- **A device registers its key only after the key reached the server** with the rest of the
+  encrypted data, so losing one device never loses the key.
+- **Devices keep the pair the server registered.** Extra pairs, made by devices before they
+  synced, are removed only once one of them is registered.
+
+### When the household's data does not hold the key
+
+The usual cause is restoring a backup made before the first bank was connected. A device that
+still has the app open puts the key back by itself. Otherwise the bank feed stops, changes
+nothing, and Settings → Cloud → Bank connections says so. Restoring a newer backup that holds the
+key is enough. If there is none, the server's operator replaces the key:
+
+1. In the app: Settings → Cloud → Bank connections → **Show the recovery code**. The app makes a
+   key pair if the data holds none, syncs it, and shows its public key as a code starting `bk1.`.
+2. Get the code from the household directly (read it off their screen, or confirm it by voice).
+   It is not secret, but registering somebody else's code would give them the bank history.
+3. On the server, with the same environment and data directory as the server itself:
+
+   ```
+   cashflux-server reset-bank-inbox-key                      # lists the workspaces with a bank feed
+   cashflux-server reset-bank-inbox-key -owner <account id> -workspace <workspace id> -code <code>
+   ```
+
+   The server may keep running. The command waits up to 5 seconds for the database; if it says
+   the database is locked, nothing was changed and it can be run again.
+4. In the app: **Check now**. Every bank's whole history is fetched again for the new key.
+   Importing it again changes nothing already there, and no bank login is used.
+
+The command installs the new key in the transaction that removes the old one, drops the waiting
+items and resets the cursors. It never leaves the workspace without a key: that would let whoever
+calls first, a stolen session included, register theirs. That is why it needs the code.
+
+If a session may have been stolen, revoke the account's sessions as well. The audit log shows
+`bankfeed.inbox_key.replace_refused`, `bankfeed.link.key_refused` and `bankfeed.inbox_key.reset`.

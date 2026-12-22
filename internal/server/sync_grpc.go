@@ -416,10 +416,14 @@ var errWholeCopyRefused = errors.New("whole-copy-refused: this workspace syncs r
 // refuseWholeCopyOverRecordSync keeps whole-copy (v1) pushes off a workspace
 // closed to older clients: one without the current-client marker is told to
 // update the app, and a marked one may change the workspace's details but
-// never write a dataset. Nothing is written before the refusal.
+// never write a dataset. A client protocol this server does not know is
+// refused on any workspace. Nothing is written before the refusal.
 func (s *SyncService) refuseWholeCopyOverRecordSync(ctx context.Context, req backendrpc.PutWorkspaceRequest) error {
 	user, err := syncUser(ctx)
 	if err != nil {
+		return err
+	}
+	if err := checkClientProtocol(req.ClientProtocol); err != nil {
 		return err
 	}
 	closed, err := s.store.workspaceRequiresCurrentClient(ctx, user.ID, strings.TrimSpace(req.Workspace.ID))

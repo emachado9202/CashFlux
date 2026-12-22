@@ -4,6 +4,7 @@ package app
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
@@ -33,7 +34,7 @@ func TestBankConnectAnswerFor(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := bankConnectAnswerFor(start, c.reply, c.repair)
-			if !errors.Is(err, c.wantErr) || got != c.want {
+			if !errors.Is(err, c.wantErr) || !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("got %+v, %v; want %+v, %v", got, err, c.want, c.wantErr)
 			}
 		})

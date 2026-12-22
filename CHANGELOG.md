@@ -6,6 +6,17 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Security
+- A signed-in session can no longer redirect a connected bank's history to another key. While a bank is connected, the household's bank key can only be replaced on the server itself, and a bank is only linked by a device that holds the registered key.
+- The sync server refuses client protocol levels it does not know, so one bad write can no longer lock every device out of a workspace.
+
+### Added
+- A `reset-bank-inbox-key` server command, and a recovery code in Settings → Cloud → Bank connections, for a household whose data lost its bank key.
+
+### Changed
+- Read-only accounts can see the bank connections but no longer change them.
+- An installed app still running an older version must be reloaded before it can connect or repair a bank.
+
 ## [3.3.1] - 2026-12-22
 
 ### Fixed

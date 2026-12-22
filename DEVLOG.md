@@ -1,3 +1,13 @@
+## 2026-12-22 — The bank inbox key is write-once, and unknown protocol levels are refused
+
+Two server holes from the security review. The bank inbox key could be replaced by any signed-in session, which then received up to two years of history sealed to its own key, without the household's passcode. It is now write-once while a bank is connected, checked in the same write-locked transaction, and linking requires the device to hold the registered key, before the token exchange and again when the login is stored. Recovery is an operator command that installs the household's new key in one step rather than clearing the old one: an empty slot would go to whoever called first.
+
+The client pushes its key before registering it and stops quietly when its data lacks the registered one. The key it remembers across a restore is tied to server, account and workspace, not to the public key alone.
+
+Protocol levels above the server's own are refused, not clamped. Clamping could let older clients, which drop fields, write again after a server rollback.
+
+Known limits: a stolen session can still read bank and account names, disconnect banks and download the wrapped keyring. The new Bank connections states were compiled and unit-tested, not tried in a browser.
+
 ## 2026-12-22 — Release v3.3.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.3.0 to 3.3.1, and the CHANGELOG's Unreleased section becomes [3.3.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

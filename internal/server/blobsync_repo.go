@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // formatSortableTime formats UTC timestamps with fixed-width nanoseconds so
@@ -51,11 +53,33 @@ func (c headCondition) current() bool { return c.Protocol >= backendrpc.ClientPr
 // changes from, read from ws_head.head_checked: 0 accepts any client, 1 (the
 // flag set before protocol levels were stored) means record sync, and a higher
 // value is that protocol.
-func requiredProtocol(headChecked int64) int {
+//
+// It stays an int64: narrowing it to int on a 32-bit server could turn a high
+// level into a low one and let in the clients it keeps out.
+func requiredProtocol(headChecked int64) int64 {
 	if headChecked == 1 {
 		return backendrpc.ClientProtocolRecordSync
 	}
-	return int(headChecked)
+	return headChecked
+}
+
+// errServerUpgradeRequired refuses a client protocol above the one this server
+// knows, or a workspace a newer server closed to every client it knows. The
+// level is never lowered to fit: after a server rollback that would let in
+// older clients, which drop the fields the higher level protects.
+var errServerUpgradeRequired = errors.New("server-upgrade-required: this app is newer than the sync server; update the server. Your changes stay on this device until then")
+
+// checkClientProtocol refuses a client protocol this server does not know. The
+// level comes from the client and ends up in ws_head.head_checked, where a
+// made-up high one would lock every real client out of the workspace for good.
+func checkClientProtocol(protocol int) error {
+	switch {
+	case protocol < 0:
+		return status.Error(codes.InvalidArgument, "client protocol must not be negative")
+	case protocol > backendrpc.ClientProtocolCurrent:
+		return status.Error(codes.FailedPrecondition, errServerUpgradeRequired.Error())
+	}
+	return nil
 }
 
 // errHeadMoved reports that a conditional append found the workspace head
@@ -141,6 +165,9 @@ func (s *Store) migrateTo24() error {
 // when the batch would append at least one new change; if it fails, the
 // whole batch is rejected with errHeadMoved and nothing is written.
 func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, authorID string, changes []storedChange, cond headCondition, now time.Time) ([]int64, error) {
+	if err := checkClientProtocol(cond.Protocol); err != nil {
+		return nil, err
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("blob sync: acquire connection: %w", err)
@@ -193,7 +220,11 @@ func (s *Store) appendBlobChanges(ctx context.Context, userID, workspaceID, auth
 		fresh[i] = true
 		anyFresh = true
 	}
-	if anyFresh && headChecked != 0 && cond.Protocol < requiredProtocol(headChecked) {
+	if anyFresh && headChecked != 0 && int64(cond.Protocol) < requiredProtocol(headChecked) {
+		if cond.Protocol == backendrpc.ClientProtocolCurrent {
+			// Only a newer server can have stored a level above this one's.
+			return nil, errServerUpgradeRequired
+		}
 		return nil, errClientUpgradeRequired
 	}
 	if anyFresh && cond.Enforce && nextSeq-1 != cond.Expected {
