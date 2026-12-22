@@ -254,6 +254,10 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		`DELETE FROM refresh_tokens WHERE user_id = ?`,
 		`DELETE FROM idempotency_keys WHERE user_id = ?`,
 		`DELETE FROM subscriptions WHERE user_id = ?`,
+		// Push: the devices the account registered, and every device registered
+		// for a workspace it owns.
+		`DELETE FROM push_subscriptions WHERE user_id = ?`,
+		`DELETE FROM push_subscriptions WHERE owner_user_id = ?`,
 		// Shared workspaces: the account's own keys; every membership, wrap and
 		// invite it holds as a member; and every one keyed by it as an owner.
 		// The id is derived from the username, so a re-registered name must not

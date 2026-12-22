@@ -1,3 +1,21 @@
+## 2026-12-21 — Web Push: the server sends
+
+Step two and three of push: storage, RPCs and the sending hooks.
+
+**Storage.** Migration 26 adds `push_subscriptions`, keyed by endpoint (a browser has one), with the person, the workspace and the browser's two keys. The VAPID private key lives in `server_secrets`, made on first start the way the session secret is (INSERT OR IGNORE, then re-read). Deleting an account removes its devices and every device of a workspace it owned.
+
+**Service.** `cashflux.v2.Push` has `Config`, `Subscribe`, `Unsubscribe` and `Test`. It is its own service because `BankFeedService.scope` fails when Plaid is off. It is off until `CASHFLUX_SERVER_PUSH_CONTACT` is set: push services want a contact with every message, and the repository must not carry the operator's. `Config` answers "off" instead of failing, so the app can say so plainly. `Subscribe` refuses an endpoint that is not a known push service and proves the keys by encrypting once.
+
+**Sending.** `Notify` runs in the background with a timeout.
+- New transactions: after `appendBankStream` succeeds, for a stored item that is not a whole history, when the fetch added rows. A row that names a `pending_transaction_id` is a pending charge that posted, which the household was already told about, so it is not counted. A fetch that only modifies rows, a heartbeat and a balance-only item send nothing. A whole-history refetch after a long backlog also sends nothing, even if it carries new rows; the count would be the whole history.
+- Sign in again: both callers that set the status (the failed fetch and Plaid's webhook) announce it only when the login was not already waiting.
+- Who gets it is decided at send time: `ResolveWorkspaceAccess` and the suspended flag are checked per device, not trusted from when it subscribed.
+- A 404 or 410 from the push service removes the row. Any other refusal leaves it for next time.
+
+**Tests.** `webpushtest` is a fake browser and push service: it verifies the VAPID token as a push service would and opens the body with the browser's keys. The server tests send through it by swapping the HTTP client's transport, so the endpoint allowlist stays on. Removing the "already waiting" check makes the once-only test fail.
+
+**Hit:** fifteen existing tests failed with "schema version 26 is newer than supported 25". The migration was added without raising `CurrentServerSchemaVersion`.
+
 ## 2026-12-21 — Web Push: the pure package
 
 The owner asked for a push notification when the server's Plaid sync brings new transactions. Agreed spec:

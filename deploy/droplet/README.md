@@ -117,3 +117,31 @@ database that ran an earlier, unreleased build of that schema must be
 recreated. Older
 images refuse that database. A rollback past that release therefore needs the
 matching `pre-deploy-*.db` copy restored first (see "Manual rollback" above).
+
+## Push notifications
+
+The server can tell a household's devices when a bank fetch brings new
+transactions, or when a bank needs signing in again. The text names the bank
+and a count ("3 new transactions"); it never carries an amount, a merchant or
+an account. It is off until a contact address is set in
+`/etc/cashflux/cashflux.env`:
+
+```sh
+CASHFLUX_SERVER_PUSH_CONTACT=mailto:ops@example.com   # or an https:// address
+```
+
+Then run `docker compose up -d cashflux-server`. The address is sent to the
+browser makers' push services (Apple, Google, Mozilla, Microsoft) with every
+notification, so they can reach the operator about a problem; nobody in the
+household sees it. The server makes its own signing key on first start and
+keeps it in the database, so there is nothing else to configure. Do not delete
+that key: every device would have to turn notifications on again.
+
+Each person turns notifications on per device, in Settings. On an iPhone or
+iPad that works only in the app added to the Home Screen. Notifications go
+only to those push services; the server refuses any other address a device
+gives it.
+
+The release that adds push notifications moves the database to schema 26.
+Older images refuse that database, so a rollback past that release needs the
+matching `pre-deploy-*.db` copy restored first (see "Manual rollback" above).

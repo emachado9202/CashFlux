@@ -25,6 +25,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
 	"github.com/monstercameron/CashFlux/internal/plaid"
+	"github.com/monstercameron/CashFlux/internal/pushnotice"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -79,6 +80,9 @@ type BankFeedService struct {
 	now   func() time.Time
 	// async runs background fetches; tests run them inline.
 	async func(func())
+	// push sends the household's devices a notification when a fetch brings
+	// new transactions or a login needs signing in again; nil sends nothing.
+	push *PushService
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -617,9 +621,38 @@ func (s *BankFeedService) fetch(ctx context.Context, e bankEnrollment, full bool
 			log.Error("update bank accounts failed", "err", err)
 		}
 	}
+	if update.Item != nil && !isFull {
+		if n := newBankRows(res.Added); n > 0 {
+			s.push.Notify(e.OwnerID, e.WorkspaceID, pushnotice.NewTransactions(e.Institution, n))
+		}
+	}
 	log.Info("bank fetched", "added", len(res.Added), "modified", len(res.Modified), "removed", len(res.Removed),
 		"accounts", len(accounts), "full", isFull, "item_stored", update.Item != nil, "update_status", res.UpdateStatus)
 	return true, res.UpdateStatus
+}
+
+// newBankRows counts the rows of a fetch that are new to the household. A
+// pending row that posted comes back as a new row naming the pending one it
+// replaces; the household was already told about that one, so it is not
+// counted again.
+func newBankRows(added []bankfeed.PlaidTransaction) int {
+	n := 0
+	for _, t := range added {
+		if strings.TrimSpace(t.PendingTransactionID) == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// notifySignInNeeded tells the household's devices that a login stopped
+// working, once: e is the login as it was before the status changed, and a
+// login already waiting for the person is not announced again.
+func (s *BankFeedService) notifySignInNeeded(e bankEnrollment) {
+	if e.Status == bankStatusNeedsSignin || e.Status == bankStatusRemoved {
+		return
+	}
+	s.push.Notify(e.OwnerID, e.WorkspaceID, pushnotice.SignInNeeded(e.Institution))
 }
 
 // accountsDigest fingerprints a login's accounts and balances under the
@@ -643,6 +676,8 @@ func (s *BankFeedService) fetchFailed(ctx context.Context, e bankEnrollment, err
 		log.Info("bank needs the person to sign in again", "code", code)
 		if err := s.store.setBankEnrollmentStatus(ctx, e.EnrollmentID, bankStatusNeedsSignin, backendrpc.BankReasonLoginRequired); err != nil {
 			log.Error("set bank status failed", "err", err)
+		} else {
+			s.notifySignInNeeded(e)
 		}
 	case plaid.IsRateLimited(err):
 		log.Warn("bank fetch rate limited; the next check tries again", "code", code)
@@ -731,7 +766,10 @@ func (s *BankFeedService) HandleWebhook(ctx context.Context, header string, body
 		}
 	case hook.Type == plaid.WebhookTypeItem && hook.Code == plaid.WebhookItemError && hook.ErrorCode() == plaid.CodeItemLoginRequired:
 		log.Info("bank needs the person to sign in again")
-		return s.store.setBankEnrollmentStatus(ctx, e.EnrollmentID, bankStatusNeedsSignin, backendrpc.BankReasonLoginRequired)
+		if err := s.store.setBankEnrollmentStatus(ctx, e.EnrollmentID, bankStatusNeedsSignin, backendrpc.BankReasonLoginRequired); err != nil {
+			return err
+		}
+		s.notifySignInNeeded(e)
 	case hook.Type == plaid.WebhookTypeItem && hook.Code == plaid.WebhookLoginRepaired:
 		log.Info("bank login repaired")
 		if err := s.store.setBankEnrollmentStatus(ctx, e.EnrollmentID, bankStatusActive, ""); err != nil {

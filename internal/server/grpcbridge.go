@@ -121,6 +121,19 @@ func newGRPCBridgeHandler(cfg Config, store *Store, bank *BankFeedService) http.
 		bank = newBankFeedService(store, cfg, nil)
 	}
 	RegisterBankFeedServiceServer(grpcServer, bank)
+	push := bank.push
+	if push == nil {
+		// A bridge built without a bank feed still answers the push methods,
+		// as switched off when its keys cannot be read.
+		var err error
+		if push, err = NewPushService(store, cfg); err != nil {
+			if cfg.Logger != nil {
+				cfg.Logger.Error("push notifications unavailable", "err", err)
+			}
+			push, _ = NewPushService(nil, cfg)
+		}
+	}
+	RegisterPushServiceServer(grpcServer, push)
 	readLimit := cfg.GRPCReadLimitBytes
 	if readLimit <= 0 {
 		readLimit = int64(maxMsg)

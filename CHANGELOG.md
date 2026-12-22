@@ -7,6 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Added
+- The server can now send a push notification when its bank check brings new transactions, and once when a bank needs signing in again. The text is the bank and a count, such as "3 new transactions"; it never has an amount, a merchant or an account name. One check sends one notification, and a pending charge that posts is not announced twice. Every device in the household that turned notifications on gets it; a person who was removed from the household, or whose account is suspended, gets nothing. It stays off until the server's operator sets a contact address (`CASHFLUX_SERVER_PUSH_CONTACT`). Devices cannot subscribe from the app yet; that comes next.
 - Groundwork for push notifications: the server can now encrypt a notification for one browser and sign it as itself, following the Web Push standards. It only sends to the push services of Safari, Chrome, Firefox and Edge, never to any other address a device gives it. Nothing is sent yet.
 
 ## [3.2.1] - 2026-12-22

@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/monstercameron/CashFlux/internal/webpush"
 )
 
 const (
@@ -36,6 +38,11 @@ type Config struct {
 	MasterKey string
 	// Plaid configures the bank feed (docs/BANK_FEED_PLAID.md).
 	Plaid PlaidConfig
+	// PushContact is the address a browser's push service may reach the
+	// operator at (a mailto: or https: address), sent with every push
+	// notification as the VAPID subject. Push notifications are off while it
+	// is empty.
+	PushContact string
 	// RegistrationOpen enables unauthenticated username/password self-signup.
 	// It is deliberately false by default: new people request access and wait
 	// for an operator, while existing users and operator-created accounts keep
@@ -246,6 +253,7 @@ func FromEnv() (Config, error) {
 		cfg.GeneratedToken = true
 	}
 	cfg.Plaid = plaidConfigFromEnv()
+	cfg.PushContact = strings.TrimSpace(os.Getenv("CASHFLUX_SERVER_PUSH_CONTACT"))
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -271,6 +279,9 @@ func (c Config) Validate() error {
 	}
 	if err := c.Plaid.validate(c.MasterKey); err != nil {
 		return err
+	}
+	if c.PushContact != "" && !webpush.ValidContact(c.PushContact) {
+		return fmt.Errorf("server: push contact must be a mailto: or https: address")
 	}
 	if strings.TrimSpace(c.PayPalAPIBaseURL) != "" {
 		if _, err := paypalAPIURL(c, "/v1/oauth2/token"); err != nil {

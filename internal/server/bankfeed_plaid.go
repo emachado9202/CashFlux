@@ -22,8 +22,14 @@ type plaidClient struct {
 // NewBankFeed builds the bank feed's service from cfg. It returns a service
 // that answers as switched off when cfg configures no Plaid credentials.
 func NewBankFeed(cfg Config, store *Store) (*BankFeedService, error) {
+	push, err := NewPushService(store, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("server: push notifications: %w", err)
+	}
 	if !cfg.Plaid.Enabled() {
-		return newBankFeedService(store, cfg, nil), nil
+		svc := newBankFeedService(store, cfg, nil)
+		svc.push = push
+		return svc, nil
 	}
 	if err := cfg.Plaid.validate(cfg.MasterKey); err != nil {
 		return nil, err
@@ -34,7 +40,9 @@ func NewBankFeed(cfg Config, store *Store) (*BankFeedService, error) {
 		return nil, fmt.Errorf("server: plaid client: %w", err)
 	}
 	api := &plaidClient{client: client, verifier: plaid.NewVerifier(client.WebhookVerificationKey)}
-	return newBankFeedService(store, cfg, api), nil
+	svc := newBankFeedService(store, cfg, api)
+	svc.push = push
+	return svc, nil
 }
 
 func (p *plaidClient) CreateLinkToken(ctx context.Context, req plaid.LinkTokenRequest) (plaid.LinkToken, error) {
