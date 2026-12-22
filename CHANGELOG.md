@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-22
+
 ### Added
 - **Bank notifications on your phone or computer.** Settings → Alerts has a new switch, "Bank notifications on this device". Turn it on and the device gets a notification when your bank sends new transactions ("Chase: 3 new transactions"), and once when a bank needs you to sign in again. It never shows amounts or where you spent. Each device is switched on by itself, and "Send a test" checks that it works. On an iPhone or iPad, add CashFlux to the Home Screen first. Signing out turns it off for that device.
 - The server can now send a push notification when its bank check brings new transactions, and once when a bank needs signing in again. The text is the bank and a count, such as "3 new transactions"; it never has an amount, a merchant or an account name. One check sends one notification, and a pending charge that posts is not announced twice. Every device in the household that turned notifications on gets it; a person who was removed from the household, or whose account is suspended, gets nothing. It stays off until the server's operator sets a contact address (`CASHFLUX_SERVER_PUSH_CONTACT`).

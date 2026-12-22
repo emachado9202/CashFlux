@@ -1,3 +1,7 @@
+## 2026-12-22 — Release v3.3.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.2.1 to 3.3.0, and the CHANGELOG's Unreleased section becomes [3.3.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-21 — Web Push: review fixes before merging
 
 A review of the three push commits found gaps the checks had not covered.
