@@ -11,6 +11,7 @@ and every commit updates this file under `Unreleased`.
 - Card payments are judged by each due date and by money that enters the card. Shopping no longer counts as a payment, and paying early no longer counts as missed.
 - The tax summary matches whole words, so a Thanksgiving budget is not a donation, tithing is, and an interest-free plan is not interest paid.
 - A receipt is only offered for a payment in its own currency.
+- Formulas no longer count an overpaid card as debt, lose a day of the month in the evening, or add budgets in different currencies as if they were one.
 
 ## [3.4.0] - 2026-12-23
 
