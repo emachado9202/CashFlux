@@ -1,3 +1,19 @@
+## 2026-12-21 — Web Push: the pure package
+
+The owner asked for a push notification when the server's Plaid sync brings new transactions. Agreed spec:
+- Text is count and bank only ("3 new transactions at Chase"), no amounts; one notification per sync.
+- Also notify when a bank needs signing in again.
+- Every device in the household with notifications on gets it. The owner first asked for "the owners of the accounts", but account owners live in the end-to-end-encrypted dataset, which the server cannot read.
+
+The app had no push at all. Built bottom-up; this is step one.
+
+`internal/webpush` has no network I/O. `Request` returns the `*http.Request`; the caller owns the client.
+- Payload encryption: RFC 8291 over RFC 8188 `aes128gcm`, one record, with stdlib `crypto/ecdh`, `crypto/hkdf` and AES-GCM. No new dependency.
+- VAPID (RFC 8292): an ES256 token with `aud` (the endpoint's origin), `exp` (12h) and `sub`, the signature as raw r‖s.
+- `AllowedEndpoint`: the endpoint comes from a browser and the server POSTs to it, so it must be https on the default port at `*.push.apple.com`, `fcm.googleapis.com`, `updates.push.services.mozilla.com` or `*.notify.windows.com`. Tests cover look-alike hosts, a port, userinfo and private addresses.
+
+Tests: `encrypt` with the sender key and salt of RFC 8291 Appendix A reproduces the RFC's body byte for byte. A separately written `decrypt` (the browser's half) opens both our output and the RFC's body. The token's signature verifies against the key in the header.
+
 ## 2026-12-22 — Release v3.2.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.2.0 to 3.2.1, and the CHANGELOG's Unreleased section becomes [3.2.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

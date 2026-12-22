@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Added
+- Groundwork for push notifications: the server can now encrypt a notification for one browser and sign it as itself, following the Web Push standards. It only sends to the push services of Safari, Chrome, Firefox and Edge, never to any other address a device gives it. Nothing is sent yet.
+
 ## [3.2.1] - 2026-12-22
 
 ### Fixed
