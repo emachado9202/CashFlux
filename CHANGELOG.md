@@ -51,6 +51,7 @@ and every commit updates this file under `Unreleased`.
 - Unlocking no longer blocks the app when saved data cannot be read and is set aside.
 - A line break inside a label no longer splits a row of the tax CSV.
 - Server log lines of simultaneous requests no longer mix their details.
+- A shop order is matched only to payments that add up to its full amount, and its amounts are read in the account's currency.
 
 ## [3.4.0] - 2026-12-23
 
