@@ -51,7 +51,19 @@ func creditPreparedWait(t *testing.T, f *render.Fixture, ready func() bool) {
 }
 
 func TestCreditPreparedHostSharesCanonicalFXFactsAndContext(t *testing.T) {
-	app, _, eur := creditPreparedFixture(t)
+	app, usd, eur := creditPreparedFixture(t)
+	// Last month's bill was paid on its due day, so the on-time factor has something to judge. The
+	// opening balance makes room for the payment, which leaves the card at 80%.
+	usd.OpeningBalance = money.New(-90000, "USD")
+	usd.LiabilitySign = domain.LiabilityNegativeOwed // the fixture first stored it at zero, which means positive
+	if err := app.Store().PutAccount(usd); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	lastDue := time.Date(now.Year(), now.Month()-1, usd.DueDayOfMonth, 0, 0, 0, 0, time.UTC)
+	if err := app.Store().PutTransaction(domain.Transaction{ID: "card-payment", AccountID: usd.ID, Date: lastDue, Desc: "Card payment", Amount: money.New(10000, "USD")}); err != nil {
+		t.Fatal(err)
+	}
 	f := render.New(t, render.WithQueuedScheduler())
 	defer f.Cleanup()
 	// The actual route owns its subscription; the fixture parent subscribes to none.
