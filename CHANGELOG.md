@@ -6,6 +6,9 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Changed
+- The app starts without loading the contents of every recovery copy.
+
 ### Fixed
 - Amounts from an Excel file are read as Excel shows them. A value stored as 42.369999999999997 no longer makes its line disappear, and a damaged file no longer crashes the import.
 - Card payments are judged by each due date and by money that enters the card. Shopping no longer counts as a payment, and paying early no longer counts as missed.
