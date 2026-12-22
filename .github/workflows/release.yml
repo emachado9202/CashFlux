@@ -3,7 +3,8 @@
 #
 # Three jobs, so each holds only what it needs:
 #   verify   read-only: is this commit fit to release?
-#   publish  may write packages; never sees the deploy hook secret
+#   publish  may write packages and mint the OIDC identity that signs the image;
+#            never sees the deploy hook secret
 #   notify   holds the hook secret; no token permissions, no third-party code
 #
 # They live in ONE workflow on purpose. A `workflow_run` trigger would be the
@@ -115,6 +116,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # For cosign: the short-lived certificate that names this workflow.
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,6 +179,42 @@ jobs:
             VERSION=${{ steps.meta.outputs.version }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # Dependabot does not update this input. Keep it equal to the version
+          # deploy/droplet/README.md installs on the droplet.
+          cosign-release: v3.1.7
+
+      # Keyless: the certificate binds the signature to this workflow file, this
+      # ref and this commit. The digest comes from the build output, never from a
+      # tag, which someone could have moved in between.
+      - name: Sign the image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the build reported no digest"; exit 1; }
+          cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      # The same question the droplet asks, so a signature it would refuse fails
+      # here instead of there.
+      - name: Check the signature
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "${GITHUB_SHA}" \
+            --certificate-github-workflow-trigger "${GITHUB_EVENT_NAME}" \
+            "${IMAGE}@${DIGEST}" >/dev/null
 
   # Notify only. No tag, no command and no payload the box will act on: the
   # secret proves the request came from here, and the box decides the rest.
