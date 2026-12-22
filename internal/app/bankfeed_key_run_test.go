@@ -15,12 +15,14 @@ import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 )
 
 // keyDevice is one device running bank feed passes; its hooks stand in for sync.
 type keyDevice struct {
 	app            *appstate.App
 	keys           bankKeyMemory
+	scope          conflictcheckpoint.Scope
 	calls          []string
 	synced, pushed func() error
 }
@@ -38,7 +40,7 @@ func (d *keyDevice) run(srv *fakeBankServer) bankFeedRun {
 	}
 	return bankFeedRun{server: srv, ledger: d.app, workspace: backendrpc.BankWorkspace{Workspace: "ws"}, sealOwner: "owner",
 		synced: hook("synced", &d.synced), pushed: hook("pushed", &d.pushed),
-		saved: func(context.Context) error { return nil }, keys: &d.keys, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+		saved: func(context.Context) error { return nil }, keys: &d.keys, scope: d.scope, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
 func newKeyPair(t *testing.T) bankfeed.InboxKeyPair {
@@ -152,6 +154,31 @@ func TestBankFeedRunPutsTheKeyBackAfterARestore(t *testing.T) {
 	}
 	if out, _ := d.run(srv).run(context.Background()); out.Key != bankKeyNotHeld {
 		t.Fatalf("with nothing remembered: %+v", out)
+	}
+}
+
+// TestBankFeedKeyMemoryStaysInItsWorkspace opens another workspace whose server
+// names the first one's public key, as its owner could arrange.
+func TestBankFeedKeyMemoryStaysInItsWorkspace(t *testing.T) {
+	home := conflictcheckpoint.Scope{ServerID: "server", AccountID: "me", WorkspaceID: "home"}
+	d := &keyDevice{app: bankRunApp(t), scope: home}
+	srv := &fakeBankServer{enabled: true, sealOwner: "owner"}
+	if _, err := d.run(srv).run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []conflictcheckpoint.Scope{
+		{ServerID: "server", AccountID: "me", WorkspaceID: "shared"},
+		{ServerID: "server", AccountID: "someone else", WorkspaceID: "home"},
+		{ServerID: "another server", AccountID: "me", WorkspaceID: "home"},
+	} {
+		d.app, d.scope = bankRunApp(t), other
+		out, err := d.run(srv).run(context.Background())
+		if err != nil || out.Key != bankKeyNotHeld {
+			t.Fatalf("%+v: pass = %+v, %v", other, out, err)
+		}
+		if _, ok := d.app.BankInboxKey(); ok {
+			t.Fatalf("%+v was given the private key of %+v", other, home)
+		}
 	}
 }
 

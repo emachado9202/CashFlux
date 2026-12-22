@@ -212,6 +212,7 @@ func currentBankFeedRun() (bankFeedRun, bool) {
 		backfills: &bankFeedBackfills,
 		gaps:      &bankFeedGaps,
 		keys:      &bankFeedKeys,
+		scope:     scope,
 		log:       app.Log(),
 	}, true
 }

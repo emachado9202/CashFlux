@@ -15,6 +15,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/appstate"
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/bankfeed"
+	"github.com/monstercameron/CashFlux/internal/conflictcheckpoint"
 	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 )
 
@@ -117,26 +118,33 @@ type bankFeedLedger interface {
 // bankKeyMemory keeps the key pair of the last pass that found the registered
 // one, in memory only, while the app is open and unlocked. Restoring an older
 // backup replaces the dataset, key included; the pass after it then puts the
-// pair back instead of losing the bank feed.
+// pair back instead of losing the bank feed. The pair belongs to one workspace
+// of one account and never goes into another's data, even when the server names
+// the same public key there: somebody else's workspace could claim it to be given
+// the private half.
 type bankKeyMemory struct {
-	mu   sync.Mutex
-	pair bankfeed.InboxKeyPair
+	mu    sync.Mutex
+	scope conflictcheckpoint.Scope
+	pair  bankfeed.InboxKeyPair
 }
 
-func (m *bankKeyMemory) keep(pair bankfeed.InboxKeyPair) {
+func (m *bankKeyMemory) keep(scope conflictcheckpoint.Scope, pair bankfeed.InboxKeyPair) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pair = pair
+	m.scope, m.pair = scope, pair
 }
 
-// find returns the kept pair when it is the one with this public key.
-func (m *bankKeyMemory) find(public []byte) (bankfeed.InboxKeyPair, bool) {
+// find returns the kept pair when it is scope's and has this public key.
+func (m *bankKeyMemory) find(scope conflictcheckpoint.Scope, public []byte) (bankfeed.InboxKeyPair, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.pair, len(m.pair.Public) > 0 && bytes.Equal(m.pair.Public, public)
+	if m.scope != scope || len(m.pair.Public) == 0 || !bytes.Equal(m.pair.Public, public) {
+		return bankfeed.InboxKeyPair{}, false
+	}
+	return m.pair, true
 }
 
-func (m *bankKeyMemory) forget() { m.keep(bankfeed.InboxKeyPair{}) }
+func (m *bankKeyMemory) forget() { m.keep(conflictcheckpoint.Scope{}, bankfeed.InboxKeyPair{}) }
 
 // bankFeedRun is one pass of the bank import: it syncs, registers the
 // household's inbox key when the server has none, opens what
@@ -172,8 +180,10 @@ type bankFeedRun struct {
 	// gaps, when set, remembers the logins whose whole history a gap asked
 	// for; without it every pass asks again.
 	gaps *bankGapRequests
-	// keys, when set, remembers the registered key pair across a restore.
-	keys *bankKeyMemory
+	// keys, when set, remembers the registered key pair of scope across a
+	// restore.
+	keys  *bankKeyMemory
+	scope conflictcheckpoint.Scope
 	// now is the clock for gaps; nil means time.Now.
 	now func() time.Time
 	log *slog.Logger
@@ -260,7 +270,7 @@ func (r bankFeedRun) inboxKey(ctx context.Context, status backendrpc.BankFeedSta
 func (r bankFeedRun) registeredKey(public []byte) (bankfeed.InboxKeyPair, error) {
 	key, err := r.ledger.EnsureBankInboxKey(public)
 	if errors.Is(err, appstate.ErrBankInboxKeyNotHeld) && r.keys != nil {
-		if kept, ok := r.keys.find(public); ok {
+		if kept, ok := r.keys.find(r.scope, public); ok {
 			if err := r.ledger.RestoreBankInboxKey(kept); err != nil {
 				return key, err
 			}
@@ -275,7 +285,7 @@ func (r bankFeedRun) registeredKey(public []byte) (bankfeed.InboxKeyPair, error)
 
 func (r bankFeedRun) remember(key bankfeed.InboxKeyPair) {
 	if r.keys != nil {
-		r.keys.keep(key)
+		r.keys.keep(r.scope, key)
 	}
 }
 
