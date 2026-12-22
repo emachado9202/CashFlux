@@ -14,6 +14,7 @@ and every commit updates this file under `Unreleased`.
 - Formulas no longer count an overpaid card as debt, lose a day of the month in the evening, or add budgets in different currencies as if they were one.
 - Written amounts are read by one set of rules everywhere: 12,50 is twelve and a half, not 1,250. A debit or credit column decides the direction of an imported row, and a discount lowers its category.
 - The monthly review counts only the goals that need a decision.
+- "Last month" asked on the 31st means the month before, and years and quarters include their first day in every time zone.
 
 ## [3.4.0] - 2026-12-23
 
