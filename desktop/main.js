@@ -8,7 +8,7 @@
 // sets <base href="/">, so over file:// every asset (./wasm_exec.js, ./bin/main.wasm)
 // resolved to the root of the disk; file:// also has no fetch() and no streaming
 // WebAssembly compile. app://cashflux/ gives the page a real origin and root.
-const { app, BrowserWindow, Menu, net, protocol, shell } = require("electron");
+const { app, BrowserWindow, Menu, net, protocol, session, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -81,7 +81,13 @@ function serveWeb() {
   protocol.handle(SCHEME, async (request) => {
     const url = new URL(request.url);
     if (url.host !== HOST) return new Response("Not found", { status: 404 });
-    let file = path.resolve(root, "." + decodeURIComponent(url.pathname));
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      return new Response("Bad request", { status: 400 });
+    }
+    let file = path.resolve(root, "." + pathname);
     if (file !== root && !file.startsWith(root + path.sep)) {
       return new Response("Forbidden", { status: 403 });
     }
@@ -99,9 +105,20 @@ function serveWeb() {
     if (!type) return response;
     return new Response(response.body, {
       status: response.status,
-      headers: { "Content-Type": type },
+      // The page brings its own Content-Security-Policy in a meta tag. The header adds
+      // the one rule a meta tag cannot carry, as the CashFlux server does.
+      headers: { "Content-Type": type, "Content-Security-Policy": "frame-ancestors 'none'" },
     });
   });
+}
+
+// Whether an address belongs to the app. Comparing URL.origin is not enough: it is the
+// string "null" for app://, and equally for file:, data: and every other custom scheme.
+function sameApp(url, startURL) {
+  if (!URL.canParse(url)) return false;
+  const a = new URL(url);
+  const b = new URL(startURL);
+  return a.protocol === b.protocol && a.host === b.host;
 }
 
 function createWindow(startURL) {
@@ -126,22 +143,45 @@ function createWindow(startURL) {
 
   // The app's own origin stays in the window; any other web page opens in the
   // user's browser.
-  const appOrigin = new URL(startURL).origin;
   const openOutside = (url) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
   };
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (new URL(url).origin === appOrigin) return { action: "allow" };
+    // Stored documents open as blob: addresses, which carry the app's own origin.
+    if (sameApp(url.replace(/^blob:/, ""), startURL)) return { action: "allow" };
     openOutside(url);
     return { action: "deny" };
   });
-  win.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin === appOrigin) return;
-    event.preventDefault();
-    openOutside(url);
-  });
+  // A redirect can leave the app's origin just as a link can. Only this window is held
+  // to that: sign-in and bank connection run in popups that must reach other sites.
+  for (const event of ["will-navigate", "will-redirect"]) {
+    win.webContents.on(event, (details, url) => {
+      if (sameApp(url, startURL)) return;
+      details.preventDefault();
+      openOutside(url);
+    });
+  }
 
   return win;
+}
+
+// What the app uses: notifications, copying to the clipboard, dictating to the
+// assistant (audio only), and asking for storage that is not evicted. Everything else
+// (camera, location, reading the clipboard, USB, screen capture...) is refused, and all
+// of it to any origin but the app's own. Electron grants every request by default.
+const PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "persistent-storage", "media"]);
+
+function restrictPermissions(startURL) {
+  const allowed = (permission, origin, mediaTypes) => {
+    if (!PERMISSIONS.has(permission) || !sameApp(origin, startURL)) return false;
+    return permission !== "media" || (mediaTypes.length > 0 && mediaTypes.every((type) => type === "audio"));
+  };
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    callback(allowed(permission, details.securityOrigin || details.requestingUrl, details.mediaTypes || []));
+  });
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, origin, details) =>
+    allowed(permission, origin, [details.mediaType])
+  );
 }
 
 // Minimal native menu: app/edit/view/window, plus a link to the changelog. Keeps
@@ -178,6 +218,7 @@ app.whenReady().then(() => {
   } else {
     serveWeb();
   }
+  restrictPermissions(startURL);
   buildMenu();
   createWindow(startURL);
 

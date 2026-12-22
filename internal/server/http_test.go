@@ -574,7 +574,7 @@ func TestSecurityHeaders(t *testing.T) {
 		"Referrer-Policy":              "no-referrer",
 		"Cross-Origin-Opener-Policy":   "same-origin",
 		"Cross-Origin-Embedder-Policy": "require-corp",
-		"Content-Security-Policy":      "frame-ancestors 'none'",
+		"Content-Security-Policy":      apiCSP,
 	}
 	for name, value := range want {
 		if got := rr.Header().Get(name); got != value {
@@ -3195,7 +3195,7 @@ func TestBankConnectPageHostsPlaidLinkOutsideCrossOriginIsolation(t *testing.T) 
 			if hdr.Get("Cross-Origin-Embedder-Policy") != "require-corp" || hdr.Get("Cross-Origin-Opener-Policy") != "same-origin" {
 				t.Fatalf("%s lost cross-origin isolation: %v", path, hdr)
 			}
-			if hdr.Get("Content-Security-Policy") != "frame-ancestors 'none'" || hdr.Get("Referrer-Policy") != "no-referrer" {
+			if hdr.Get("Content-Security-Policy") == bankConnectCSP || hdr.Get("Referrer-Policy") != "no-referrer" {
 				t.Fatalf("%s got the bank page's policy: %v", path, hdr)
 			}
 		})

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one Playwright regression spec locally with Chromium.
+# Run one Playwright regression spec locally with Chromium (E2E_PROJECT=webkit for WebKit).
 #
 #   e2e/run-local.sh e2e/regression/git_like_sync.spec.mjs [extra playwright args]
 #
@@ -35,7 +35,8 @@ done
 
 cd "$root/e2e"
 [ -d node_modules/@playwright/test ] || npm ci
-npx playwright install chromium
+project="${E2E_PROJECT:-chromium}"
+npx playwright install "$project"
 
 if [ -z "${E2E_SKIP_BUILD:-}" ]; then
   node build.mjs
@@ -47,4 +48,4 @@ export E2E_SKIP_BUILD=1
 export E2E_CHANNEL=chromium
 export E2E_WORKERS="${E2E_WORKERS:-1}"
 export E2E_RETRIES="${E2E_RETRIES:-0}"
-exec npx playwright test --project=chromium "regression/$spec_rel" "$@"
+exec npx playwright test --project="$project" "regression/$spec_rel" "$@"
