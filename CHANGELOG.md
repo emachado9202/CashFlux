@@ -41,6 +41,7 @@ and every commit updates this file under `Unreleased`.
 - "Are you sure?" always opens in front of the window that asked.
 - Very large amounts no longer make two unrelated transfers look like one move.
 - When the assistant filters by amount, it leaves out currencies without an exchange rate and names them.
+- Closing a transaction while it is being saved no longer leaves a "Discard your changes?" question behind, and new files appear first in the vault.
 
 ## [3.4.0] - 2026-12-23
 
