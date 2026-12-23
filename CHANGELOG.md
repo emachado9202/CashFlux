@@ -30,6 +30,7 @@ and every commit updates this file under `Unreleased`.
 - Every page of a PDF is read. About one packed page in 64 was skipped without a word.
 - A sum that is exactly at a limit is neither over nor under it, so an automation no longer runs because of rounding.
 - After a monthly backup on the 31st, the next reminder comes on the last day of a shorter month.
+- A subscription charged on the 31st is expected on the last day of a shorter month.
 
 ## [3.4.0] - 2026-12-23
 
