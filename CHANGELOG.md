@@ -13,6 +13,7 @@ and every commit updates this file under `Unreleased`.
 - A suspended operator loses access to every operator route, the metrics and the console, and nobody can change their own suspension.
 - In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
 - A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
+- The server checks http against https when it compares addresses, and a suspended account can no longer pair devices or start a checkout.
 
 ### Changed
 - The app starts without loading the contents of every recovery copy.
