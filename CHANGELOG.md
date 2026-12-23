@@ -32,6 +32,7 @@ and every commit updates this file under `Unreleased`.
 - After a monthly backup on the 31st, the next reminder comes on the last day of a shorter month.
 - A subscription charged on the 31st is expected on the last day of a shorter month.
 - When a server refuses an upload, the app says why, for example that the storage is full, instead of calling the server unavailable.
+- A streamed AI answer keeps its tool requests, so a question that needs a lookup no longer ends without an answer.
 
 ## [3.4.0] - 2026-12-23
 
