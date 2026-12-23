@@ -39,6 +39,7 @@ and every commit updates this file under `Unreleased`.
 - A streamed AI answer keeps its tool requests, so a question that needs a lookup no longer ends without an answer.
 - "Are you sure?" always opens in front of the window that asked.
 - Very large amounts no longer make two unrelated transfers look like one move.
+- When the assistant filters by amount, it leaves out currencies without an exchange rate and names them.
 
 ## [3.4.0] - 2026-12-23
 
