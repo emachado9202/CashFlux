@@ -31,6 +31,7 @@ and every commit updates this file under `Unreleased`.
 - A sum that is exactly at a limit is neither over nor under it, so an automation no longer runs because of rounding.
 - After a monthly backup on the 31st, the next reminder comes on the last day of a shorter month.
 - A subscription charged on the 31st is expected on the last day of a shorter month.
+- When a server refuses an upload, the app says why, for example that the storage is full, instead of calling the server unavailable.
 
 ## [3.4.0] - 2026-12-23
 
