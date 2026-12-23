@@ -23,6 +23,7 @@ and every commit updates this file under `Unreleased`.
 - The server's subscription income uses the plans that are sold, leaves out free ones and rounds once.
 - The annual report leaves a debt without an interest rate out of its averages and names it, instead of counting it as 0%.
 - The app opens on the first start after an update that moves short-lived values off the disk.
+- Importing a PDF no longer hangs when the page names a font, as most do.
 
 ## [3.4.0] - 2026-12-23
 
