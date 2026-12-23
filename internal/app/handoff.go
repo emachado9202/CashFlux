@@ -48,7 +48,7 @@ func TryActivationHandoff() {
 	// to protect — and an activation link would silently re-key a working client
 	// onto a different account, which is precisely the duplicate-account shape
 	// these tickets came from (2026-08-18).
-	if uistate.Session(pr.ServerToken).Present() {
+	if uistate.Session(pr.ServerURL, pr.ServerToken).Present() {
 		return // already signed in; the code simply goes unused and expires
 	}
 

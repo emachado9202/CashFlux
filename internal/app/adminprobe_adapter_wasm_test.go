@@ -100,14 +100,13 @@ func setupAdminAdapterIdentity(t *testing.T, configuredToken, rotatedToken strin
 		appstate.Default = oldApp
 		t.Fatalf("persist isolated admin prefs: %v", err)
 	}
-	key := uistate.AuthAccessTokenKey
-	oldToken := browserstore.GetString(key)
-	browserstore.SetMemory(key, rotatedToken)
+	oldOrigin, oldToken := browserstore.GetString(uistate.AuthAccessTokenOriginKey), browserstore.GetString(uistate.AuthAccessTokenKey)
+	uistate.SetAuthAccessToken(p.ServerURL, rotatedToken)
 	t.Cleanup(func() {
 		appstate.Default = nil
 		_ = uistate.PersistPrefs(oldPrefs)
 		appstate.Default = oldApp
-		browserstore.SetMemory(key, oldToken)
+		uistate.SetAuthAccessToken(oldOrigin, oldToken)
 	})
 }
 
