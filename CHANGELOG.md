@@ -50,6 +50,7 @@ and every commit updates this file under `Unreleased`.
 - Signing in with Google or GitHub says beforehand when the server expects the app at another address.
 - Unlocking no longer blocks the app when saved data cannot be read and is set aside.
 - A line break inside a label no longer splits a row of the tax CSV.
+- Server log lines of simultaneous requests no longer mix their details.
 
 ## [3.4.0] - 2026-12-23
 
