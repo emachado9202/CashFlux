@@ -500,7 +500,7 @@ func heroWelcome(_ struct{}) ui.Node {
 			return
 		}
 		if err := app.LoadSample(); err != nil {
-			uistate.PostNotice(err.Error(), true)
+			uistate.PostNotice(uistate.ReplaceFailure(err, err.Error()), true)
 			return
 		}
 		rev.Set(rev.Get() + 1)

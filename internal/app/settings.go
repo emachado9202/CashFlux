@@ -2138,7 +2138,7 @@ func importSQLiteFile(onChange func(), notify func(string, bool)) {
 							return
 						}
 						if err := app.ImportSQLite(data); err != nil {
-							notify(uistate.T("settings.importSQLiteErr", err.Error()), true)
+							notify(uistate.ReplaceFailure(err, uistate.T("settings.importSQLiteErr", err.Error())), true)
 							return
 						}
 						noteLocalDatasetReplaced()
@@ -2243,11 +2243,11 @@ func importJSON(onChange func(), notify func(string, bool)) {
 				if !ok {
 					return
 				}
-				// ImportJSONWithBlobs moves embedded artifact image bytes
+				// ImportFile moves embedded artifact image bytes
 				// into IndexedDB so the autosave doesn't write them back to
 				// localStorage (C294 — blob-complete round-trip on import).
-				if err := app.ImportJSONWithBlobs(data); err != nil {
-					notify(uistate.T("settings.importErr", err.Error()), true)
+				if err := app.ImportFile(data); err != nil {
+					notify(uistate.ReplaceFailure(err, uistate.T("settings.importErr", err.Error())), true)
 					return
 				}
 				noteLocalDatasetReplaced()
@@ -2267,7 +2267,7 @@ func loadSample(onChange func(), notify func(string, bool)) {
 		return
 	}
 	if err := app.LoadSample(); err != nil {
-		notify(uistate.T("settings.loadSampleErr", err.Error()), true)
+		notify(uistate.ReplaceFailure(err, uistate.T("settings.loadSampleErr", err.Error())), true)
 		return
 	}
 	onChange()
@@ -2293,7 +2293,7 @@ func resetSampleData(notify func(string, bool)) {
 			return
 		}
 		if err := app.LoadSample(); err != nil {
-			notify(uistate.T("settings.loadSampleErr", err.Error()), true)
+			notify(uistate.ReplaceFailure(err, uistate.T("settings.loadSampleErr", err.Error())), true)
 			return
 		}
 		auditview.Feed.Clear()

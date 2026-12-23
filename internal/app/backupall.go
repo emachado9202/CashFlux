@@ -147,7 +147,6 @@ func applyBackup(env backup.Envelope) {
 		paletteNotify("This data is quarantined. Download or recover it before restoring a backup.", true)
 		return
 	}
-	suspendAutosave = true
 	var writes []workspaceKeyValue
 	if env.WorkspaceRegistry != "" {
 		writes = append(writes, workspaceKeyValue{workspacesKey, env.WorkspaceRegistry})
@@ -185,6 +184,13 @@ func applyBackup(env backup.Envelope) {
 			}
 		}
 	}
+	if app := appstate.Default; app != nil {
+		if err := app.MayReplaceWith([]byte(backupOfOpenWorkspace(env, r, activeDataset))); err != nil {
+			paletteNotify(uistate.ReplaceFailure(err, uistate.T("backup.restoreErr")), true)
+			return
+		}
+	}
+	suspendAutosave = true
 	generation := id.New()
 	if activeDataset != "" {
 		writes = append(writes, workspaceKeyValue{datasetGenKey, generation})
@@ -194,6 +200,18 @@ func applyBackup(env backup.Envelope) {
 			datasetMyGen = generation
 		}
 	}, reloadPage)
+}
+
+// backupOfOpenWorkspace returns the household that the backup has for the workspace that is open now, or
+// the one it opens when that workspace is not in it.
+func backupOfOpenWorkspace(env backup.Envelope, r workspace.Registry, opens string) string {
+	open := activeWorkspaceID()
+	for i, w := range r.Workspaces {
+		if w.ID == open && i < len(env.Datasets) {
+			return env.Datasets[i]
+		}
+	}
+	return opens
 }
 
 // strippedPrefsForBackup reads this device's prefs with the connection fields

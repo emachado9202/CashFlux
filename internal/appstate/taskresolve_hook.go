@@ -205,7 +205,7 @@ func addTaskResolveTransactionStrings(a *App, strs map[string]string, txn domain
 // and whether an undo was available. Single-step: only the latest pass can be
 // undone, and it is consumed once used.
 func (a *App) UndoLastAutoResolve() ([]string, bool) {
-	if lastAutoResolve == nil || lastAutoResolve.app != a {
+	if lastAutoResolve == nil || lastAutoResolve.app != a || a.roleGuard() != nil {
 		return nil, false
 	}
 	st := lastAutoResolve

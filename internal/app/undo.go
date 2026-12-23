@@ -257,6 +257,11 @@ func undoChangeThen(redo bool, expectedID string, done func(error)) {
 		done(err)
 		return
 	}
+	if err := app.MayReplay(records); err != nil {
+		restoreCursor()
+		done(err)
+		return
+	}
 	applyingUndo = true
 	undoPersistencePending = true
 	if err = app.Store().ReplayChangesExpected(records); err != nil {

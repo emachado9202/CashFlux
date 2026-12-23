@@ -163,6 +163,11 @@ func (a *App) SaveBudgetPeriodPreferences(next prefs.Prefs) error {
 		}
 		return a.store.SetSettingKV("cashflux:prefs", string(encoded))
 	}
+	// Only another calendar changes budgets. Everybody keeps preferences of their own, such as the theme
+	// and the connection to a server.
+	if err := a.roleGuard(); err != nil {
+		return err
+	}
 	writes, err := RekeyBudgetPeriodData(a.Budgets(), old, next)
 	if err != nil {
 		return err

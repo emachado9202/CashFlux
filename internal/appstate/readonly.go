@@ -91,6 +91,47 @@ func (a *App) roleGuard() error {
 	return nil
 }
 
+// ErrMembersChange is why an editor cannot put a household in place in which people may do something
+// else than now.
+var ErrMembersChange = errors.New("appstate: the new household changes who may do what")
+
+// ErrSampleMembers is the same about the sample household.
+var ErrSampleMembers = errors.New("appstate: the sample replaces everybody in the household")
+
+// mayReplace returns why the active identity may not put next in the place of the household, if so.
+func (a *App) mayReplace(next store.Dataset) error {
+	if err := a.roleGuard(); err != nil {
+		return err
+	}
+	if !memberrole.MayReplace(a.ActiveRole(), a.Members(), next.Members) {
+		return ErrMembersChange
+	}
+	return nil
+}
+
+// MayReplaceWith returns why the active identity may not put the household in data in the place of the
+// open one, if so. Data that cannot be read is not a reason: whoever opens it reports that.
+func (a *App) MayReplaceWith(data []byte) error {
+	next, err := store.Import(data)
+	if err != nil {
+		return a.roleGuard()
+	}
+	return a.mayReplace(next)
+}
+
+// MayReplay returns ErrReadOnly when the active identity may not undo or redo these changes, because
+// it could not make them either. Everybody arranges pages and has values of their own.
+func (a *App) MayReplay(changes []store.RecordChange) error {
+	for _, change := range changes {
+		switch change.Table {
+		case "placements", "appkv", "settingskv", "audit_log":
+		default:
+			return a.roleGuard()
+		}
+	}
+	return nil
+}
+
 // memberRoleGuard returns ErrReadOnly when the active identity may not manage
 // members (only RoleOwner is permitted). Used in PutMember / DeleteMember /
 // DeleteMemberAfterReassign. SetDefaultMember deliberately uses roleGuard instead: picking which
