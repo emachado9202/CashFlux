@@ -270,7 +270,14 @@ func Run() {
 				ContentKey: contentKey,
 				View:       route.View,
 			})
-			return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{Content: content})
+			var publicContent ui.Node
+			if isHostedPublicRoute(route.Path) {
+				publicContent = ui.CreateElement(HostedPublicPage, HostedPublicPageProps{View: route.View})
+			}
+			return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{
+				Content:       content,
+				PublicContent: publicContent,
+			})
 		})
 	}
 	// User-authored custom pages all ride one pattern route; the slug resolves the
@@ -384,7 +391,10 @@ func Run() {
 			ActivePath: "/about",
 			View:       screens.About,
 		})
-		return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{Content: content})
+		return ui.CreateElement(HostedAuthGate, HostedAuthGateProps{
+			Content:       content,
+			PublicContent: ui.CreateElement(HostedPublicPage, HostedPublicPageProps{View: screens.About}),
+		})
 	})
 	// /sync/conflicts lists the records changed differently on this device and
 	// elsewhere (git-like sync). Not in screens.All(): it is reached from the

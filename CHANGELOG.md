@@ -15,6 +15,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Changed
 - The app starts without loading the contents of every recovery copy.
+- On a hosted server, About and Privacy can be read before signing in.
 
 ### Fixed
 - Amounts from an Excel file are read as Excel shows them. A value stored as 42.369999999999997 no longer makes its line disappear, and a damaged file no longer crashes the import.
