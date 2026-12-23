@@ -1,3 +1,7 @@
+## 2026-12-23 — Release v3.4.0
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.3.1 to 3.4.0, and the CHANGELOG's Unreleased section becomes [3.4.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-22 — Injected text can no longer carry data out
 
 A bank description, an imported file or a web page can steer what the assistant writes. Three paths let that text reach the outside: remote pictures in answers, web tools that ran without asking, and pages with no script policy.
