@@ -24,6 +24,7 @@ and every commit updates this file under `Unreleased`.
 - The annual report leaves a debt without an interest rate out of its averages and names it, instead of counting it as 0%.
 - The app opens on the first start after an update that moves short-lived values off the disk.
 - Importing a PDF no longer hangs when the page names a font, as most do.
+- Every page of a PDF is read. About one packed page in 64 was skipped without a word.
 
 ## [3.4.0] - 2026-12-23
 
