@@ -12,6 +12,7 @@ and every commit updates this file under `Unreleased`.
 - Requests that carry a session never follow a redirect to another address. A server that is only reachable through a redirect must be entered with its final address.
 - A suspended operator loses access to every operator route, the metrics and the console, and nobody can change their own suspension.
 - In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
+- A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
 
 ### Changed
 - The app starts without loading the contents of every recovery copy.
