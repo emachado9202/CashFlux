@@ -34,6 +34,7 @@ and every commit updates this file under `Unreleased`.
 - When a server refuses an upload, the app says why, for example that the storage is full, instead of calling the server unavailable.
 - A streamed AI answer keeps its tool requests, so a question that needs a lookup no longer ends without an answer.
 - "Are you sure?" always opens in front of the window that asked.
+- Very large amounts no longer make two unrelated transfers look like one move.
 
 ## [3.4.0] - 2026-12-23
 
