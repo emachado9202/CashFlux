@@ -45,6 +45,7 @@ and every commit updates this file under `Unreleased`.
 - Excel and Word files written by more programs are recognized on import.
 - Credit utilization is calculated exactly, so 49.49% no longer rounds to 50%.
 - Signing in with Google or GitHub says beforehand when the server expects the app at another address.
+- Unlocking no longer blocks the app when saved data cannot be read and is set aside.
 
 ## [3.4.0] - 2026-12-23
 
