@@ -14,6 +14,7 @@ and every commit updates this file under `Unreleased`.
 - In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
 - A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
 - The server checks http against https when it compares addresses, and a suspended account can no longer pair devices or start a checkout.
+- Resetting an account's credentials also cancels its old recovery code.
 
 ### Changed
 - The app starts without loading the contents of every recovery copy.
