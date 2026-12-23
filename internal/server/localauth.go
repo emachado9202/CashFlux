@@ -59,7 +59,7 @@ func (s *Store) CreateLocalUser(username, passwordHash, recoveryCodeHash string,
 // insert and authorization role atomic prevents a partially-created account when
 // role persistence fails.
 func (s *Store) CreateLocalUserWithRole(username, passwordHash, recoveryCodeHash, role string, now time.Time) (User, error) {
-	return s.createLocalUser(username, passwordHash, recoveryCodeHash, role, now, nil)
+	return s.createLocalUser(username, passwordHash, recoveryCodeHash, role, now, nil, nil)
 }
 
 // CreateLocalUserForInvite creates a member account admitted by the
@@ -68,14 +68,15 @@ func (s *Store) CreateLocalUserWithRole(username, passwordHash, recoveryCodeHash
 // not pending or was already used to create an account, nothing is created
 // and the error wraps ErrInviteUnavailable; one invite admits one account.
 func (s *Store) CreateLocalUserForInvite(username, passwordHash, recoveryCodeHash, inviteTokenHash string, now time.Time) (User, error) {
-	return s.createLocalUser(username, passwordHash, recoveryCodeHash, RoleMember, now, func(tx *sql.Tx, userID string) error {
+	return s.createLocalUser(username, passwordHash, recoveryCodeHash, RoleMember, now, nil, func(tx *sql.Tx, userID string) error {
 		return bindInviteRegistrationTx(tx, inviteTokenHash, userID, now)
 	})
 }
 
-// createLocalUser inserts a local account and, when bind is set, runs bind
-// inside the same transaction; a bind error rolls the account back.
-func (s *Store) createLocalUser(username, passwordHash, recoveryCodeHash, role string, now time.Time, bind func(tx *sql.Tx, userID string) error) (User, error) {
+// createLocalUser inserts a local account. When set, check runs first and bind
+// runs after the insert, both in the same transaction: an error from either
+// leaves no account behind.
+func (s *Store) createLocalUser(username, passwordHash, recoveryCodeHash, role string, now time.Time, check func(*sql.Tx) error, bind func(tx *sql.Tx, userID string) error) (User, error) {
 	if s == nil || s.db == nil {
 		return User{}, fmt.Errorf("server store: not configured")
 	}
@@ -94,6 +95,11 @@ func (s *Store) createLocalUser(username, passwordHash, recoveryCodeHash, role s
 		return User{}, fmt.Errorf("server store: begin create local user: %w", err)
 	}
 	defer tx.Rollback()
+	if check != nil {
+		if err := check(tx); err != nil {
+			return User{}, err
+		}
+	}
 	_, err = tx.Exec(`
 INSERT INTO users(id, provider, subject, email, created_at, password_hash, recovery_code_hash, username, role)
 VALUES(?, 'local', ?, '', ?, ?, ?, ?, ?)`,
@@ -129,6 +135,11 @@ VALUES(?, 'local', ?, '', ?, ?, ?, ?, ?)`,
 // transaction. Blank fields are left unchanged. Username collisions use
 // ErrUsernameTaken so HTTP/RPC callers can report a safe validation error.
 func (s *Store) UpdateUserIdentity(userID, username, role string) error {
+	return s.updateUserIdentity(userID, username, role, nil)
+}
+
+// updateUserIdentity is UpdateUserIdentity. A check, if there is one, can refuse in the transaction.
+func (s *Store) updateUserIdentity(userID, username, role string, check func(*sql.Tx) error) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("server store: not configured")
 	}
@@ -153,6 +164,11 @@ func (s *Store) UpdateUserIdentity(userID, username, role string) error {
 		return ErrUserNotFound
 	} else if err != nil {
 		return fmt.Errorf("server store: look up user identity: %w", err)
+	}
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
 	}
 	if username != "" {
 		if _, err := tx.Exec(`UPDATE users SET username = ? WHERE id = ?`, username, userID); err != nil {
