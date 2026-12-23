@@ -8,6 +8,7 @@ and every commit updates this file under `Unreleased`.
 
 ### Security
 - The server no longer follows a redirect from the AI service. It also waits up to three minutes for each part of an answer instead of cutting a long one off after 45 seconds; `CASHFLUX_SERVER_AI_ANSWER_TIMEOUT` limits the whole answer.
+- Every request to OpenAI says not to keep it, including those that go through the server. Other AI services are not sent the setting.
 
 ### Changed
 - The app starts without loading the contents of every recovery copy.
