@@ -46,6 +46,7 @@ and every commit updates this file under `Unreleased`.
 - Credit utilization is calculated exactly, so 49.49% no longer rounds to 50%.
 - Signing in with Google or GitHub says beforehand when the server expects the app at another address.
 - Unlocking no longer blocks the app when saved data cannot be read and is set aside.
+- A line break inside a label no longer splits a row of the tax CSV.
 
 ## [3.4.0] - 2026-12-23
 
