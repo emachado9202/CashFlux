@@ -1,3 +1,17 @@
+## 2026-12-24 — 41 fixes taken from upstream, one by one
+
+Upstream was reviewed up to `976edf2b3`. It has rewritten the app since our last merge (`7eadd6e8`), and its new saved-data format cannot be opened by ours, so a full merge is off the table: 164 conflicts, and our own sync engine in the middle of them. Instead, 41 fixes that stand on their own were cherry-picked with their authors and a reference to the original commit.
+
+Two of our tests described the old behaviour and changed with their fixes: days left in formulas follow the person's calendar (#672), and a card payment counts from its due date (#550).
+
+Browser suite: the full run had 44 failures. 39 of them fail on `main` too, four passed when repeated, and the shared household test failed once in three. Its wait accepted a page that was still starting, with neither a lock screen nor an app; it now waits for the app. With that, it passed 10 of 10 on both sides in the instrumented run.
+
+Open points:
+- Once, in the shared household test, the owner's edit form stayed open for the full 60 seconds after saving. It did not come back in 34 later runs of that step, so the cause is not known. One way to get there was found by reading: when a sync replaces the open data in the middle of a save, `txnActionCompletion` drops the answer and the form keeps waiting. `main` has the same gap; the fix for #856 adds a notice after ten seconds and lets the person cancel.
+- The shared household test shows the "We couldn't read your saved data" banner to both people, on `main` as well. Not caused by these fixes, and not looked into yet.
+- `rpc-worker` reads `cashflux:sync-meta:default` from the page and gets nothing, on `main` as well. Whether the test or the app is wrong is not settled.
+- The 39 older browser failures need their own pass.
+
 ## 2026-12-23 — Release v3.4.0
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.3.1 to 3.4.0, and the CHANGELOG's Unreleased section becomes [3.4.0]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

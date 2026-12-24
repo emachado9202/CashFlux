@@ -21,6 +21,7 @@ and every commit updates this file under `Unreleased`.
 - On a hosted server, About and Privacy can be read before signing in.
 
 ### Fixed
+- The browser test of a shared household waits until the guest's app is open.
 - Amounts from an Excel file are read as Excel shows them. A value stored as 42.369999999999997 no longer makes its line disappear, and a damaged file no longer crashes the import.
 - Card payments are judged by each due date and by money that enters the card. Shopping no longer counts as a payment, and paying early no longer counts as missed.
 - The tax summary matches whole words, so a Thanksgiving budget is not a donation, tithing is, and an interest-free plan is not interest paid.
