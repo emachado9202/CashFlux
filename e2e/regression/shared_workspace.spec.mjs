@@ -174,8 +174,11 @@ test("owner invites a second account, both edit, removal ends access", async ({ 
     await guestPage.waitForLoadState("load");
     await expect.poll(async () => {
       await unlockGuest(guestPage);
-      return guestPage.locator("#cf-applock-gate").isVisible().catch(() => true);
-    }, { timeout: 60_000, intervals: [1000, 2000] }).toBe(false);
+      // While the page is still starting there is neither a gate nor an app, so
+      // a missing gate alone does not mean that the guest is in.
+      if (await guestPage.locator("#cf-applock-gate").isVisible().catch(() => true)) return false;
+      return guestPage.locator("#main[data-route]").first().isVisible().catch(() => false);
+    }, { timeout: 60_000, intervals: [1000, 2000] }).toBe(true);
     await expect(await ledgerEntry(guestPage, `Owner coffee ${suffix}`)).toBeVisible({ timeout: 120_000 });
     console.log("shared: guest sees the owner's data");
 

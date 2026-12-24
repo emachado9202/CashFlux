@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -102,6 +103,8 @@ func NewMuxWithBankFeed(cfg Config, bank *BankFeedService, stores ...*Store) htt
 	}
 	if store != nil {
 		store.SetMetrics(cfg.Metrics)
+		pricing := cfg
+		cfg.Metrics.MeasureIncome(func() (SubscriptionIncome, error) { return store.SubscriptionIncome(pricing) })
 	}
 	mux := http.NewServeMux()
 	var app http.Handler
@@ -410,7 +413,7 @@ func handleMetrics(cfg Config, store *Store) http.HandlerFunc {
 		// are operator-only: the endpoint used to serve them to any authenticated
 		// user. A scraper authenticates with the static server token (operator) or an
 		// admin user; a regular Cloud user is denied.
-		if !httpOperatorAuthorized(user, cfg) {
+		if !httpOperatorAuthorized(user, cfg, store) {
 			writeErrorJSON(w, ErrorReasonPermissionDenied, "operator access required")
 			return
 		}
@@ -423,9 +426,16 @@ func handleMetrics(cfg Config, store *Store) http.HandlerFunc {
 // operator authority: it presents the configured static server token (whose
 // holder is the operator in self-host token mode), or its user is an
 // operator-designated admin (CASHFLUX_SERVER_ADMIN_USER_IDS). Used to gate the
-// cross-tenant operator surfaces (metrics, the global audit log).
-func httpOperatorAuthorized(user AuthUser, cfg Config) bool {
-	return cfg.IsAdmin(user.ID) || cfg.matchesStaticToken(user.Token)
+// metrics; whoever passes must also pass adminOperatorAuthorized.
+func httpOperatorAuthorized(user AuthUser, cfg Config, store *Store) bool {
+	if cfg.matchesStaticToken(user.Token) {
+		return true
+	}
+	if !cfg.IsAdmin(user.ID) || store == nil {
+		return false
+	}
+	allowed, _, err := adminOperatorAuthorized(user, cfg, store)
+	return err == nil && allowed
 }
 
 func securityHeadersMiddleware(next http.Handler) http.Handler {
@@ -707,6 +717,7 @@ func newAIService(store *Store, cfg Config) *AIService {
 		Disabled:        cfg.AIProxyDisabled,
 		AllowedModels:   cfg.AIAllowedModels,
 		UpstreamTimeout: cfg.AIUpstreamTimeout,
+		AnswerTimeout:   cfg.AIAnswerTimeout,
 		UpstreamRetries: cfg.AIUpstreamRetries,
 		RequestMaxBytes: cfg.AIRequestMaxBytes,
 		RequestsPerDay:  cfg.AIRequestsPerDay,
@@ -759,7 +770,7 @@ func writeCORS(w http.ResponseWriter, r *http.Request, cfg Config) bool {
 	// accept that exact scheme/host pair in addition to the separately
 	// configured CashFlux app origin; otherwise every console POST/PATCH is
 	// rejected while its GET overview misleadingly works.
-	if !allowedOrigin(origin, cfg.AppOrigin) && !sameRequestOrigin(origin, r) {
+	if !allowedOrigin(origin, cfg.AppOrigin) && !sameRequestOrigin(origin, r, cfg) {
 		return false
 	}
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-CashFlux-CSRF")
@@ -784,15 +795,101 @@ func writeCORS(w http.ResponseWriter, r *http.Request, cfg Config) bool {
 	return true
 }
 
-func sameRequestOrigin(origin string, r *http.Request) bool {
+// unknownOriginSchemeWarned tracks loggers that have already recorded the one-time
+// warning when an HTTPS origin arrives over plain HTTP without a known scheme.
+var unknownOriginSchemeWarned sync.Map
+
+func sameRequestOrigin(origin string, r *http.Request, cfg Config) bool {
 	if r == nil {
 		return false
 	}
 	parsed, err := url.Parse(strings.TrimSpace(origin))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || parsed.User != nil || parsed.Hostname() == "" || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
 	}
-	return parsed.Host != "" && strings.EqualFold(parsed.Host, strings.TrimSpace(r.Host))
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	reqURL := &url.URL{Host: r.Host}
+	if !strings.EqualFold(parsed.Hostname(), reqURL.Hostname()) {
+		return false
+	}
+	if scheme, known := knownRequestScheme(r, cfg); known {
+		reqURL.Scheme = scheme
+		return strings.EqualFold(parsed.Scheme, scheme) && sessionOriginPort(parsed) == sessionOriginPort(reqURL)
+	}
+	// The server does not know its own scheme (for example behind a reverse proxy not yet
+	// listed in CASHFLUX_SERVER_TRUSTED_PROXIES). Compare host and port as before so running
+	// deployments are not locked out, and log one warning naming the setting when an HTTPS
+	// browser origin arrives over plain HTTP.
+	reqURL.Scheme = parsed.Scheme
+	if sessionOriginPort(parsed) != sessionOriginPort(reqURL) {
+		return false
+	}
+	if strings.EqualFold(parsed.Scheme, "https") {
+		warnUnknownRequestSchemeOnce(cfg, r.Host)
+	}
+	return true
+}
+
+func knownRequestScheme(r *http.Request, cfg Config) (string, bool) {
+	if r.TLS != nil {
+		return "https", true
+	}
+	if len(cfg.TrustedProxies) > 0 && ipInNets(remoteHost(r.RemoteAddr), cfg.TrustedProxies) {
+		switch proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto {
+		case "http", "https":
+			return proto, true
+		}
+	}
+	if scheme, ok := configuredSchemeForHost(cfg, r.Host); ok {
+		return scheme, true
+	}
+	return "", false
+}
+
+// configuredSchemeForHost checks existing public-address settings (CASHFLUX_SERVER_APP_ORIGIN
+// and configured OAuth redirect URLs) for an entry whose host and port match r.Host.
+func configuredSchemeForHost(cfg Config, host string) (string, bool) {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", false
+	}
+	candidates := make([]string, 0, 1+len(cfg.OAuthProviders))
+	if appOrigin := strings.TrimSpace(cfg.AppOrigin); appOrigin != "" && appOrigin != "*" {
+		candidates = append(candidates, appOrigin)
+	}
+	for _, p := range cfg.OAuthProviders {
+		if redirect := strings.TrimSpace(p.RedirectURL); redirect != "" {
+			candidates = append(candidates, redirect)
+		}
+	}
+	for _, raw := range candidates {
+		u, err := url.Parse(raw)
+		if err != nil || u.Hostname() == "" {
+			continue
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "http" && scheme != "https" {
+			continue
+		}
+		reqURL := &url.URL{Scheme: scheme, Host: host}
+		if strings.EqualFold(u.Hostname(), reqURL.Hostname()) && sessionOriginPort(u) == sessionOriginPort(reqURL) {
+			return scheme, true
+		}
+	}
+	return "", false
+}
+
+func warnUnknownRequestSchemeOnce(cfg Config, host string) {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if _, loaded := unknownOriginSchemeWarned.LoadOrStore(logger, struct{}{}); loaded {
+		return
+	}
+	logger.Warn("request scheme is unknown; set CASHFLUX_SERVER_TRUSTED_PROXIES (or CASHFLUX_SERVER_APP_ORIGIN) so origin checks verify http vs https", "host", host)
 }
 
 func allowedOrigin(origin, configured string) bool {

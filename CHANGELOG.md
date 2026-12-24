@@ -6,6 +6,54 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Security
+- The server no longer follows a redirect from the AI service. It also waits up to three minutes for each part of an answer instead of cutting a long one off after 45 seconds; `CASHFLUX_SERVER_AI_ANSWER_TIMEOUT` limits the whole answer.
+- Every request to OpenAI says not to keep it, including those that go through the server. Other AI services are not sent the setting.
+- Requests that carry a session never follow a redirect to another address. A server that is only reachable through a redirect must be entered with its final address.
+- A suspended operator loses access to every operator route, the metrics and the console, and nobody can change their own suspension.
+- In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
+- A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
+- The server checks http against https when it compares addresses, and a suspended account can no longer pair devices or start a checkout.
+- Resetting an account's credentials also cancels its old recovery code.
+
+### Changed
+- The app starts without loading the contents of every recovery copy.
+- On a hosted server, About and Privacy can be read before signing in.
+
+### Fixed
+- The browser test of a shared household waits until the guest's app is open.
+- Amounts from an Excel file are read as Excel shows them. A value stored as 42.369999999999997 no longer makes its line disappear, and a damaged file no longer crashes the import.
+- Card payments are judged by each due date and by money that enters the card. Shopping no longer counts as a payment, and paying early no longer counts as missed.
+- The tax summary matches whole words, so a Thanksgiving budget is not a donation, tithing is, and an interest-free plan is not interest paid.
+- A receipt is only offered for a payment in its own currency.
+- Formulas no longer count an overpaid card as debt, lose a day of the month in the evening, or add budgets in different currencies as if they were one.
+- Written amounts are read by one set of rules everywhere: 12,50 is twelve and a half, not 1,250. A debit or credit column decides the direction of an imported row, and a discount lowers its category.
+- The monthly review counts only the goals that need a decision.
+- "Last month" asked on the 31st means the month before, and years and quarters include their first day in every time zone.
+- The check for transfers recorded twice keeps each currency apart.
+- "This month" on an investment shows only the money of this month.
+- The server's subscription income uses the plans that are sold, leaves out free ones and rounds once.
+- The annual report leaves a debt without an interest rate out of its averages and names it, instead of counting it as 0%.
+- The app opens on the first start after an update that moves short-lived values off the disk.
+- Importing a PDF no longer hangs when the page names a font, as most do.
+- Every page of a PDF is read. About one packed page in 64 was skipped without a word.
+- A sum that is exactly at a limit is neither over nor under it, so an automation no longer runs because of rounding.
+- After a monthly backup on the 31st, the next reminder comes on the last day of a shorter month.
+- A subscription charged on the 31st is expected on the last day of a shorter month.
+- When a server refuses an upload, the app says why, for example that the storage is full, instead of calling the server unavailable.
+- A streamed AI answer keeps its tool requests, so a question that needs a lookup no longer ends without an answer.
+- "Are you sure?" always opens in front of the window that asked.
+- Very large amounts no longer make two unrelated transfers look like one move.
+- When the assistant filters by amount, it leaves out currencies without an exchange rate and names them.
+- Closing a transaction while it is being saved no longer leaves a "Discard your changes?" question behind, and new files appear first in the vault.
+- Excel and Word files written by more programs are recognized on import.
+- Credit utilization is calculated exactly, so 49.49% no longer rounds to 50%.
+- Signing in with Google or GitHub says beforehand when the server expects the app at another address.
+- Unlocking no longer blocks the app when saved data cannot be read and is set aside.
+- A line break inside a label no longer splits a row of the tax CSV.
+- Server log lines of simultaneous requests no longer mix their details.
+- A shop order is matched only to payments that add up to its full amount, and its amounts are read in the account's currency.
+
 ## [3.4.0] - 2026-12-23
 
 ### Security
