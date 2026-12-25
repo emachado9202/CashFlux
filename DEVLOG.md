@@ -1,3 +1,7 @@
+## 2026-12-25 — Release v3.4.1
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.4.0 to 3.4.1, and the CHANGELOG's Unreleased section becomes [3.4.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-24 — 41 fixes taken from upstream, one by one
 
 Upstream was reviewed up to `976edf2b3`. It has rewritten the app since our last merge (`7eadd6e8`), and its new saved-data format cannot be opened by ours, so a full merge is off the table: 164 conflicts, and our own sync engine in the middle of them. Instead, 41 fixes that stand on their own were cherry-picked with their authors and a reference to the original commit.
