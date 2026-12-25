@@ -1,3 +1,20 @@
+## 2026-12-24 — Second block of upstream fixes: security, exact rates, dependencies
+
+Twelve more upstream fixes, plus Electron 45.8.2 and GoWebComponents 8.1.0. The role check (#837) and the session bound to its server (#840) rest on upstream's new kernel, so they were written again for our code with the same rules.
+
+Where ours differs:
+- What arrives by sync, from the journal or from decryption is not subject to the role check. Otherwise somebody who may only look would stop receiving the household. Only `ImportFile`, the restore of a copy, the sample, the wipe and undo are.
+- Somebody who may only look keeps preferences of their own. Upstream refuses to save any; here the theme and the server connection live in the same record, so only a new calendar, which changes budgets, needs the right to edit.
+- A line removed by our own duplicate merge shows as deleted, not as merged. It is still not booked twice.
+
+Exact rates cost time: one conversion between currencies takes 3.35 µs in the browser instead of 0.42 µs. Within one currency nothing changes.
+
+GoWebComponents 8.1.0 changed a script it evaluates at run time. `TestFrameworkRuntimeCodeIsPrecompiled` caught it, and the new text is in all three copies of `web/gwc-csp.js`.
+
+Tests: native and wasm suites pass, except `TestENC35LiveSessionBoundaries`, which fails on `main` too. The browser suite had 58 failures, 19 of them not seen before. Repeated next to `main`, twelve passed, five failed on both sides, and the last two (`assistant_trust` caret, `sv0_server_url`) come and go on both. So nothing points to this block, but those seven need the same pass as the older failures.
+
+The framework now keeps page elements in a plain list instead of weak references. After 60 page changes the elements kept in memory averaged 14,300 against 12,600 on `main`, with runs from 3,900 to 22,500, so no clear difference. Not tried on a real iPhone.
+
 ## 2026-12-24 — 41 fixes taken from upstream, one by one
 
 Upstream was reviewed up to `976edf2b3`. It has rewritten the app since our last merge (`7eadd6e8`), and its new saved-data format cannot be opened by ours, so a full merge is off the table: 164 conflicts, and our own sync engine in the middle of them. Instead, 41 fixes that stand on their own were cherry-picked with their authors and a reference to the original commit.
