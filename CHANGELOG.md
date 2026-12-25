@@ -14,7 +14,7 @@ and every commit updates this file under `Unreleased`.
 - "Aggregates only" sends the assistant's tools through a fixed list, so a new tool stays out until it is added.
 - An Excel or PDF file that would fill the memory when it is unpacked is refused.
 - Changing, pausing or removing the app lock asks for the passcode first, and wrong tries make it wait.
-- Somebody who may only look can no longer erase the household, load the sample, open a backup or undo changes. An editor can open a backup only if everybody keeps their role.
+- The app's own role check now also covers erasing the household, loading the sample, opening a backup and undoing changes. It has no effect yet, because no screen sets which member is using the app. The server already refuses changes from read-only accounts.
 - The session is only sent to the server that issued it.
 - The desktop app uses Electron 45.8.2.
 

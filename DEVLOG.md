@@ -7,6 +7,8 @@ Where ours differs:
 - Somebody who may only look keeps preferences of their own. Upstream refuses to save any; here the theme and the server connection live in the same record, so only a new calendar, which changes budgets, needs the right to edit.
 - A line removed by our own duplicate merge shows as deleted, not as merged. It is still not booked twice.
 
+The role check is not active in practice. `SetActiveIdentity` has no caller, so `ActiveRole` always answers owner, and the older guards on single records are in the same position. Read-only accounts are held back by the server (`requireWriter`), not by the app. Making the app know who is using it is separate work.
+
 Exact rates cost time: one conversion between currencies takes 3.35 µs in the browser instead of 0.42 µs. Within one currency nothing changes.
 
 GoWebComponents 8.1.0 changed a script it evaluates at run time. `TestFrameworkRuntimeCodeIsPrecompiled` caught it, and the new text is in all three copies of `web/gwc-csp.js`.
