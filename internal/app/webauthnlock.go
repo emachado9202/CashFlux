@@ -189,6 +189,38 @@ func registerPasskey(onDone func(err error)) {
 // A non-nil error means any step failed — the caller must keep the passcode
 // gate visible and functional. Never panics; never wipes data.
 func unlockWithPasskey(doc, gate js.Value, onDone func(err error)) {
+	if !passkeyVaultReadable() {
+		unlockWithPasskeyAtBoot(onDone)
+		return
+	}
+	passcodeByPasskey(func(passcode string, err error) {
+		if err != nil {
+			onDone(err)
+			return
+		}
+		unlockProtectedSession(passcode, false, func(err error) {
+			if err != nil {
+				onDone(fmt.Errorf("webauthn unlock: protected storage: %w", err))
+				return
+			}
+			onDone(nil)
+		})
+	})
+}
+
+// passkeyVaultReadable reports whether the passcode that the passkey keeps can be read now. After a
+// reload it cannot, until the passkey itself has opened the storage.
+func passkeyVaultReadable() bool {
+	if lockedPasskey[0] != "" {
+		return lockedPasskey[1] != "" && lockedPasskey[2] != ""
+	}
+	return passkeyRecord(webauthnCredKey) != "" && passkeyRecord(webauthnSaltKey) != "" && passkeyRecord(webauthnVaultKey) != ""
+}
+
+// passcodeByPasskey runs the authentication ceremony and returns the passcode
+// that the passkey keeps. Every call asks the person again.
+func passcodeByPasskey(onDone func(passcode string, err error)) {
+	fail := func(what string, err error) { onDone("", fmt.Errorf("webauthn unlock: %s: %w", what, err)) }
 	credB64 := passkeyRecord(webauthnCredKey)
 	saltB64 := passkeyRecord(webauthnSaltKey)
 	vaultRaw := passkeyRecord(webauthnVaultKey)
@@ -197,42 +229,32 @@ func unlockWithPasskey(doc, gate js.Value, onDone func(err error)) {
 	}
 
 	if credB64 == "" || saltB64 == "" || vaultRaw == "" {
-		unlockWithPasskeyAtBoot(onDone)
+		onDone("", errors.New("webauthn unlock: passkey not registered"))
 		return
 	}
 
 	credentialID, err := base64.StdEncoding.DecodeString(credB64)
 	if err != nil {
-		onDone(fmt.Errorf("webauthn unlock: bad credentialID base64: %w", err))
+		fail("bad credentialID base64", err)
 		return
 	}
 	salt, err := base64.StdEncoding.DecodeString(saltB64)
 	if err != nil {
-		onDone(fmt.Errorf("webauthn unlock: bad salt base64: %w", err))
+		fail("bad salt base64", err)
 		return
 	}
 
-	rpID := webauthnRPID()
-
-	webauthn.GetPRF(rpID, credentialID, salt, func(prf32 []byte, err error) {
+	webauthn.GetPRF(webauthnRPID(), credentialID, salt, func(prf32 []byte, err error) {
 		if err != nil {
-			onDone(fmt.Errorf("webauthn unlock: GetPRF: %w", err))
+			fail("GetPRF", err)
 			return
 		}
-
 		decryptVaultWithPRF([]byte(vaultRaw), prf32, func(passcode string, err error) {
 			if err != nil {
-				onDone(fmt.Errorf("webauthn unlock: vault decrypt: %w", err))
+				fail("vault decrypt", err)
 				return
 			}
-
-			unlockProtectedSession(passcode, false, func(err error) {
-				if err != nil {
-					onDone(fmt.Errorf("webauthn unlock: protected storage: %w", err))
-					return
-				}
-				onDone(nil)
-			})
+			onDone(passcode, nil)
 		})
 	})
 }

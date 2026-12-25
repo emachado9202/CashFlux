@@ -228,6 +228,11 @@ func (s *Store) ExportAccount(userID string, exportedAt time.Time) (AccountExpor
 // content-addressed blob rows are shared across users and reclaimed by the unreferenced
 // -blob GC sweep the caller runs afterward.
 func (s *Store) DeleteAccount(userID string) (bool, error) {
+	return s.deleteAccount(userID, nil)
+}
+
+// deleteAccount is DeleteAccount. A check, if there is one, can refuse in the transaction.
+func (s *Store) deleteAccount(userID string, check func(*sql.Tx) error) (bool, error) {
 	if strings.TrimSpace(userID) == "" {
 		return false, fmt.Errorf("server store: user id is required")
 	}
@@ -237,6 +242,11 @@ func (s *Store) DeleteAccount(userID string) (bool, error) {
 		return false, fmt.Errorf("server store: begin delete account: %w", err)
 	}
 	defer tx.Rollback()
+	if check != nil {
+		if err := check(tx); err != nil {
+			return false, err
+		}
+	}
 	// Children of the user's workspaces first, then the workspaces, then the remaining
 	// user-owned rows, then the user itself.
 	childDeletes := []string{
@@ -2664,20 +2674,43 @@ func (s *Store) SetUsername(userID, username string) error {
 }
 
 // SetUserRole assigns a role. Rejects unknown roles outright so a typo cannot
-// quietly create an account with no effective permissions.
+// quietly create an account with no effective permissions. Promoting an account
+// to owner ends its open pairing codes and sessions in the same transaction.
 func (s *Store) SetUserRole(userID, role string) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("server store: not configured")
 	}
-	if strings.TrimSpace(userID) == "" {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
 		return fmt.Errorf("server store: user id is required")
 	}
 	if !ValidRole(role) {
 		return fmt.Errorf("server store: unknown role %q", role)
 	}
 	defer s.observeDB("SetUserRole", time.Now())
-	if _, err := s.db.Exec(`UPDATE users SET role = ? WHERE id = ?`, role, userID); err != nil {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("server store: begin set user role: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var currentRole string
+	if err := tx.QueryRow(`SELECT COALESCE(role, '') FROM users WHERE id = ?`, userID).Scan(&currentRole); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("server store: read user role: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE users SET role = ? WHERE id = ?`, role, userID); err != nil {
 		return fmt.Errorf("server store: set user role: %w", err)
+	}
+	if role == RoleOwner && currentRole != RoleOwner {
+		now := formatTime(time.Now().UTC())
+		if _, err := tx.Exec(`UPDATE pairing_codes SET consumed_at = ? WHERE user_id = ? AND consumed_at = ''`, now, userID); err != nil {
+			return fmt.Errorf("server store: end open pairing codes: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''`, now, userID); err != nil {
+			return fmt.Errorf("server store: end pre-promotion sessions: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server store: commit set user role: %w", err)
 	}
 	return nil
 }
@@ -2788,6 +2821,11 @@ LIMIT ? OFFSET ?`, pattern, pattern, pattern, pattern, pattern, pattern, pattern
 // is a soft, reversible marker: it blocks new OAuth sessions and denies the cloud
 // entitlement, but deletes no data. Returns an error if the user does not exist.
 func (s *Store) SetUserSuspended(userID string, suspended bool, now time.Time) error {
+	return s.setUserSuspended(userID, suspended, now, nil)
+}
+
+// setUserSuspended is SetUserSuspended. A check, if there is one, can refuse in the transaction.
+func (s *Store) setUserSuspended(userID string, suspended bool, now time.Time, check func(*sql.Tx) error) error {
 	if strings.TrimSpace(userID) == "" {
 		return fmt.Errorf("server store: suspend requires a user id")
 	}
@@ -2796,7 +2834,17 @@ func (s *Store) SetUserSuspended(userID string, suspended bool, now time.Time) e
 	if suspended {
 		val = formatTime(now)
 	}
-	res, err := s.db.Exec(`UPDATE users SET suspended_at = ? WHERE id = ?`, val, strings.TrimSpace(userID))
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("server store: begin set user suspended: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if check != nil {
+		if err := check(tx); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec(`UPDATE users SET suspended_at = ? WHERE id = ?`, val, strings.TrimSpace(userID))
 	if err != nil {
 		return fmt.Errorf("server store: set user suspended: %w", err)
 	}
@@ -2806,6 +2854,9 @@ func (s *Store) SetUserSuspended(userID string, suspended bool, now time.Time) e
 	}
 	if n == 0 {
 		return fmt.Errorf("server store: user %q not found", userID)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("server store: commit set user suspended: %w", err)
 	}
 	return nil
 }

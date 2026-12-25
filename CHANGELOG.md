@@ -6,6 +6,29 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Security
+
+- Only an owner can change another owner's account, make somebody an owner, move an owner's data, end their sessions or change the plan. Becoming an owner needs a new sign-in and ends earlier codes and sessions.
+- A pairing code can only be renewed by somebody who may attach a device.
+- The server takes a file only from people who can edit a workspace that is in use.
+- "Aggregates only" sends the assistant's tools through a fixed list, so a new tool stays out until it is added.
+- An Excel or PDF file that would fill the memory when it is unpacked is refused.
+- Changing, pausing or removing the app lock asks for the passcode first, and wrong tries make it wait.
+- The app's own role check now also covers erasing the household, loading the sample, opening a backup and undoing changes. It has no effect yet, because no screen sets which member is using the app. The server already refuses changes from read-only accounts.
+- The session is only sent to the server that issued it.
+- The desktop app uses Electron 45.8.2.
+
+### Changed
+
+- The interface framework is GoWebComponents 8.1.0.
+
+### Fixed
+
+- A line of a bank file is not booked again after its payment was corrected or deleted.
+- Exchange rates are calculated exactly, so a large converted amount is no longer off by a cent.
+- Signing out without a connection says that the server still has the session, for how long, and how to end it.
+- Two open tabs no longer sign each other out when both renew the session, also in browsers without locks between tabs.
+
 ## [3.4.1] - 2026-12-25
 
 ### Security

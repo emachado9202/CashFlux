@@ -356,6 +356,9 @@ func (a *App) accountFreeToEarmarkIndexed(acctID string, acctByID map[string]dom
 // the user's explicit approval, then persists (RequestPersist). handledUpTo is the
 // income cut-off to stamp (typically the caller's `now`).
 func (a *App) ApplyWaterfall(proposal WaterfallProposal, handledUpTo time.Time) error {
+	if err := a.roleGuard(); err != nil {
+		return err
+	}
 	if len(proposal.Lines) == 0 {
 		return fmt.Errorf("appstate: waterfall: nothing to fund")
 	}

@@ -187,13 +187,13 @@ func advanceJoin(ctx context.Context) joinState {
 	}
 	pr := uistate.LoadPrefs().Normalize()
 	sameServer := normalizedBackendEndpoint(pr.ServerURL) == normalizedBackendEndpoint(p.ServerURL)
-	if !sameServer && uistate.Session(pr.ServerToken).Present() && !p.ServerConfirmed {
+	if !sameServer && uistate.Session(pr.ServerURL, pr.ServerToken).Present() && !p.ServerConfirmed {
 		// This browser is signed in to another server. Joining would point
 		// the whole app at the invite's server, so ask first.
 		st.Phase = joinOtherServer
 		return st
 	}
-	if !sameServer || !uistate.Session(pr.ServerToken).Present() {
+	if !sameServer || !uistate.Session(pr.ServerURL, pr.ServerToken).Present() {
 		st.Phase = joinAccount
 		return st
 	}

@@ -242,6 +242,24 @@ func (a *App) ImportJSONWithBlobs(data []byte) error {
 	if err != nil {
 		return err
 	}
+	return a.replaceWith(ds)
+}
+
+// ImportFile is ImportJSONWithBlobs for a file or a copy that a person has chosen, and needs the right
+// to replace the household. What comes from the server needs none, so that it also reaches people who
+// only look.
+func (a *App) ImportFile(data []byte) error {
+	ds, err := store.Import(data)
+	if err != nil {
+		return err
+	}
+	if err := a.mayReplace(ds); err != nil {
+		return err
+	}
+	return a.replaceWith(ds)
+}
+
+func (a *App) replaceWith(ds store.Dataset) error {
 	// Credentials are device-scoped. Always overwrite the dataset value, even
 	// when the device has no key, so imports cannot plant one.
 	ds.Settings.SetDeviceAIKeys(a.Settings().DeviceAIKeys())
@@ -432,6 +450,9 @@ func serializeSQLiteDataset(ds store.Dataset) ([]byte, error) {
 func (a *App) ImportSQLite(data []byte) error {
 	ds, err := store.ImportSQLiteFile(data)
 	if err != nil {
+		return err
+	}
+	if err := a.mayReplace(ds); err != nil {
 		return err
 	}
 	// SQLite backups can carry legacy dataset-scoped credentials too. Keep the

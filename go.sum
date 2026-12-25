@@ -77,8 +77,8 @@ github.com/modelcontextprotocol/go-sdk v1.3.1 h1:TfqtNKOIWN4Z1oqmPAiWDC2Jq7K9OdJ
 github.com/modelcontextprotocol/go-sdk v1.3.1/go.mod h1:DgVX498dMD8UJlseK1S5i1T4tFz2fkBk4xogC3D15nw=
 github.com/monstercameron/GoGRPCBridge v1.1.2 h1:euOTN5lE5pUbF5tKst9xnDMk5RqGnNEVBK58HntJDDo=
 github.com/monstercameron/GoGRPCBridge v1.1.2/go.mod h1:VgDdvzAhdt6eLAn4WSnQQzyLW4KvLp9ICJTEEtOAbrc=
-github.com/monstercameron/GoWebComponents/v8 v8.0.0 h1:1cnZMl3AUv3L5pINqa0KnDg+2Yr2VCry+PY5frdiKZc=
-github.com/monstercameron/GoWebComponents/v8 v8.0.0/go.mod h1:Y1U6eJAHy7BTWgODMp21QW78TOUkiX3rdEs9jRLfUL8=
+github.com/monstercameron/GoWebComponents/v8 v8.1.0 h1:xK6r3NAgsbSPs+AS12VoKj8X+k7TptlDIYhwV9OUdTc=
+github.com/monstercameron/GoWebComponents/v8 v8.1.0/go.mod h1:HB8ZdnEPtHWaXsFizVywqs4HEwx+rqh+LTT4K5sCtHo=
 github.com/ncruces/go-sqlite3 v0.38.2 h1:jYcxFaXfFCNE2PAnRzVEccmn5HvC4cZwy04RGnkJy7E=
 github.com/ncruces/go-sqlite3 v0.38.2/go.mod h1:qPQrrHbHYP7FQsgp9rAD0xr14DCDOXZwk8jeU6Y+dUg=
 github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 h1:BlrYMg6wi+S0oxZ8IeGMHXi2nfjK+06KLQ3w85bqxOM=

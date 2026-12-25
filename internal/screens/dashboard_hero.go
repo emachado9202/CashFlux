@@ -500,7 +500,7 @@ func heroWelcome(_ struct{}) ui.Node {
 			return
 		}
 		if err := app.LoadSample(); err != nil {
-			uistate.PostNotice(err.Error(), true)
+			uistate.PostNotice(uistate.ReplaceFailure(err, err.Error()), true)
 			return
 		}
 		rev.Set(rev.Get() + 1)
@@ -682,7 +682,7 @@ func heroQuote(_ struct{}) ui.Node {
 			temp = 0
 		}
 		if useBackend {
-			ai.SendProxyChat(prefs.ServerURL, uistate.EffectiveServerToken(prefs.ServerToken), model, messages, temp, onOK, onErr)
+			ai.SendProxyChat(prefs.ServerURL, uistate.EffectiveServerToken(prefs.ServerURL, prefs.ServerToken), model, messages, temp, onOK, onErr)
 		} else {
 			ai.SendChat(aiKey, aiBaseURL, model, messages, temp, onOK, onErr)
 		}

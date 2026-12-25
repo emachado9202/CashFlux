@@ -390,7 +390,13 @@ func idResolver(pairs [][2]string) func(string) string {
 // LoadSample replaces all data with the built-in sample dataset (the "load
 // sample" action), giving a new household something to explore.
 func (a *App) LoadSample() error {
-	if err := a.store.Load(store.SampleDataset()); err != nil {
+	sample := store.SampleDataset()
+	if err := a.mayReplace(sample); errors.Is(err, ErrMembersChange) {
+		return ErrSampleMembers
+	} else if err != nil {
+		return err
+	}
+	if err := a.store.Load(sample); err != nil {
 		a.log.Error("load sample", "err", err)
 		return err
 	}
@@ -425,6 +431,9 @@ func (a *App) DeleteSettingKV(key string) error   { return a.store.DeleteSetting
 
 // Wipe removes all data from the store (the "wipe data" action).
 func (a *App) Wipe() error {
+	if err := a.roleGuard(); err != nil {
+		return err
+	}
 	if err := a.store.Wipe(); err != nil {
 		a.log.Error("wipe", "err", err)
 		return err
@@ -2035,6 +2044,9 @@ var reservedVarNames = func() map[string]bool {
 // reference itself or close a reference cycle with other molecules — a cycle
 // never evaluates, so every member would silently read as missing downstream.
 func (a *App) PutMolecule(m domain.Molecule) error {
+	if err := a.roleGuard(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(m.Name) == "" || strings.TrimSpace(m.Formula) == "" {
 		return fmt.Errorf("appstate: molecule needs a name and a formula")
 	}
@@ -2106,6 +2118,9 @@ func moleculeCycle(existing []domain.Molecule, candidate domain.Molecule) []stri
 // an error naming the dependents, since deleting would silently zero them out
 // downstream. Returns whether a persisted row existed.
 func (a *App) DeleteMolecule(name string) (bool, error) {
+	if err := a.roleGuard(); err != nil {
+		return false, err
+	}
 	if strings.TrimSpace(name) == "" {
 		return false, fmt.Errorf("appstate: molecule name is required")
 	}

@@ -200,7 +200,7 @@ func (c *documentsController) requestExtraction(source string) {
 		switch source {
 		case "receipt":
 			if c.useBackendAI {
-				return ai.SendProxyStructuredVisionChat(c.pr.ServerURL, uistate.EffectiveServerToken(c.pr.ServerToken), c.aiModel, system, "Extract the receipt lines.", data, 0, "transactions", schema, result, fail)
+				return ai.SendProxyStructuredVisionChat(c.pr.ServerURL, uistate.EffectiveServerToken(c.pr.ServerURL, c.pr.ServerToken), c.aiModel, system, "Extract the receipt lines.", data, 0, "transactions", schema, result, fail)
 			}
 			return ai.SendStructuredVisionChatWithOptions(apiKey, c.route().DefaultBaseURL(), c.aiModel, system, "Extract the receipt lines.", data, opts, "transactions", schema, result, fail)
 		case "pdf":
@@ -215,7 +215,7 @@ func (c *documentsController) requestExtraction(source string) {
 				return func() {}
 			}
 			if c.useBackendAI {
-				return importProxyStatementChat(c.pr.ServerURL, uistate.EffectiveServerToken(c.pr.ServerToken), c.aiModel, messages, opts.Temperature, result, fail)
+				return importProxyStatementChat(c.pr.ServerURL, uistate.EffectiveServerToken(c.pr.ServerURL, c.pr.ServerToken), c.aiModel, messages, opts.Temperature, result, fail)
 			}
 			return ai.SendStructuredChat(apiKey, c.route().DefaultBaseURL(), c.aiModel, messages, opts, "transactions", schema, result, fail)
 		}

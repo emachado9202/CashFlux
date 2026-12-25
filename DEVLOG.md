@@ -1,3 +1,22 @@
+## 2026-12-24 — Second block of upstream fixes: security, exact rates, dependencies
+
+Twelve more upstream fixes, plus Electron 45.8.2 and GoWebComponents 8.1.0. The role check (#837) and the session bound to its server (#840) rest on upstream's new kernel, so they were written again for our code with the same rules.
+
+Where ours differs:
+- What arrives by sync, from the journal or from decryption is not subject to the role check. Otherwise somebody who may only look would stop receiving the household. Only `ImportFile`, the restore of a copy, the sample, the wipe and undo are.
+- Somebody who may only look keeps preferences of their own. Upstream refuses to save any; here the theme and the server connection live in the same record, so only a new calendar, which changes budgets, needs the right to edit.
+- A line removed by our own duplicate merge shows as deleted, not as merged. It is still not booked twice.
+
+The role check is not active in practice. `SetActiveIdentity` has no caller, so `ActiveRole` always answers owner, and the older guards on single records are in the same position. Read-only accounts are held back by the server (`requireWriter`), not by the app. Making the app know who is using it is separate work.
+
+Exact rates cost time: one conversion between currencies takes 3.35 µs in the browser instead of 0.42 µs. Within one currency nothing changes.
+
+GoWebComponents 8.1.0 changed a script it evaluates at run time. `TestFrameworkRuntimeCodeIsPrecompiled` caught it, and the new text is in all three copies of `web/gwc-csp.js`.
+
+Tests: native and wasm suites pass, except `TestENC35LiveSessionBoundaries`, which fails on `main` too. The browser suite had 58 failures, 19 of them not seen before. Repeated next to `main`, twelve passed, five failed on both sides, and the last two (`assistant_trust` caret, `sv0_server_url`) come and go on both. So nothing points to this block, but those seven need the same pass as the older failures.
+
+The framework now keeps page elements in a plain list instead of weak references. After 60 page changes the elements kept in memory averaged 14,300 against 12,600 on `main`, with runs from 3,900 to 22,500, so no clear difference. Not tried on a real iPhone.
+
 ## 2026-12-25 — Release v3.4.1
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.4.0 to 3.4.1, and the CHANGELOG's Unreleased section becomes [3.4.1]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

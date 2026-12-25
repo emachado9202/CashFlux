@@ -848,10 +848,10 @@ func (c *documentsController) useSeenSigs() {
 			if !ok || c.busy() {
 				return
 			}
-			if uistate.RestoreCheckpoint(d.CheckpointID) {
+			if why, ok := uistate.RestoreCheckpoint(d.CheckpointID); ok {
 				c.rev.Set(c.rev.Get() + 1)
 			} else {
-				c.msg.Set(uistate.T("ckpt.restoreErr"))
+				c.msg.Set(why)
 			}
 		})
 	}

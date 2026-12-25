@@ -57,7 +57,7 @@ func resolveAIConn(app *appstate.App, backendActive bool, serverURL, serverToken
 	return smartAIConn{
 		Backend:     backendActive,
 		ServerURL:   serverURL,
-		ServerToken: uistate.EffectiveServerToken(serverToken),
+		ServerToken: uistate.EffectiveServerToken(serverURL, serverToken),
 		Key:         route.Key,
 		Route:       route,
 	}
