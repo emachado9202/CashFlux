@@ -7,14 +7,7 @@ and every commit updates this file under `Unreleased`.
 ## [Unreleased]
 
 ### Security
-- The server no longer follows a redirect from the AI service. It also waits up to three minutes for each part of an answer instead of cutting a long one off after 45 seconds; `CASHFLUX_SERVER_AI_ANSWER_TIMEOUT` limits the whole answer.
-- Every request to OpenAI says not to keep it, including those that go through the server. Other AI services are not sent the setting.
-- Requests that carry a session never follow a redirect to another address. A server that is only reachable through a redirect must be entered with its final address.
-- A suspended operator loses access to every operator route, the metrics and the console, and nobody can change their own suspension.
-- In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
-- A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
-- The server checks http against https when it compares addresses, and a suspended account can no longer pair devices or start a checkout.
-- Resetting an account's credentials also cancels its old recovery code.
+
 - Only an owner can change another owner's account, make somebody an owner, move an owner's data, end their sessions or change the plan. Becoming an owner needs a new sign-in and ends earlier codes and sessions.
 - A pairing code can only be renewed by somebody who may attach a device.
 - The server takes a file only from people who can edit a workspace that is in use.
@@ -26,9 +19,31 @@ and every commit updates this file under `Unreleased`.
 - The desktop app uses Electron 45.8.2.
 
 ### Changed
+
+- The interface framework is GoWebComponents 8.1.0.
+
+### Fixed
+
+- A line of a bank file is not booked again after its payment was corrected or deleted.
+- Exchange rates are calculated exactly, so a large converted amount is no longer off by a cent.
+- Signing out without a connection says that the server still has the session, for how long, and how to end it.
+- Two open tabs no longer sign each other out when both renew the session, also in browsers without locks between tabs.
+
+## [3.4.1] - 2026-12-25
+
+### Security
+- The server no longer follows a redirect from the AI service. It also waits up to three minutes for each part of an answer instead of cutting a long one off after 45 seconds; `CASHFLUX_SERVER_AI_ANSWER_TIMEOUT` limits the whole answer.
+- Every request to OpenAI says not to keep it, including those that go through the server. Other AI services are not sent the setting.
+- Requests that carry a session never follow a redirect to another address. A server that is only reachable through a redirect must be entered with its final address.
+- A suspended operator loses access to every operator route, the metrics and the console, and nobody can change their own suspension.
+- In "Aggregates only" mode the assistant's formulas can no longer read figures of single accounts, budgets, goals or custom fields.
+- A repeated sign-in or password reset is refused when the account has been suspended or deleted since.
+- The server checks http against https when it compares addresses, and a suspended account can no longer pair devices or start a checkout.
+- Resetting an account's credentials also cancels its old recovery code.
+
+### Changed
 - The app starts without loading the contents of every recovery copy.
 - On a hosted server, About and Privacy can be read before signing in.
-- The interface framework is GoWebComponents 8.1.0.
 
 ### Fixed
 - The browser test of a shared household waits until the guest's app is open.
@@ -63,10 +78,6 @@ and every commit updates this file under `Unreleased`.
 - A line break inside a label no longer splits a row of the tax CSV.
 - Server log lines of simultaneous requests no longer mix their details.
 - A shop order is matched only to payments that add up to its full amount, and its amounts are read in the account's currency.
-- A line of a bank file is not booked again after its payment was corrected or deleted.
-- Exchange rates are calculated exactly, so a large converted amount is no longer off by a cent.
-- Signing out without a connection says that the server still has the session, for how long, and how to end it.
-- Two open tabs no longer sign each other out when both renew the session, also in browsers without locks between tabs.
 
 ## [3.4.0] - 2026-12-23
 
