@@ -94,7 +94,7 @@ func applyRecurringCoversAt(ref time.Time) {
 		periodContext := coverformula.Context{
 			Base: surface, Txns: budgetLedger, Rates: rates, Now: ref,
 			WeekStart: weekStart, PayCycleAnchor: payCycleAnchor, Defs: app.CustomFieldDefs(),
-			Categories: app.Categories(), Recurring: app.Recurring(), PoolRollover: pr.BudgetRolloverLeftover,
+			Categories: app.Categories(), Recurring: app.Recurring(), Accounts: app.Accounts(), PoolRollover: pr.BudgetRolloverLeftover,
 		}
 		shares, err := recurringCoverShares(b, byID, periodContext, base)
 		if err == nil {

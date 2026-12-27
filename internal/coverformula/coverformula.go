@@ -35,13 +35,14 @@ type Context struct {
 	Defs           []customfields.Def
 	Categories     []domain.Category
 	Recurring      []domain.Recurring
+	Accounts       []domain.Account
 	PoolRollover   bool
 }
 
 // ViewInput returns the shared budget evaluator inputs for formulas and covers.
 func (c Context) ViewInput() budgeting.ViewInput {
 	return budgeting.ViewInput{Ledger: &c.Txns, Transactions: c.Txns,
-		Categories: c.Categories, Recurring: c.Recurring, Rates: c.Rates, Base: c.Rates.Base,
+		Categories: c.Categories, Recurring: c.Recurring, Accounts: c.Accounts, Rates: c.Rates, Base: c.Rates.Base,
 		PoolRollover: c.PoolRollover,
 		Period:       budgeting.ViewPeriod{Anchor: c.Now, Now: c.Now, WeekStart: c.WeekStart, PayCycleAnchor: c.PayCycleAnchor}}
 }

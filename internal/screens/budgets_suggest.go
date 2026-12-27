@@ -267,7 +267,7 @@ func budgetRecommendationAtMember(app *appstate.App, b domain.Budget, anchor tim
 			projectionBudget.CategoryIDs = scope.CategoryIDs
 			view := budgeting.EvaluateViewBudget(projectionBudget, budgeting.ViewInput{
 				Period: budgeting.ViewPeriod{Anchor: anchor, Now: now, WeekStart: userPrefs.WeekStartWeekday(), PayCycleAnchor: payCycleAnchor},
-				Ledger: &ledger, Transactions: ledger, Categories: app.Categories(), Recurring: app.Recurring(), Rates: rates, Base: base,
+				Ledger: &ledger, Transactions: ledger, Categories: app.Categories(), Recurring: app.Recurring(), Accounts: app.Accounts(), Rates: rates, Base: base,
 			})
 			if view.Projection.Error != nil {
 				err = view.Projection.Error

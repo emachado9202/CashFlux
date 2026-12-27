@@ -195,7 +195,7 @@ func budgetStatusesAt(app *appstate.App, now time.Time) []budgeting.Status {
 	base := budgetBaseCurrency(settings.BaseCurrency)
 	start, end := dateutil.MonthRange(now)
 	ledger := budgetLedgerForApp(app)
-	input := budgeting.ViewInput{Ledger: &ledger, Transactions: ledger, Categories: app.Categories(), Recurring: app.Recurring(),
+	input := budgeting.ViewInput{Ledger: &ledger, Transactions: ledger, Categories: app.Categories(), Recurring: app.Recurring(), Accounts: app.Accounts(),
 		Period: budgeting.ResolveViewPeriod(start, end, now, pr.WeekStartWeekday(), budgetPayCycleAnchor(pr.PayCycleAnchor)),
 		Rates:  currency.Rates{Base: base, Rates: settings.FXRates}, Base: base, PoolRollover: pr.BudgetRolloverLeftover}
 	budgets := budgeting.ViewBudgets(app.Budgets(), uistate.ActiveMemberFromScope())
