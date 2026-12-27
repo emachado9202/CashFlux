@@ -61,12 +61,40 @@ func SummarizeWithCategories(rows, categoryRows []domain.Transaction, rates curr
 // SummarizeWithAccounts derives cashflow and category spend while honoring each
 // account's fixed booking sign convention for transfer pairing.
 func SummarizeWithAccounts(rows, categoryRows []domain.Transaction, accounts []domain.Account, rates currency.Rates, base string) (View, error) {
-	return SummarizeWithScope(rows, categoryRows, accounts, SplitScope{}, rates, base)
+	return SummarizeWithScope(rows, categoryRows, nil, accounts, SplitScope{}, rates, base)
+}
+
+// countUnpaired counts the visible transfers without a partner both among rows
+// and in the whole ledger. Excluded rows are no partner, as in the visible pass.
+func countUnpaired(rows, ledger []domain.Transaction, visible txnclassify.VisibleTransferSummary, accounts []domain.Account, rates currency.Rates) int {
+	paired := make(map[string]bool)
+	for _, pair := range visible.Pairs {
+		paired[rows[pair.Outgoing].ID], paired[rows[pair.Incoming].ID] = true, true
+	}
+	counted := make([]domain.Transaction, 0, len(ledger))
+	for _, row := range ledger {
+		if row.IsTransfer() && !row.ExcludeFromReports {
+			counted = append(counted, row)
+		}
+	}
+	for _, pair := range txnclassify.SummarizeVisibleTransfersWithAccounts(counted, accounts, rates).Pairs {
+		paired[counted[pair.Outgoing].ID], paired[counted[pair.Incoming].ID] = true, true
+	}
+	unpaired := 0
+	for _, row := range rows {
+		if row.IsTransfer() && !paired[row.ID] {
+			unpaired++
+		}
+	}
+	return unpaired
 }
 
 // SummarizeWithScope derives cashflow and category spend while scoping split
 // lines to active category/member filters and preserving full transaction totals.
-func SummarizeWithScope(rows, categoryRows []domain.Transaction, accounts []domain.Account, scope SplitScope, rates currency.Rates, base string) (View, error) {
+// ledger is the whole ledger that rows was filtered from: a transfer lacks its
+// other side only when the ledger does, whatever the filters show. A nil ledger
+// looks for the other side among rows alone.
+func SummarizeWithScope(rows, categoryRows, ledger []domain.Transaction, accounts []domain.Account, scope SplitScope, rates currency.Rates, base string) (View, error) {
 	view := View{Count: len(rows), CountedTransfers: make([]bool, len(rows)), UnconvertedByCurrency: make(map[string]int)}
 	pairRates := rates
 	if strings.TrimSpace(base) != "" {
@@ -85,6 +113,9 @@ func SummarizeWithScope(rows, categoryRows []domain.Transaction, accounts []doma
 	}
 	transfers := txnclassify.SummarizeVisibleTransfersWithAccounts(includedRows, accounts, pairRates)
 	view.UnpairedRows = transfers.UnpairedRows
+	if view.UnpairedRows > 0 && len(ledger) > 0 {
+		view.UnpairedRows = countUnpaired(includedRows, ledger, transfers, accounts, pairRates)
+	}
 	for j, origIdx := range includedOrigIdx {
 		if j < len(transfers.CountedRows) && transfers.CountedRows[j] {
 			view.CountedTransfers[origIdx] = true

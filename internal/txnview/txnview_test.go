@@ -167,7 +167,7 @@ func TestSummarizeWithScopeAttributesCategoryAndMemberSplits(t *testing.T) {
 	rates := currency.Rates{Base: "USD"}
 
 	// Category-filtered view: headline Spent reflects Dining ($33.33), FullSpent retains $100.00.
-	catView, err := SummarizeWithScope(rows, rows, nil, SplitScope{
+	catView, err := SummarizeWithScope(rows, rows, nil, nil, SplitScope{
 		CategoryMatch: func(id string) bool { return id == "dining" },
 	}, rates, "USD")
 	if err != nil {
@@ -178,7 +178,7 @@ func TestSummarizeWithScopeAttributesCategoryAndMemberSplits(t *testing.T) {
 	}
 
 	// Member-filtered view: headline Spent AND category breakdown include only Marcus's $33.33 Dining line.
-	memView, err := SummarizeWithScope(rows, rows, nil, SplitScope{
+	memView, err := SummarizeWithScope(rows, rows, nil, nil, SplitScope{
 		MemberMatch: func(txn domain.Transaction, line domain.CategorySplit) bool {
 			return txn.SplitLineHasOwner(line, "marcus")
 		},
