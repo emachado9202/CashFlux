@@ -343,7 +343,9 @@ func rhyClaimRow(props rhyClaimRowProps) ui.Node {
 		shareKey = "rhythm.shareOfIn"
 	}
 	shareValue := ui.Node(Span(css.Class("rhy-spine-pct"), uistate.T(shareKey, pct)))
-	if !props.ShareAvailable {
+	if r.Paused {
+		shareValue = Fragment() // it has no part in the totals; the badge says why
+	} else if !props.ShareAvailable {
 		shareValue = Span(css.Class("rhy-spine-pct"), uistate.T("common.notReady"))
 	}
 	spine := Div(css.Class("rhy-spine"),
