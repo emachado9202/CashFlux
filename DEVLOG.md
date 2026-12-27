@@ -1,3 +1,16 @@
+## 2026-12-27 — Seven more upstream fixes, adapted to our app
+
+Upstream was reviewed up to `3d2d25940`. It has deleted the app that ours comes from, so fixes no longer apply as they are: one merged without conflicts and did not compile. Three were written again with the same rule (workspace moves, paused bills, bills paid by transfer); the others were picked and adjusted.
+
+Where ours differs:
+- Workspace moves: upstream treats any `ws_head` row as encrypted data. Our migration v24 gave every older workspace an empty row, so ours looks for real records, snapshots or keys. Members, key wraps, invitations and bank connections are tied to the owner's account, so a workspace that has them is not moved.
+- Deleting the server copy: it leaves a permanent mark, and our text still promised that syncing could upload the copy again. The text, the other devices' message and the endless retries were corrected. The server closes the workspace but keeps its encrypted rows until the account is deleted.
+- Bills paid by transfer: a missing exchange rate on a matching expense is still an error, as before. On a transfer it only means no match.
+- Reports: refunds linked to a purchase are still not netted in the report totals. That part needs upstream's newer report engine.
+- Paused bills: our bills have no cancellation date, so only paused ones are left out.
+
+Looking for the other side of a transfer now reads the whole ledger when a visible transfer lacks it.
+
 ## 2026-12-24 — Second block of upstream fixes: security, exact rates, dependencies
 
 Twelve more upstream fixes, plus Electron 45.8.2 and GoWebComponents 8.1.0. The role check (#837) and the session bound to its server (#840) rest on upstream's new kernel, so they were written again for our code with the same rules.

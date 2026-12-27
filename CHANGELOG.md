@@ -17,6 +17,8 @@ and every commit updates this file under `Unreleased`.
 - The app's own role check now also covers erasing the household, loading the sample, opening a backup and undoing changes. It has no effect yet, because no screen sets which member is using the app. The server already refuses changes from read-only accounts.
 - The session is only sent to the server that issued it.
 - The desktop app uses Electron 45.8.2.
+- "Delete server copy" also deletes the encrypted copy, not only the older one. This is final: members lose access, bank connections are removed, and the household can no longer sync with that server. The text now says so.
+- Moving a workspace to another owner moves its encrypted data too. Merging, replacing or rolling back encrypted data is refused, and so is moving a workspace with members, invitations or bank connections.
 
 ### Changed
 
@@ -28,6 +30,12 @@ and every commit updates this file under `Unreleased`.
 - Exchange rates are calculated exactly, so a large converted amount is no longer off by a cent.
 - Signing out without a connection says that the server still has the session, for how long, and how to end it.
 - Two open tabs no longer sign each other out when both renew the session, also in browsers without locks between tabs.
+- After the server copy is deleted, other devices keep their data, say what happened and stop trying to sync. Only the owner of a shared household can delete its copy.
+- A loan's payments no longer appear before the loan begins.
+- A transfer is no longer reported as missing its other side because a filter hides that side.
+- Reports count each line of a split transaction in its own category and take discounts off. This also applies to deductible totals, the tax summary and fixed against flexible spending.
+- Paused bills no longer count in the monthly totals of Bills & Recurring.
+- A bill paid by a transfer, such as a loan or card payment, counts as paid in its budget, and its money is not shown as free. A transfer to savings does not pay a bill.
 
 ## [3.4.1] - 2026-12-25
 
