@@ -26,6 +26,7 @@ type cloudDangerProps struct {
 	Household, Server string
 	OnPause           func(func(error))
 	OnDelete          func(func(error)) // injected by the container; never a transport call in the view
+	Member            bool              // the household is shared by someone else, who alone can delete its copy
 }
 
 type cloudDangerRequest struct {
@@ -37,6 +38,10 @@ func cloudDangerView(p cloudDangerProps) uic.Node {
 	request := uic.UseState(cloudDangerRequest{})
 	open := func(mode string, run func(func(error))) {
 		request.Set(cloudDangerRequest{Mode: mode, Household: p.Household, Server: p.Server, Run: run})
+	}
+	deleteDesc := "cloud1.deleteDesc"
+	if p.Member {
+		deleteDesc = "cloud1.deleteOwnerOnly"
 	}
 	r := request.Get()
 	return uiw.Card(uiw.CardProps{
@@ -55,9 +60,9 @@ func cloudDangerView(p cloudDangerProps) uic.Node {
 				}),
 				uiw.SettingRow(uiw.SettingRowProps{
 					Title:       uistate.T("cloud1.delete"),
-					Description: uistate.T("cloud1.deleteDesc"),
+					Description: uistate.T(deleteDesc),
 					Danger:      true,
-					Action:      uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("cloud1.delete"), TestID: "cloud-delete-server", Kind: cloudActionDanger, OnClick: func() { open("delete", p.OnDelete) }, Disabled: p.OnDelete == nil}),
+					Action:      uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("cloud1.delete"), TestID: "cloud-delete-server", Kind: cloudActionDanger, OnClick: func() { open("delete", p.OnDelete) }, Disabled: p.OnDelete == nil || p.Member}),
 				}),
 			),
 			P(css.Class(tw.FontXS, tw.TextDim), uistate.T("cloud1.eraseHint")),
@@ -151,6 +156,12 @@ func cloudDeleteCopy(pr prefs.Prefs, workspaceID string, pause func(func(error))
 	owner := signedInUserID()
 	if activeWorkspaceID() != workspaceID {
 		done(errors.New("the active household changed"))
+		return
+	}
+	if activeWorkspaceIsMemberShared() {
+		// The copy belongs to the person who shared it. A request from here
+		// would address this account's own storage and report a false success.
+		done(errors.New("only the owner can delete the server copy"))
 		return
 	}
 	pause(func(err error) {

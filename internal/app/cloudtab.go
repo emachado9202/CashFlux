@@ -167,7 +167,7 @@ func CloudConnectionPane() uic.Node {
 			If(status.Message != "" && !detailInHero, P(css.Class(tw.FontXS, tw.TextDim), Attr("data-testid", "sync-status-detail"), status.Message)),
 			If(segmentFor(pr) == "commercial", uic.CreateElement(cloudBillingView, cloudBillingProps{SignedIn: signedIn})),
 		)}),
-		If(signedIn || !pr.BackendDisabled, uic.CreateElement(cloudDangerView, cloudDangerProps{Household: householdName, Server: serverHost, OnPause: setup.PauseThen, OnDelete: func(done func(error)) { cloudDeleteCopy(pr, workspaceID, setup.PauseThen, done) }})),
+		If(signedIn || !pr.BackendDisabled, uic.CreateElement(cloudDangerView, cloudDangerProps{Member: activeWorkspaceIsMemberShared(), Household: householdName, Server: serverHost, OnPause: setup.PauseThen, OnDelete: func(done func(error)) { cloudDeleteCopy(pr, workspaceID, setup.PauseThen, done) }})),
 	)
 }
 

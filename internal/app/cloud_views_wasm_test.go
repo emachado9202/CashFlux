@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall/js"
 	"testing"
 
@@ -494,4 +495,17 @@ func cloudTestMeasurementDOM(t *testing.T) {
 	doc.Set("head", doc.Get("createElement").Invoke("head"))
 	doc.Set("documentElement", doc.Get("createElement").Invoke("html"))
 	t.Cleanup(func() { lookup.Release(); listen.Release() })
+}
+
+func TestCloudDangerMemberCannotDeleteTheOwnersCopy(t *testing.T) {
+	f := cloudTestFixture(t, uic.CreateElement(cloudDangerView, cloudDangerProps{Member: true, Household: "Family A", Server: "server-a.test",
+		OnDelete: func(func(error)) { t.Fatal("a member asked for the deletion") }}))
+	cloudTestID(f, "button", "cloud-delete-server").Click()
+	f.Stabilize()
+	if cloudTestID(f, "input", "cloud-confirm-name") != nil {
+		t.Fatal("a member can open the deletion of the owner's copy")
+	}
+	if text := f.Text(); !strings.Contains(text, uistate.T("cloud1.deleteOwnerOnly")) {
+		t.Fatalf("the reason is missing: %q", text)
+	}
 }

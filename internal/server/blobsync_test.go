@@ -187,6 +187,10 @@ func TestBlobSyncTenantIsolationAndOpaqueBytes(t *testing.T) {
 	if _, err := svc.AppendChanges(ctxA, backendrpc.AppendChangesRequest{Workspace: "same", Changes: []backendrpc.BlobChange{{ChangeID: "after-delete", DeviceID: "d1", Blob: opaque}}}); err == nil {
 		t.Fatal("append after tombstone succeeded")
 	}
+	// The app repeats the request when the older copy could not be deleted.
+	if again, err := svc.DeleteWorkspace(ctxA, backendrpc.BlobSyncDeleteWorkspaceRequest{Workspace: "same"}); err != nil || again.Deleted {
+		t.Fatalf("repeated delete = %+v, %v; want no error and nothing left to delete", again, err)
+	}
 }
 
 func TestBlobSyncSnapshotValidationAndKeyringCAS(t *testing.T) {
