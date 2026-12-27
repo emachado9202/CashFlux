@@ -130,7 +130,7 @@ func Upcoming(accounts []domain.Account, now time.Time) []Bill {
 		if a.DueDayOfMonth <= 0 || a.MinPayment.Amount == 0 {
 			continue
 		}
-		due := NextDue(a.DueDayOfMonth, now)
+		due := FirstDue(a, now)
 		out = append(out, Bill{
 			AccountID: a.ID,
 			Name:      a.Name,
@@ -269,6 +269,20 @@ func nextRecurringDue(r domain.Recurring, now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return due, true
+}
+
+// FirstDue returns the next date on or after now when an account's monthly
+// payment is due. A loan has no payments before it begins, so for one that
+// starts later the search begins at its origination date.
+func FirstDue(a domain.Account, now time.Time) time.Time {
+	due := NextDue(a.DueDayOfMonth, now)
+	if a.OriginationDate.IsZero() {
+		return due
+	}
+	if begins := dateutil.CalendarDayUTC(a.OriginationDate); due.Before(begins) {
+		return NextDue(a.DueDayOfMonth, begins)
+	}
+	return due
 }
 
 // NextDue returns the next occurrence of the given day-of-month on or after the
