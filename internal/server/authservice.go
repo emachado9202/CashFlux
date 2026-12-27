@@ -9,7 +9,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -356,9 +355,9 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 				if err := s.mayStillSignIn(peekedUserID, "pairing code is invalid, expired, or already used"); err != nil {
 					return backendrpc.TokenPairResponse{}, err
 				}
-				var replay backendrpc.TokenPairResponse
-				if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-					return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+				replay, err := s.openReplay(cached)
+				if err != nil {
+					return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 				}
 				return replay, nil
 			}
@@ -404,7 +403,7 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 		DeviceID:         familyID,
 	}
 	if idempotencyKey != "" {
-		body, err := json.Marshal(out)
+		body, err := s.sealReplay(userID, route, idempotencyKey, out)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode pairing response failed")
 		}
@@ -625,9 +624,9 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 			if cached.RequestHash != requestHash {
 				return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "idempotency key was used for a different request")
 			}
-			var replay backendrpc.TokenPairResponse
-			if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-				return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+			replay, err := s.openReplay(cached)
+			if err != nil {
+				return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 			}
 			return replay, nil
 		}
@@ -645,7 +644,7 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 		DeviceID:         familyID,
 	}
 	if idempotencyKey != "" {
-		body, err := json.Marshal(out)
+		body, err := s.sealReplay(user.ID, route, idempotencyKey, out)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode login response failed")
 		}
@@ -709,9 +708,9 @@ func (s *authServer) ResetPassword(ctx context.Context, req backendrpc.ResetPass
 			if err := s.mayStillSignIn(user.ID, "username or recovery code is incorrect"); err != nil {
 				return backendrpc.TokenPairResponse{}, err
 			}
-			var replay backendrpc.TokenPairResponse
-			if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-				return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+			replay, err := s.openReplay(cached)
+			if err != nil {
+				return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 			}
 			replay.RecoveryCode = s.rememberedRecoveryCode(user.ID, recoveryHash, idempotencyKey)
 			return replay, nil
@@ -781,7 +780,7 @@ func (s *authServer) ResetPassword(ctx context.Context, req backendrpc.ResetPass
 	if idempotencyKey != "" {
 		cached := out
 		cached.RecoveryCode = ""
-		body, err := json.Marshal(cached)
+		body, err := s.sealReplay(user.ID, route, idempotencyKey, cached)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode recovery response failed")
 		}
