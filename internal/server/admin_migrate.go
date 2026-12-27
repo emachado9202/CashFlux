@@ -296,6 +296,12 @@ func writeMigrationError(w http.ResponseWriter, err error) bool {
 	case errors.Is(err, ErrMigrationTargetUnlocked):
 		writeErrorJSON(w, ErrorReasonFailedPrecondition,
 			"suspend the target account first — it must be locked while its data changes hands")
+	case errors.Is(err, ErrMigrationSealedUnsupported):
+		writeErrorJSON(w, ErrorReasonFailedPrecondition,
+			"this workspace is end-to-end encrypted, so the server cannot replace, merge or roll back its data")
+	case errors.Is(err, ErrMigrationSharedUnsupported):
+		writeErrorJSON(w, ErrorReasonFailedPrecondition,
+			"remove the workspace's members, open invites and bank connections first")
 	default:
 		writeErrorJSON(w, ErrorReasonInternal, "migration failed")
 	}
