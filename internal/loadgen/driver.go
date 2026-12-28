@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
+	"github.com/monstercameron/CashFlux/internal/sharing"
 	"github.com/monstercameron/CashFlux/internal/syncbridge"
 	"github.com/monstercameron/GoGRPCBridge/pkg/grpctunnel"
 	"google.golang.org/grpc"
@@ -372,5 +373,6 @@ func blobPayload(size int, nonce int64) []byte {
 	data := make([]byte, size)
 	rng := newDeterministicRNG(nonce)
 	rng.Read(data)
-	return data
+	// The server accepts only files in the format of an encrypted one.
+	return append([]byte(sharing.EnvelopeMarker), data...)
 }
