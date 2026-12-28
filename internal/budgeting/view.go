@@ -170,8 +170,8 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	v.Status.Budget = b
 	commitBudget := b
 	commitBudget.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
-	// remaining leaves out the bills that transfers paid: they are not spending,
-	// but their money is gone.
+	// Bills that transfers paid are not spending, but their money is gone:
+	// remaining and v.Status count them, st does not.
 	remaining := st.Remaining
 	if !b.IsSaving() {
 		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, in.Transactions, in.Accounts, st.Remaining, start, end, in.Rates)
@@ -180,6 +180,9 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 		}
 		if err == nil {
 			v.FreeAfterCommitted, err = remaining.Sub(v.Committed.Required)
+		}
+		if err == nil {
+			v.Status, err = v.Status.WithPaid(v.Committed.PaidByTransfer)
 		}
 		if err != nil {
 			v.CommitmentError = &BudgetEvaluationError{BudgetID: b.ID, Operation: "calculate committed budget", Err: err}
@@ -221,12 +224,15 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 		pace = Pace{Error: v.CommitmentError}
 	default:
 		pace = ProjectBudgetPace(st, postedRecurring, scheduledRecurring, start, end, p.Now)
+		if pace.PeriodEnded {
+			pace = ProjectBudgetPace(v.Status, postedRecurring, scheduledRecurring, start, end, p.Now)
+		}
 	}
 	v.Projection = pace
 	if pace.Error != nil {
 		v.issue("project budget pace", pace.Error)
 	}
-	if !b.IsSaving() && !pace.PeriodEnded && !pace.OnTrack && pace.Elapsed > 0 && pace.Elapsed < 1 && st.State != StateOver {
+	if !b.IsSaving() && !pace.PeriodEnded && !pace.OnTrack && pace.Elapsed > 0 && pace.Elapsed < 1 && v.Status.State != StateOver {
 		v.PaceOver = pace.OverBy
 	}
 	if remaining.Amount > 0 {
@@ -317,6 +323,15 @@ func (v *ViewBudget) effectiveBudget(in ViewInput) domain.Budget {
 		if err == nil {
 			prev, err = evaluateWith(previous, in.Transactions, start, end, in.Rates, DefaultNearThreshold, func(id string) bool { return previous.TracksCategory(id) || v.Covers[id] })
 		}
+		if err == nil && !b.IsSaving() {
+			scoped := b
+			scoped.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
+			var paid money.Money
+			paid, err = paidByTransferIn(scoped, in.Recurring, in.Transactions, in.Accounts, start, end, prev.Spent.Currency, in.Rates)
+			if err == nil {
+				prev, err = prev.WithPaid(paid)
+			}
+		}
 		switch {
 		case err != nil:
 			v.issue("evaluate pooled rollover", err)
@@ -374,6 +389,16 @@ func (v *ViewBudget) previousPeriod(in ViewInput) {
 	if err != nil {
 		v.issue("calculate previous smoothed spending", err)
 		return
+	}
+	if !eval.IsSaving() {
+		paid, err := paidByTransferIn(smoothingBudget, in.Recurring, in.Transactions, in.Accounts, start, end, prev.Spent.Currency, in.Rates)
+		if err == nil {
+			prev, err = prev.WithPaid(paid)
+		}
+		if err != nil {
+			v.issue("calculate previous bills paid by transfer", err)
+			return
+		}
 	}
 	spent := prev.Spent
 	v.PriorSpentBase, err = currency.ConvertBetween(spent.Amount, spent.Currency, in.Base, in.Rates)

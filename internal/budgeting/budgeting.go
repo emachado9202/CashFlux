@@ -54,8 +54,12 @@ type Status struct {
 	Committed  CommittedResult
 	Rollover   RolloverView
 	Budget     domain.Budget
-	Spent      money.Money
-	Remaining  money.Money
+	// Spent includes PaidByTransfer.
+	Spent     money.Money
+	Remaining money.Money
+	// PaidByTransfer is the part of Spent that transfers paid of the budget's
+	// bills. Only EvaluateViewBudget and EvaluateRollupWithBills know it.
+	PaidByTransfer money.Money
 	// Limit is the budget's cap in the evaluation currency (R-LEAK). Callers used
 	// to re-derive it as Spent+Remaining, which is arithmetically right and wrong
 	// as a practice: it puts domain arithmetic in view code and it would break

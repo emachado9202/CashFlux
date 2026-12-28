@@ -39,14 +39,7 @@ func CoverSourceFunds(b domain.Budget, in ViewInput) (SourceFunds, error) {
 	if v.CommitmentError != nil {
 		return SourceFunds{}, v.CommitmentError
 	}
-	remaining := v.Status.Remaining
-	if v.Committed.PaidByTransfer.IsPositive() {
-		var err error
-		if remaining, err = remaining.Sub(v.Committed.PaidByTransfer); err != nil {
-			return SourceFunds{}, fmt.Errorf("deduct bills paid by transfer from %q: %w", b.ID, err)
-		}
-	}
-	return SourceFundsOf(v.Status.Limit, remaining, v.Committed.Required), nil
+	return SourceFundsOf(v.Status.Limit, v.Status.Remaining, v.Committed.Required), nil
 }
 
 // PlanCover builds every debit and credit without mutating its inputs. All

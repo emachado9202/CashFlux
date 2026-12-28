@@ -587,7 +587,7 @@ func buildBudgetPaceMark(st budgeting.Status, committedResult budgeting.Committe
 	if committedResult.Committed.Amount > 0 {
 		committed = committedResult.Committed
 	}
-	m := budgeting.ProjectPaceMarker(st, committed, bs, be, now)
+	m := budgeting.ProjectPaceMarker(st.Purchases(), committed, bs, be, now)
 	// Only meaningful while the period is genuinely in progress.
 	if m.Elapsed <= 0 || m.Elapsed >= 1 {
 		return budgetPaceMark{}, false

@@ -2217,10 +2217,11 @@ func attentionWidget(app *appstate.App, txns []domain.Transaction, rates currenc
 		accts := app.Accounts()
 		budgets := app.Budgets()
 		budgetLedger := budgetLedgerForTransactions(app, txns)
+		paidBills := budgeting.Bills{Recurring: app.Recurring(), Accounts: accts}
 		statuses := make([]budgeting.Status, 0, len(budgets))
 		bs, be := dateutil.MonthRange(now)
 		for _, b := range budgets {
-			if st, err := budgeting.EvaluateRollup(b, budgetLedger, bs, be, rates, budgeting.DefaultNearThreshold, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs())); err == nil {
+			if st, err := budgeting.EvaluateRollupWithBills(b, budgetLedger, paidBills, bs, be, rates, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs())); err == nil {
 				statuses = append(statuses, st)
 			}
 		}

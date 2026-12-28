@@ -76,6 +76,7 @@ func EvaluateRolloverView(b domain.Budget, in ViewInput, covers map[string]bool)
 	// Bucket the immutable netted ledger once, instead of scanning it per period.
 	spends := make(map[time.Time]money.Money)
 	postedByPeriod := make(map[time.Time][]domain.Transaction)
+	transfersByPeriod := make(map[time.Time][]domain.Transaction)
 	for _, t := range ledger {
 		if t.Date.Before(first) {
 			continue
@@ -83,6 +84,9 @@ func EvaluateRolloverView(b domain.Budget, in ViewInput, covers map[string]bool)
 		ps, _ := PeriodRangeAnchored(b.Period, t.Date, p.WeekStart, p.PayCycleAnchor)
 		if ps.After(current) {
 			continue
+		}
+		if t.IsTransfer() {
+			transfersByPeriod[ps] = append(transfersByPeriod[ps], t)
 		}
 		amount, ok, err := ContributionChecked(b, t, func(id string) bool { return covers[id] })
 		if err != nil {
@@ -139,6 +143,18 @@ func EvaluateRolloverView(b domain.Budget, in ViewInput, covers map[string]bool)
 			spend, err = spend.Sub(money.New(offset, spend.Currency))
 			if err != nil {
 				return RolloverView{}, fmt.Errorf("rollover smoothed spend: %w", err)
+			}
+		}
+		if transfers := transfersByPeriod[start]; len(transfers) > 0 && !b.IsSaving() && !b.TrackingOnly {
+			// A bill counts as spent when a transfer paid it, and only once when
+			// spending in its category did.
+			bills := append(append([]domain.Transaction(nil), postedByPeriod[start]...), transfers...)
+			paid, err := paidByTransferIn(smoothingBudget, in.Recurring, bills, in.Accounts, start, end, spend.Currency, in.Rates)
+			if err == nil {
+				spend, err = spend.Add(paid)
+			}
+			if err != nil {
+				return RolloverView{}, fmt.Errorf("rollover bills paid by transfer: %w", err)
 			}
 		}
 		inputs = append(inputs, RolloverPeriod{Start: start, Base: base, Spend: spend})

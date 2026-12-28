@@ -169,7 +169,7 @@ func healthInputs(d Data, bals map[string]money.Money) healthscore.Inputs {
 		within := int64(0)
 		for _, b := range d.Budgets {
 			bs, be := budgeting.PeriodRange(b.Period, measureAt, d.WeekStart)
-			status, err := budgeting.EvaluateRollup(b, d.budgetLedger(), bs, be, rates, budgeting.DefaultNearThreshold, categorytree.DescendantsOfAll(d.Categories, b.TrackedCategoryIDs()))
+			status, err := budgeting.EvaluateRollupWithBills(b, d.budgetLedger(), budgeting.Bills{Recurring: d.Recurring, Accounts: d.Accounts}, bs, be, rates, categorytree.DescendantsOfAll(d.Categories, b.TrackedCategoryIDs()))
 			if err != nil {
 				fail("budget", fmt.Errorf("budget %s: %w", b.ID, err))
 				break

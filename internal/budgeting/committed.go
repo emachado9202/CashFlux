@@ -46,10 +46,7 @@ func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, 
 	var committedRaw, paidByTransfer int64
 	var items []CommittedItem
 	claimed := make([]bool, len(posted))
-	accountByID := make(map[string]domain.Account, len(accounts))
-	for _, account := range accounts {
-		accountByID[account.ID] = account
-	}
+	accountByID := accountsByID(accounts)
 	convert := func(amount int64, from, id string) (int64, error) {
 		mag, err := money.Abs(amount)
 		if err != nil {
@@ -131,6 +128,44 @@ func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, 
 		return CommittedResult{}, fmt.Errorf("deduct bills paid by transfer: %w", err)
 	}
 	return splitCommitted(committedRaw, paidByTransfer, rem, cur, items), nil
+}
+
+// paidByTransferIn sums what transfers paid in [start, end) of the bills of a
+// budget. Unlike CommittedWithAccounts it says nothing of bills still to come,
+// so it also fits a period that has ended.
+func paidByTransferIn(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, accounts []domain.Account, start, end time.Time, targetCurrency string, rates currency.Rates) (money.Money, error) {
+	var total int64
+	claimed := make([]bool, len(posted))
+	accountByID := accountsByID(accounts)
+	for _, r := range recurrings {
+		if !r.Active() || !r.Amount.IsNegative() || r.CategoryID == "" || !budget.TracksCategory(r.CategoryID) || r.Smooths() {
+			continue
+		}
+		mag, err := money.Abs(r.Amount.Amount)
+		if err != nil {
+			return money.Money{}, fmt.Errorf("recurring %q magnitude: %w", r.ID, err)
+		}
+		expected := len(smoothing.OccurrencesIn(r, start, end))
+		if mag == 0 || expected == 0 {
+			continue
+		}
+		_, paid, err := claimPostedMatchesWithRates(budget, posted, claimed, accountByID, r, mag, expected, start, end, targetCurrency, rates)
+		if err != nil {
+			return money.Money{}, err
+		}
+		if total, err = money.Add(total, paid); err != nil {
+			return money.Money{}, fmt.Errorf("sum bills paid by transfer: %w", err)
+		}
+	}
+	return money.New(total, targetCurrency), nil
+}
+
+func accountsByID(accounts []domain.Account) map[string]domain.Account {
+	out := make(map[string]domain.Account, len(accounts))
+	for _, account := range accounts {
+		out[account.ID] = account
+	}
+	return out
 }
 
 // splitCommitted clips the required amount to what is left after the bills that

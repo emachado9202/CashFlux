@@ -273,7 +273,7 @@ func BuildMonthlyOverageBreakdown(in MonthlyOverageInput) OverageBreakdown {
 		for i := range items {
 			if orig, ok := nativeByID[items[i].BudgetID]; ok {
 				items[i].Period = orig.Budget.Period
-				items[i].NativeSpentMinor = orig.Spent.Amount
+				items[i].NativeSpentMinor = orig.Purchases().Spent.Amount
 				items[i].NativePlanMinor = orig.Limit.Amount
 			}
 		}
