@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/browserstore"
+	"github.com/monstercameron/CashFlux/internal/cryptobox"
 )
 
 func TestArtifactSaltMigrationPreservesOldAttachmentCiphertext(t *testing.T) {
@@ -45,6 +46,10 @@ func TestArtifactSaltMigrationPreservesOldAttachmentCiphertext(t *testing.T) {
 	ciphertext, err := encryptArtifactWithSalt([]byte("attachment bytes"), oldSalt)
 	if err != nil {
 		t.Fatalf("encrypt old attachment: %v", err)
+	}
+	// The server refuses a file that does not parse as this format.
+	if _, ok := cryptobox.Parse(ciphertext); !ok {
+		t.Fatal("the sealed attachment is not in the format that the server accepts")
 	}
 
 	legacy, restoreLegacy := legacyStorageShim(t)

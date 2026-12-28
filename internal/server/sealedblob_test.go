@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/monstercameron/CashFlux/internal/cryptobox"
+	"github.com/monstercameron/CashFlux/internal/keyring"
 	"github.com/monstercameron/CashFlux/internal/sharing"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -39,6 +40,22 @@ func TestIsSealedBlob(t *testing.T) {
 		if got := isSealedBlob(tc.data); got != tc.want {
 			t.Errorf("%s: sealed = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// The server must accept what the app's own sealing code makes for a shared
+// household, not only the marker.
+func TestIsSealedBlobAcceptsASharedFile(t *testing.T) {
+	wk, err := keyring.NewWorkspaceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := sharing.SealPayload(wk, sharing.PayloadScope{ServerID: "srv", OwnerUserID: "owner", WorkspaceID: "w1", Purpose: sharing.PurposeBlob}, []byte("receipt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isSealedBlob(sealed) {
+		t.Error("a file sealed for a shared household was refused")
 	}
 }
 
