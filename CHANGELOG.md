@@ -6,6 +6,21 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+### Security
+
+- The server keeps the answer to a sign-in for a retry only in encrypted form. It used to hold both session tokens in readable text in its database, and so in backups. Readable answers from earlier versions are removed when the server starts.
+- The server accepts only files that the app has encrypted, and keeps neither their type nor their name. Files stored before can still be read.
+- Device names and retry keys have a maximum length when signing in, registering, pairing or resetting a password.
+
+### Fixed
+
+- A bill paid by transfer now counts in what a budget has spent, has left and whether it is over. A budget of $1,000 with a $900 loan paid by transfer and $300 spent said $700 were left. Home, alerts, the health score and widgets follow the same rule, and so does what a period carries over, so carried amounts of budgets with such bills can change.
+- A bill that is paid in part reserves only the rest. The payment has to name the bill, be linked to it, or go to a debt with the bill's category.
+- A payment entered for a later day no longer frees the money of its bill before that day.
+- With leftovers of last month pooled, weekly, quarterly and yearly budgets count each ended period once, in the month after its end. Budgets that save or only track add nothing.
+- A card due on the 29th, 30th or 31st keeps a whole statement period after a short month.
+- A card that was paid too much no longer counts as debt in credit health, the health score and reports.
+
 ## [3.4.2] - 2026-12-28
 
 ### Security
