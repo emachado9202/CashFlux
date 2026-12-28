@@ -149,9 +149,15 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 		return v
 	}
 	st.End = end
+	// A payment dated after today is not spent yet, so it has not paid its bill
+	// either: until its day the bill is still to be paid.
+	posted := []domain.Transaction(in.Transactions)
+	if spendEnd.Before(end) {
+		posted = transactionsBetween(posted, start, spendEnd)
+	}
 	smoothingBudget := b
 	smoothingBudget.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
-	offset, items, err := SmoothingLandingItemsWithRates(smoothingBudget, in.Recurring, in.Transactions, start, end, in.Rates)
+	offset, items, err := SmoothingLandingItemsWithRates(smoothingBudget, in.Recurring, posted, start, end, in.Rates)
 	if err != nil {
 		v.fail("calculate smoothed budget spend", err)
 		return v
@@ -170,16 +176,19 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	v.Status.Budget = b
 	commitBudget := b
 	commitBudget.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
-	// remaining leaves out the bills that transfers paid: they are not spending,
-	// but their money is gone.
+	// Bills that transfers paid are not spending, but their money is gone:
+	// remaining and v.Status count them, st does not.
 	remaining := st.Remaining
 	if !b.IsSaving() {
-		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, in.Transactions, in.Accounts, st.Remaining, start, end, in.Rates)
+		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, posted, in.Accounts, st.Remaining, start, end, in.Rates)
 		if err == nil {
 			remaining, err = st.Remaining.Sub(v.Committed.PaidByTransfer)
 		}
 		if err == nil {
 			v.FreeAfterCommitted, err = remaining.Sub(v.Committed.Required)
+		}
+		if err == nil {
+			v.Status, err = v.Status.WithPaid(v.Committed.PaidByTransfer)
 		}
 		if err != nil {
 			v.CommitmentError = &BudgetEvaluationError{BudgetID: b.ID, Operation: "calculate committed budget", Err: err}
@@ -198,10 +207,13 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	postedRecurring := money.Zero(st.Spent.Currency)
 	var matchErr error
 	if !b.IsSaving() {
-		postedRecurring, matchErr = matchedRecurringPosted(commitBudget, in.Recurring, in.Transactions, start, end, st.Spent.Currency, in.Rates)
+		postedRecurring, matchErr = matchedRecurringPosted(commitBudget, in.Recurring, posted, start, end, st.Spent.Currency, in.Rates)
 		if matchErr != nil {
 			v.issue("match posted recurring spending", matchErr)
 		}
+	}
+	if matchErr == nil && v.CommitmentError == nil && v.Committed.PartsSpent.IsPositive() {
+		postedRecurring, matchErr = postedRecurring.Add(v.Committed.PartsSpent)
 	}
 	scheduledRecurring := v.Committed.Required
 	if scheduledRecurring.Currency == "" {
@@ -221,12 +233,15 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 		pace = Pace{Error: v.CommitmentError}
 	default:
 		pace = ProjectBudgetPace(st, postedRecurring, scheduledRecurring, start, end, p.Now)
+		if pace.PeriodEnded {
+			pace = ProjectBudgetPace(v.Status, postedRecurring, scheduledRecurring, start, end, p.Now)
+		}
 	}
 	v.Projection = pace
 	if pace.Error != nil {
 		v.issue("project budget pace", pace.Error)
 	}
-	if !b.IsSaving() && !pace.PeriodEnded && !pace.OnTrack && pace.Elapsed > 0 && pace.Elapsed < 1 && st.State != StateOver {
+	if !b.IsSaving() && !pace.PeriodEnded && !pace.OnTrack && pace.Elapsed > 0 && pace.Elapsed < 1 && v.Status.State != StateOver {
 		v.PaceOver = pace.OverBy
 	}
 	if remaining.Amount > 0 {
@@ -247,6 +262,17 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	v.Issues = DeduplicateViewIssues(v.Issues)
 	v.Status.Issues = v.Issues
 	return v
+}
+
+// transactionsBetween returns the transactions dated in [start, end).
+func transactionsBetween(all []domain.Transaction, start, end time.Time) []domain.Transaction {
+	var out []domain.Transaction
+	for _, t := range all {
+		if dateutil.InRange(t.Date, start, end) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func matchedRecurringPosted(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, start, end time.Time, targetCurrency string, rates currency.Rates) (money.Money, error) {
@@ -305,29 +331,8 @@ func (v *ViewBudget) effectiveBudget(in ViewInput) domain.Budget {
 		eval.Limit = chain.Current.EffectiveCap
 		v.Carry, v.HasCarry = chain.Current.CarryIn, len(chain.Prior) > 0
 		v.CarryDelta = v.Carry.Amount
-	} else if in.PoolRollover {
-		start, end := PreviousPeriodRangeAnchored(b.Period, p.Anchor, p.WeekStart, p.PayCycleAnchor)
-		previous := b
-		previousBase, err := BudgetBaseAt(b, start)
-		previous.Limit = previousBase
-		if err == nil {
-			previous.Limit, err = previous.Limit.Add(money.New(previous.PeriodBoost(start), previous.Limit.Currency))
-		}
-		var prev Status
-		if err == nil {
-			prev, err = evaluateWith(previous, in.Transactions, start, end, in.Rates, DefaultNearThreshold, func(id string) bool { return previous.TracksCategory(id) || v.Covers[id] })
-		}
-		switch {
-		case err != nil:
-			v.issue("evaluate pooled rollover", err)
-		case prev.Remaining.Amount > 0:
-			amount, err := currency.ConvertBetween(prev.Remaining.Amount, prev.Remaining.Currency, in.Base, in.Rates)
-			if err != nil {
-				v.issue("convert pooled rollover", err)
-			} else {
-				v.PooledRollover = amount
-			}
-		}
+	} else if in.PoolRollover && !b.IsSaving() && !b.TrackingOnly {
+		v.poolLeftovers(in)
 	}
 	v.Boost = eval.PeriodBoosts[PeriodKeyWithWeekStart(b.Period, p.Anchor, p.PayCycleAnchor, p.WeekStart)]
 	if v.Boost != 0 && !b.Rollover {
@@ -341,6 +346,50 @@ func (v *ViewBudget) effectiveBudget(in ViewInput) domain.Budget {
 	// Preserve the effective cap even when current-period evaluation subsequently fails.
 	v.Status.Limit = eval.Limit
 	return eval
+}
+
+// poolLeftovers adds up what the budget left in every period that ended in the
+// month before the viewed one. So each period counts once, in the month after
+// its end: a week of the viewed month does not count yet, and a quarter or a
+// year does not count again every month. A period that ended over its limit
+// adds nothing.
+func (v *ViewBudget) poolLeftovers(in ViewInput) {
+	b, p := v.Budget, in.Period
+	month := dateutil.MonthStart(p.Anchor)
+	before := dateutil.AddMonths(month, -1)
+	start, end := PeriodRangeAnchored(b.Period, before, p.WeekStart, p.PayCycleAnchor)
+	var total int64
+	for end.After(start) && !end.After(month) {
+		left, err := v.periodLeftover(in, start, end)
+		if err == nil && left.IsPositive() {
+			var amount int64
+			amount, err = currency.ConvertBetween(left.Amount, left.Currency, in.Base, in.Rates)
+			if err == nil {
+				total, err = money.Add(total, amount)
+			}
+		}
+		if err != nil {
+			v.issue("evaluate pooled rollover", err)
+			return
+		}
+		start, end = PeriodRangeAnchored(b.Period, end, p.WeekStart, p.PayCycleAnchor)
+	}
+	v.PooledRollover = total
+}
+
+// periodLeftover is what the budget had left at the end of [start, end), after
+// its spending and the bills that transfers paid.
+func (v *ViewBudget) periodLeftover(in ViewInput, start, end time.Time) (money.Money, error) {
+	b := v.Budget
+	base, err := BudgetBaseAt(b, start)
+	if err != nil {
+		return money.Money{}, err
+	}
+	if b.Limit, err = base.Add(money.New(b.PeriodBoost(start), base.Currency)); err != nil {
+		return money.Money{}, err
+	}
+	st, err := EvaluateRollupWithBills(b, in.Transactions, Bills{Recurring: in.Recurring, Accounts: in.Accounts}, start, end, in.Rates, v.Covers)
+	return st.Remaining, err
 }
 
 func (v *ViewBudget) previousPeriod(in ViewInput) {
@@ -374,6 +423,16 @@ func (v *ViewBudget) previousPeriod(in ViewInput) {
 	if err != nil {
 		v.issue("calculate previous smoothed spending", err)
 		return
+	}
+	if !eval.IsSaving() {
+		paid, err := paidByTransferIn(smoothingBudget, in.Recurring, in.Transactions, in.Accounts, start, end, prev.Spent.Currency, in.Rates)
+		if err == nil {
+			prev, err = prev.WithPaid(paid)
+		}
+		if err != nil {
+			v.issue("calculate previous bills paid by transfer", err)
+			return
+		}
 	}
 	spent := prev.Spent
 	v.PriorSpentBase, err = currency.ConvertBetween(spent.Amount, spent.Currency, in.Base, in.Rates)

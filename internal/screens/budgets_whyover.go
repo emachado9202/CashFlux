@@ -111,6 +111,8 @@ func budgetWhyOver(status budgeting.Status, anchor time.Time, drivers []budgetin
 }
 
 func explainWhyOverStatus(status budgeting.Status, topDriver int64, count int, priorSpent int64, priorCount int) (whyover.Result, bool) {
+	paid := status.PaidByTransfer.Amount
+	status = status.Purchases()
 	return whyover.Explain(whyover.Input{
 		LimitMinor:      status.Limit.Amount,
 		SpentMinor:      status.Spent.Amount,
@@ -119,7 +121,7 @@ func explainWhyOverStatus(status budgeting.Status, topDriver int64, count int, p
 		PriorSpentMinor: priorSpent,
 		PriorCount:      priorCount,
 		ElapsedBP:       int(status.Projection.Elapsed * 10000),
-		ProjectedMinor:  status.Projection.Projected.Amount,
+		ProjectedMinor:  status.Projection.Projected.Amount - paid,
 	})
 }
 

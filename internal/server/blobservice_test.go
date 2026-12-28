@@ -113,7 +113,7 @@ func chunkedUpload(hash, workspaceID string, declaredSize int64, mime string, da
 }
 
 func TestBlobServiceUploadDownloadRoundTrip(t *testing.T) {
-	data := []byte("hello streaming blob world, round tripped end to end")
+	data := sealTestBlob("hello streaming blob world, round tripped end to end")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -154,7 +154,7 @@ func TestBlobServiceUploadDownloadRoundTrip(t *testing.T) {
 // before serving bytes; this test demonstrates whether the gRPC transport does
 // the same for a blob user-1 uploaded that user-2 never linked to anything.
 func TestBlobServiceDownloadCrossTenantIsolation(t *testing.T) {
-	data := []byte("user-1's private financial receipt")
+	data := sealTestBlob("user-1's private financial receipt")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -190,7 +190,7 @@ func TestBlobServiceDownloadNonexistentHash(t *testing.T) {
 }
 
 func TestBlobServiceDownloadRequiresWorkspaceID(t *testing.T) {
-	data := []byte("payload")
+	data := sealTestBlob("payload")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -205,7 +205,7 @@ func TestBlobServiceDownloadRequiresWorkspaceID(t *testing.T) {
 }
 
 func TestBlobServiceUploadRequiresWorkspaceID(t *testing.T) {
-	data := []byte("payload")
+	data := sealTestBlob("payload")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -216,7 +216,7 @@ func TestBlobServiceUploadRequiresWorkspaceID(t *testing.T) {
 }
 
 func TestBlobServiceUploadRejectsUnownedWorkspace(t *testing.T) {
-	data := []byte("payload")
+	data := sealTestBlob("payload")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-2", "w2")
@@ -285,7 +285,7 @@ func TestBlobServiceUploadCountsTowardStorageQuota(t *testing.T) {
 	seedTestWorkspace(t, store, "user-1", "w1")
 
 	for i := 0; i < 3; i++ {
-		data := []byte(fmt.Sprintf("distinct payload number %d, unique per iteration", i))
+		data := sealTestBlob(fmt.Sprintf("distinct payload number %d, unique per iteration", i))
 		hash := hashOf(data)
 		up := &fakeUploadStream{ctx: uploadCtx("user-1"), in: chunkedUpload(hash, "w1", int64(len(data)), "", data, 6)}
 		if err := s.UploadBlob(up); err != nil {
@@ -303,7 +303,7 @@ func TestBlobServiceUploadCountsTowardStorageQuota(t *testing.T) {
 }
 
 func TestBlobServiceUploadSoftRejectsDeclaredSizeOverQuota(t *testing.T) {
-	data := []byte("some content that would exceed a tiny declared quota")
+	data := sealTestBlob("some content that would exceed a tiny declared quota")
 	hash := hashOf(data)
 	s, store := testBlobServer(t, Config{StorageMaxBytes: 10})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -319,7 +319,7 @@ func TestBlobServiceUploadSoftRejectsDeclaredSizeOverQuota(t *testing.T) {
 }
 
 func TestBlobServiceUploadHardRejectsActualSizeOverQuotaAfterDeclaredPassed(t *testing.T) {
-	data := []byte("the declared size understates this payload substantially so it slips past the soft check")
+	data := sealTestBlob("the declared size understates this payload substantially so it slips past the soft check")
 	hash := hashOf(data)
 	// Declare a tiny size (passes the soft pre-check) but actually send the
 	// full payload, which alone exceeds the quota once real bytes land.
@@ -345,7 +345,7 @@ func TestBlobServiceUploadHardRejectsActualSizeOverQuotaAfterDeclaredPassed(t *t
 }
 
 func TestBlobServiceUploadRejectsHashMismatch(t *testing.T) {
-	data := []byte("this is the real payload")
+	data := sealTestBlob("this is the real payload")
 	wrongHash := hashOf([]byte("not the real payload"))
 	s, store := testBlobServer(t, Config{})
 	seedTestWorkspace(t, store, "user-1", "w1")
@@ -357,7 +357,7 @@ func TestBlobServiceUploadRejectsHashMismatch(t *testing.T) {
 }
 
 func TestBlobServiceUploadRequiresAuthenticatedUser(t *testing.T) {
-	data := []byte("payload")
+	data := sealTestBlob("payload")
 	hash := hashOf(data)
 	s, _ := testBlobServer(t, Config{})
 	up := &fakeUploadStream{ctx: context.Background(), in: chunkedUpload(hash, "w1", int64(len(data)), "", data, 4)}

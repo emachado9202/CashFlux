@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -555,7 +556,9 @@ func TestBlobSyncSharedWorkspaceFollowsOwnerEntitlement(t *testing.T) {
 
 func TestBlobServiceSharedWorkspaceChargesOwner(t *testing.T) {
 	f := newSharingFixture(t, Config{}, true)
-	cfg := Config{DataDir: t.TempDir(), StorageMaxBytes: 100}
+	data, next := sealTestBlob(strings.Repeat("a", 60)), sealTestBlob(strings.Repeat("b", 60))
+	size := int64(len(data))
+	cfg := Config{DataDir: t.TempDir(), StorageMaxBytes: size + 40} // room for one of them
 	blobs := newBlobService(f.store, cfg)
 	if err := f.store.PutWorkspace(Workspace{ID: sharingTestWorkspace, UserID: f.owner, Name: "Home", UpdatedAt: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
@@ -565,18 +568,17 @@ func TestBlobServiceSharedWorkspaceChargesOwner(t *testing.T) {
 		msgs[0].Header.Owner = owner
 		return blobs.UploadBlob(&fakeUploadStream{ctx: uploadCtx(user), in: msgs})
 	}
-	data := bytes.Repeat([]byte("a"), 60)
 	if err := upload(f.editor, f.owner, data); err != nil {
 		t.Fatalf("editor upload: %v", err)
 	}
-	if got, _ := f.store.UserBlobBytes(f.owner); got != 60 {
-		t.Fatalf("owner usage = %d, want 60", got)
+	if got, _ := f.store.UserBlobBytes(f.owner); got != size {
+		t.Fatalf("owner usage = %d, want %d", got, size)
 	}
 	if got, _ := f.store.UserBlobBytes(f.editor); got != 0 {
 		t.Fatalf("editor usage = %d, want 0", got)
 	}
-	// The owner's quota (100) applies to the editor: 60 + 60 > 100.
-	wantCode(t, "editor exceeds the owner's quota", upload(f.editor, f.owner, bytes.Repeat([]byte("b"), 60)), codes.ResourceExhausted)
+	// The owner's quota applies to the editor.
+	wantCode(t, "editor exceeds the owner's quota", upload(f.editor, f.owner, next), codes.ResourceExhausted)
 	wantCode(t, "stranger upload", upload(f.stranger, f.owner, []byte("zzz")), codes.NotFound)
 
 	for _, tc := range []struct {
@@ -719,7 +721,7 @@ func TestBlobHTTPSharedWorkspaceUsesOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewMux(Config{AuthMode: "token", Token: "editor-token", DataDir: t.TempDir(), BlobMaxBytes: 1024}, store)
-	data := []byte("shared receipt")
+	data := sealTestBlob("shared receipt")
 	hash := blobHash(data)
 	do := func(method, query string, body []byte) int {
 		t.Helper()

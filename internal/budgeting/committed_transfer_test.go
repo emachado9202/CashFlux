@@ -139,7 +139,7 @@ func TestTransferPaidBillsPreserveFreeCoverAndPaceParityWithExpenses(t *testing.
 		t.Fatal(err)
 	}
 
-	// 3. Paid by transfer: Spent $0, Bills due $0, PaidByTransfer $1,100, Free $200 (NEVER $1,300!).
+	// 3. Paid by transfer: Spent $1,100, Bills due $0, PaidByTransfer $1,100, Free $200 (NEVER $1,300!).
 	txIn := baseIn
 	txIn.Transactions = []domain.Transaction{
 		{ID: "tx-m-out", AccountID: "chk", TransferAccountID: "car-m", Date: time.Date(2026, time.December, 15, 0, 0, 0, 0, time.UTC), Desc: "Car payment (Marcus)", Amount: usd(-62000)},
@@ -156,15 +156,16 @@ func TestTransferPaidBillsPreserveFreeCoverAndPaceParityWithExpenses(t *testing.
 	if !txView.Valid || txView.CommitmentError != nil {
 		t.Fatalf("transfer view failed: %+v", txView)
 	}
-	if txView.Status.Spent != usd(0) || txView.Committed.Required != usd(0) || txView.Committed.PaidByTransfer != usd(110000) {
-		t.Errorf("transfer view figures = spent:%v req:%v paidTx:%v, want $0 / $0 / $1,100",
+	if txView.Status.Spent != usd(110000) || txView.Status.PaidByTransfer != usd(110000) || txView.Committed.Required != usd(0) || txView.Committed.PaidByTransfer != usd(110000) {
+		t.Errorf("transfer view figures = spent:%v req:%v paidTx:%v, want $1,100 / $0 / $1,100",
 			txView.Status.Spent, txView.Committed.Required, txView.Committed.PaidByTransfer)
 	}
 	if txView.FreeAfterCommitted != usd(20000) || txView.Committed.Free != usd(20000) {
 		t.Errorf("transfer view Free = %v / meter %v, want $200 (must not jump back to $1,300)",
 			txView.FreeAfterCommitted, txView.Committed.Free)
 	}
-	if txView.FreeAfterCommitted != expView.FreeAfterCommitted ||
+	if txView.Status.State != expView.Status.State || txView.Status.Percent != expView.Status.Percent ||
+		txView.Status.Remaining != expView.Status.Remaining || txView.FreeAfterCommitted != expView.FreeAfterCommitted ||
 		txView.Committed.Free != expView.Committed.Free ||
 		txView.RestPerDay != expView.RestPerDay ||
 		txView.Projection.Projected != expView.Projection.Projected ||

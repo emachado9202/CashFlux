@@ -137,7 +137,7 @@ func TestServerLoadSmokeSyncBlobAndWatch(t *testing.T) {
 	}
 
 	for i := 0; i < 4; i++ {
-		data := []byte(fmt.Sprintf("receipt-%02d", i))
+		data := sealTestBlob(fmt.Sprintf("receipt-%02d", i))
 		hash := sha256.Sum256(data)
 		hashHex := hex.EncodeToString(hash[:])
 		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, bridge.URL+"/v1/blobs/"+hashHex+"?workspaceId=w-load-00", bytes.NewReader(data))

@@ -25,6 +25,7 @@ import (
 
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/ledger"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 )
 
 // Disclaimer must be surfaced in every user-facing credit-health presentation.
@@ -210,6 +211,9 @@ type CardUtil struct {
 	// For a credit card this is typically negative (money owed); the raw value
 	// from Inputs.Balances is stored unchanged.
 	BalanceMinor int64
+	// OwedMinor is what is owed on the card, never negative. A card that was
+	// paid too much owes nothing.
+	OwedMinor int64
 
 	// LimitMinor is CreditLimit.Amount from the Account; 0 if unset.
 	LimitMinor int64
@@ -454,12 +458,8 @@ func utilPayImpact(c CardUtil, agg AggUtil, onTime, age, proxy, targetPct int) i
 	if agg.TotalLimitMinor <= 0 {
 		return 0
 	}
-	owed := c.BalanceMinor
-	if owed < 0 {
-		owed = -owed
-	}
 	newCardOwed := c.LimitMinor * int64(targetPct) / 100
-	newTotal := agg.TotalBalanceMinor - owed + newCardOwed
+	newTotal := agg.TotalBalanceMinor - c.OwedMinor + newCardOwed
 	if newTotal < 0 {
 		newTotal = 0
 	}
@@ -531,7 +531,12 @@ func computeUtilization(cards []domain.Account, balances map[string]int64) ([]Ca
 			LimitMinor:   limit,
 		}
 
-		pct, ok := ledger.Utilization(bal, limit)
+		owed, err := reconcile.Owed(a, bal)
+		if err != nil {
+			owed = math.MaxInt64
+		}
+		cu.OwedMinor = owed
+		pct, ok := ledger.Utilization(owed, limit)
 		if !ok {
 			cu.UtilPct = -1
 			cu.Band = BandUtilNoData
@@ -541,10 +546,6 @@ func computeUtilization(cards []domain.Account, balances map[string]int64) ([]Ca
 			cu.Band = utilBandFor(pct)
 
 			// Target amounts: how much to pay to reach 30 % / 10 %.
-			owed := bal
-			if owed < 0 {
-				owed = -owed
-			}
 			if limit > 0 {
 				thresh30 := limit * 30 / 100
 				if owed > thresh30 {

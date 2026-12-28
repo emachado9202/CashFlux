@@ -629,10 +629,11 @@ func currentBudgetStatusesWithTransactions(app *appstate.App, txns []domain.Tran
 	cats := app.Categories()
 
 	ledger := budgeting.NewNettedLedger(txns, app.TxnLinks())
+	paidBills := budgeting.Bills{Recurring: app.Recurring(), Accounts: app.Accounts()}
 	out := make([]budgeting.Status, 0, len(budgets))
 	for _, b := range budgets {
 		bs, be := budgeting.PeriodRange(b.Period, now, weekStart)
-		st, err := budgeting.EvaluateRollup(b, ledger, bs, be, rates, budgeting.DefaultNearThreshold, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs()))
+		st, err := budgeting.EvaluateRollupWithBills(b, ledger, paidBills, bs, be, rates, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs()))
 		if err != nil {
 			continue
 		}

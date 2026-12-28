@@ -9,7 +9,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -324,7 +323,15 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "pairing code is required")
 	}
 	now := time.Now().UTC()
-	deviceKey := strings.TrimSpace(req.DeviceLabel)
+	deviceLabel := strings.TrimSpace(req.DeviceLabel)
+	if len(deviceLabel) > maxUsernameLength {
+		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "device label must be at most %d characters", maxUsernameLength)
+	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if len(idempotencyKey) > maxIdempotencyKeyLength {
+		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "idempotency key is too long")
+	}
+	deviceKey := deviceLabel
 	if deviceKey == "" {
 		deviceKey = "unlabeled-device"
 	}
@@ -339,7 +346,6 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 	// deliberately fails on a second consume), so the cached token pair can
 	// be replayed instead.
 	route := backendrpc.MethodAuthRedeemPairingCode
-	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	if idempotencyKey != "" {
 		if peekedUserID, found, err := s.store.PeekPairingCodeUserID(code); err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "pairing code lookup failed")
@@ -356,9 +362,9 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 				if err := s.mayStillSignIn(peekedUserID, "pairing code is invalid, expired, or already used"); err != nil {
 					return backendrpc.TokenPairResponse{}, err
 				}
-				var replay backendrpc.TokenPairResponse
-				if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-					return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+				replay, err := s.openReplay(cached)
+				if err != nil {
+					return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 				}
 				return replay, nil
 			}
@@ -404,7 +410,7 @@ func (s *authServer) RedeemPairingCode(ctx context.Context, req backendrpc.Redee
 		DeviceID:         familyID,
 	}
 	if idempotencyKey != "" {
-		body, err := json.Marshal(out)
+		body, err := s.sealReplay(userID, route, idempotencyKey, out)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode pairing response failed")
 		}
@@ -525,6 +531,9 @@ func (s *authServer) registerLocalAccount(ctx context.Context, rawUsername, pass
 	if len(username) > maxUsernameLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "username must be at most %d characters", maxUsernameLength)
 	}
+	if len(strings.TrimSpace(deviceLabel)) > maxUsernameLength {
+		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "device label must be at most %d characters", maxUsernameLength)
+	}
 	now := time.Now().UTC()
 	if !reg.allow(now) || !s.registerGlobalLimiter.allow(registerGlobalLimiterKey, now) {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.ResourceExhausted, "too many registration attempts — try again in a minute")
@@ -582,6 +591,13 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 	if username == "" || req.Password == "" {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "username and password are required")
 	}
+	if len(strings.TrimSpace(req.DeviceLabel)) > maxUsernameLength {
+		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "device label must be at most %d characters", maxUsernameLength)
+	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if len(idempotencyKey) > maxIdempotencyKeyLength {
+		return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "idempotency key is too long")
+	}
 	loginNow := time.Now().UTC()
 	if !s.loginLimiter.allow(username, loginNow) || !s.loginGlobalLimiter.allow(loginGlobalLimiterKey, loginNow) {
 		return backendrpc.TokenPairResponse{}, status.Error(codes.ResourceExhausted, "too many login attempts — try again in a minute")
@@ -610,7 +626,6 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 	// credential check above, so a bad idempotency key never substitutes for
 	// a correct password.
 	route := backendrpc.MethodAuthLogin
-	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
 	requestHash := billingRequestHash(route, user.ID, req.DeviceLabel)
 	// Before a remembered answer as much as before a new one.
 	if err := s.mayStillSignIn(user.ID, "username or password is incorrect"); err != nil {
@@ -625,9 +640,9 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 			if cached.RequestHash != requestHash {
 				return backendrpc.TokenPairResponse{}, status.Error(codes.InvalidArgument, "idempotency key was used for a different request")
 			}
-			var replay backendrpc.TokenPairResponse
-			if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-				return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+			replay, err := s.openReplay(cached)
+			if err != nil {
+				return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 			}
 			return replay, nil
 		}
@@ -645,7 +660,7 @@ func (s *authServer) Login(ctx context.Context, req backendrpc.LoginRequest) (ba
 		DeviceID:         familyID,
 	}
 	if idempotencyKey != "" {
-		body, err := json.Marshal(out)
+		body, err := s.sealReplay(user.ID, route, idempotencyKey, out)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode login response failed")
 		}
@@ -680,6 +695,9 @@ func (s *authServer) ResetPassword(ctx context.Context, req backendrpc.ResetPass
 	if len(username) > maxUsernameLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "username must be at most %d characters", maxUsernameLength)
 	}
+	if len(strings.TrimSpace(req.DeviceLabel)) > maxUsernameLength {
+		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "device label must be at most %d characters", maxUsernameLength)
+	}
 	if len(req.NewPassword) < minLocalPasswordLength {
 		return backendrpc.TokenPairResponse{}, status.Errorf(codes.InvalidArgument, "password must be at least %d characters", minLocalPasswordLength)
 	}
@@ -709,9 +727,9 @@ func (s *authServer) ResetPassword(ctx context.Context, req backendrpc.ResetPass
 			if err := s.mayStillSignIn(user.ID, "username or recovery code is incorrect"); err != nil {
 				return backendrpc.TokenPairResponse{}, err
 			}
-			var replay backendrpc.TokenPairResponse
-			if err := json.Unmarshal(cached.ResponseBody, &replay); err != nil {
-				return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "idempotency replay decode failed")
+			replay, err := s.openReplay(cached)
+			if err != nil {
+				return backendrpc.TokenPairResponse{}, status.Error(codes.Unauthenticated, "this sign-in is no longer remembered. Sign in again")
 			}
 			replay.RecoveryCode = s.rememberedRecoveryCode(user.ID, recoveryHash, idempotencyKey)
 			return replay, nil
@@ -781,7 +799,7 @@ func (s *authServer) ResetPassword(ctx context.Context, req backendrpc.ResetPass
 	if idempotencyKey != "" {
 		cached := out
 		cached.RecoveryCode = ""
-		body, err := json.Marshal(cached)
+		body, err := s.sealReplay(user.ID, route, idempotencyKey, cached)
 		if err != nil {
 			return backendrpc.TokenPairResponse{}, status.Error(codes.Internal, "encode recovery response failed")
 		}

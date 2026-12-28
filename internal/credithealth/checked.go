@@ -9,6 +9,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 )
 
 // ErrMissingBalance distinguishes an unavailable card balance from a known zero.
@@ -80,7 +81,7 @@ func checkedCard(a domain.Account, balances map[string]int64, rates currency.Rat
 		c.Err = fmt.Errorf("credit health: credit limit must not be negative")
 		return c
 	}
-	owed, err := money.Abs(balance)
+	owed, err := reconcile.Owed(a, balance)
 	if err != nil {
 		c.Err = err
 		return c
@@ -177,8 +178,8 @@ func evaluateWithFactors(in Inputs, rates currency.Rates, onTime, age int) Check
 			r.PayTo10Err = errors.Join(r.PayTo10Err, card.Err)
 			continue
 		}
-		owed, _ := card.Balance.AbsChecked() // checkedCard already checked this magnitude.
-		balance, err := rates.Convert(owed, rates.Base)
+		owed, _ := reconcile.Owed(a, card.Balance.Amount) // checkedCard already checked it.
+		balance, err := rates.Convert(money.New(owed, a.Currency), rates.Base)
 		var limit money.Money
 		if err == nil {
 			limit, err = rates.Convert(card.Limit, rates.Base)

@@ -49,7 +49,7 @@ func TestINT3ConsumersKeepExplicitRefundScope(t *testing.T) {
 			if err != nil || flex.Spent.Amount != want {
 				t.Fatalf("flex=%+v err=%v", flex, err)
 			}
-			frame := widgetsource.BudgetStatus([]domain.Budget{b}, cats, ledger, rates, start, end, false, 0)
+			frame := widgetsource.BudgetStatus([]domain.Budget{b}, cats, ledger, budgeting.Bills{}, rates, start, end, false, 0)
 			if frame.Rows != 1 {
 				t.Fatalf("widget rows=%d", frame.Rows)
 			}

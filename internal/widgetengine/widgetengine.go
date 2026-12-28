@@ -282,7 +282,7 @@ func resolveSource(s domain.Source, dc DataCtx) (domain.Frame, error) {
 			if ledger == nil {
 				ledger = budgeting.NewNettedLedger(dc.Transactions)
 			}
-			return widgetsource.BudgetStatus(dc.Budgets, dc.Categories, ledger, dc.Rates, dc.Start, dc.End, false, 0), nil
+			return widgetsource.BudgetStatus(dc.Budgets, dc.Categories, ledger, budgeting.Bills{Recurring: dc.Recurring, Accounts: dc.Accounts}, dc.Rates, dc.Start, dc.End, false, 0), nil
 		case "accounts":
 			return widgetsource.AccountBalances(dc.Accounts, dc.Transactions, s.Cleared, 0), nil
 		case "transactions":

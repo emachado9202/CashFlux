@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,8 +222,10 @@ func (s *blobServer) UploadBlob(stream grpc.ServerStream) error {
 	if err != nil {
 		return status.Error(codes.Internal, "blob staging read failed")
 	}
-	mime := safeBlobMIMEGRPC(strings.TrimSpace(first.Header.Mime), data)
-	blob, err := s.store.PutLinkedBlobContext(stream.Context(), root, data, mime, strings.TrimSpace(first.Header.Name), s.cfg.BlobMaxBytes, owner, workspaceID)
+	if !isSealedBlob(data) {
+		return status.Error(codes.InvalidArgument, "only encrypted files are accepted")
+	}
+	blob, err := s.store.PutLinkedBlobContext(stream.Context(), root, data, sealedBlobMIME, "", s.cfg.BlobMaxBytes, owner, workspaceID)
 	if err != nil {
 		return status.Error(codes.Internal, "blob write failed")
 	}
@@ -332,24 +333,6 @@ func blobWithinStorageQuota(store *Store, userID, hash string, size int64, cfg C
 		return false, nil
 	}
 	return true, nil
-}
-
-// safeBlobMIMEGRPC is the streaming-transport equivalent of blob_http.go's
-// safeBlobMIME: it applies the identical forbidden-MIME rules but has no
-// http.ResponseWriter to report a rejection through, so a declared or
-// sniffed dangerous type (text/html, image/svg+xml, …) is silently
-// downgraded to application/octet-stream rather than rejecting the upload —
-// the same effect (the blob can never be served back as active content).
-func safeBlobMIMEGRPC(declared string, data []byte) string {
-	declared = strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
-	if declared != "" && !forbiddenBlobMIME(declared) && declared != "application/octet-stream" {
-		return declared
-	}
-	sniffed := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
-	if sniffed == "" || forbiddenBlobMIME(sniffed) {
-		return "application/octet-stream"
-	}
-	return sniffed
 }
 
 // createBlobPartial makes a fresh, empty temp file under

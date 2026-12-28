@@ -1,3 +1,15 @@
+## 2026-12-28 — Eight fixes from upstream's draft PR #924
+
+The draft was reviewed at `8020c3fed`. Most of it is upstream's new app and sync engine, which this fork does not have. Eight fixes to rules that we share were taken over; five needed code of our own.
+
+Where ours differs:
+- Encrypted files: upstream checks the HTTP route and one format. Ours has a second route (gRPC, the one the app uses) and a second format for shared households, so both are covered. The load generator sent random bytes and now sends them in that format.
+- Bills paid by transfer: upstream adds them on each page. Here `Status` itself includes them (`WithPaid`), because closing, sweeping, covering and the rows all read it. `Purchases` takes them out again for pace and for the reasons a budget is over. Screens that do not use the budget view call `EvaluateRollupWithBills`.
+- Part payments: upstream relies on its package `repay`. Ours matches whole payments of all bills first and then smaller ones that say what they are for.
+- Overpaid cards: only debts kept as negative balances can be seen as overpaid. On older cards that `liabconvert` could not convert, charges typed by hand lowered the debt, so a balance below zero may be a real debt and still counts as one.
+
+Not changed: the monthly total at the top of Budgets counts purchases only, so it does not include bills paid by transfer. The pacing suggestion (SMART-B9) looks at purchases only, too. Carry-over of past periods matches payments to bills as they are today; a paused or changed bill is matched in its present form.
+
 ## 2026-12-28 — Release v3.4.2
 
 Cut with `tools/release.sh`: internal/version/version.go moves from 3.4.1 to 3.4.2, and the CHANGELOG's Unreleased section becomes [3.4.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.

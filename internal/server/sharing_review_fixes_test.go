@@ -279,7 +279,7 @@ func TestBillingOwnerPaysForSharedWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	blobs := newBlobService(b.store, b.cfg)
-	data := []byte("shared receipt")
+	data := sealTestBlob("shared receipt")
 	msgs := chunkedUpload(hashOf(data), sharingTestWorkspace, int64(len(data)), "application/octet-stream", data, 8)
 	msgs[0].Header.Owner = b.owner
 	upload := &fakeUploadStream{ctx: uploadCtx(b.editor), in: msgs}
@@ -520,7 +520,7 @@ func TestBillingStreamsAndSuspensionForSharedWorkspaces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data := []byte("receipt")
+	data := sealTestBlob("receipt")
 	streamCall := func(userID, owner, workspace, method string) error {
 		interceptor := CloudEntitlementStreamInterceptor(b.cfg, b.store)
 		if method == backendrpc.MethodBlobUploadBlob {
@@ -589,7 +589,7 @@ func TestBlobHTTPBillingOwnerPays(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewMux(Config{AuthMode: "token", Token: "editor-token", Billing: true, DataDir: t.TempDir(), BlobMaxBytes: 1024}, store)
-	data := []byte("shared receipt")
+	data := sealTestBlob("shared receipt")
 	do := func(method, query string) int {
 		t.Helper()
 		var body *strings.Reader

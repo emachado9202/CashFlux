@@ -34,14 +34,14 @@ import (
 // (bool). Parent budgets roll up sub-categories. atRisk drops on-track budgets;
 // limit caps rows (0 = no cap). The tone column lets the renderer color the bar
 // straight from the data.
-func BudgetStatus(budgets []domain.Budget, cats []domain.Category, txns budgeting.NettedLedger, rates currency.Rates, start, end time.Time, atRisk bool, limit int) domain.Frame {
+func BudgetStatus(budgets []domain.Budget, cats []domain.Category, txns budgeting.NettedLedger, bills budgeting.Bills, rates currency.Rates, start, end time.Time, atRisk bool, limit int) domain.Frame {
 	catName := make(map[string]string, len(cats))
 	for _, c := range cats {
 		catName[c.ID] = c.Name
 	}
 	var ids, names, percents, states, over []any
 	for _, b := range budgets {
-		st, err := budgeting.EvaluateRollup(b, txns, start, end, rates, budgeting.DefaultNearThreshold, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs()))
+		st, err := budgeting.EvaluateRollupWithBills(b, txns, bills, start, end, rates, categorytree.DescendantsOfAll(cats, b.TrackedCategoryIDs()))
 		if err != nil {
 			continue
 		}

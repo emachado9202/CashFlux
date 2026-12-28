@@ -11,6 +11,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 )
 
 // UtilizationHistoryLimit preserves the Credit page's latest-eight-record view.
@@ -123,7 +124,10 @@ func BuildUtilizationHistory(account domain.Account, snapshots []domain.BalanceS
 		}
 		var balance money.Money
 		if point.Err == nil {
-			balance, point.Err = rates.Convert(money.New(snapshot.BalanceMinor, code), account.Currency)
+			var owed int64
+			if owed, point.Err = reconcile.Owed(account, snapshot.BalanceMinor); point.Err == nil {
+				balance, point.Err = rates.Convert(money.New(owed, code), account.Currency)
+			}
 		}
 		if point.Err == nil {
 			point.UtilPct, point.Err = UtilizationChecked(balance, account.CreditLimit, rates)

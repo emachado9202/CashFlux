@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/monstercameron/CashFlux/internal/budgeting"
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
 	"github.com/monstercameron/CashFlux/internal/domain"
@@ -48,7 +49,7 @@ func TestBudgetStatusFrame(t *testing.T) {
 		expense(1000, "fun", "2026-06-05"),   // 10% → ok
 	}
 
-	fr := BudgetStatus(budgets, cats, txns, rates, start, end, false, 0)
+	fr := BudgetStatus(budgets, cats, txns, budgeting.Bills{}, rates, start, end, false, 0)
 	if fr.Rows != 3 {
 		t.Fatalf("rows = %d, want 3", fr.Rows)
 	}
@@ -80,13 +81,13 @@ func TestBudgetStatusFrame(t *testing.T) {
 	}
 
 	// atRisk drops the on-track ("Fun") budget.
-	risk := BudgetStatus(budgets, cats, txns, rates, start, end, true, 0)
+	risk := BudgetStatus(budgets, cats, txns, budgeting.Bills{}, rates, start, end, true, 0)
 	if risk.Rows != 2 {
 		t.Fatalf("atRisk rows = %d, want 2 (near+over)", risk.Rows)
 	}
 
 	// limit caps rows.
-	capped := BudgetStatus(budgets, cats, txns, rates, start, end, false, 1)
+	capped := BudgetStatus(budgets, cats, txns, budgeting.Bills{}, rates, start, end, false, 1)
 	if capped.Rows != 1 {
 		t.Fatalf("limited rows = %d, want 1", capped.Rows)
 	}
