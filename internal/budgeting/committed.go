@@ -43,10 +43,12 @@ func CommittedWithRates(budget domain.Budget, recurrings []domain.Recurring, pos
 // unless it is linked to that bill.
 func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, accounts []domain.Account, remaining money.Money, start, end time.Time, rates currency.Rates) (CommittedResult, error) {
 	cur := remaining.Currency
-	var committedRaw, paidByTransfer int64
+	var committedRaw, paidByTransfer, partsSpent int64
 	var items []CommittedItem
-	claimed := make([]bool, len(posted))
-	accountByID := accountsByID(accounts)
+	payments, err := payBills(budget, recurrings, posted, accounts, start, end, cur, rates)
+	if err != nil {
+		return CommittedResult{}, err
+	}
 	convert := func(amount int64, from, id string) (int64, error) {
 		mag, err := money.Abs(amount)
 		if err != nil {
@@ -58,7 +60,7 @@ func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, 
 		}
 		return converted.Amount, nil
 	}
-	for _, r := range recurrings {
+	for i, r := range recurrings {
 		if !r.Active() || !r.Amount.IsNegative() || r.CategoryID == "" || !budget.TracksCategory(r.CategoryID) {
 			continue
 		}
@@ -92,80 +94,52 @@ func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, 
 			items = append(items, CommittedItem{RecurringID: r.ID, Label: r.Label, Amount: periodAccrual, Smoothed: true})
 			continue
 		}
-		expected := len(smoothing.OccurrencesIn(r, start, end))
-		if expected == 0 {
+		paid, ok := payments[i]
+		if !ok {
 			continue
 		}
-		postedCount, transferPaid, err := claimPostedMatchesWithRates(budget, posted, claimed, accountByID, r, mag, expected, start, end, cur, rates)
-		if err != nil {
-			return CommittedResult{}, err
-		}
-		paidByTransfer, err = money.Add(paidByTransfer, transferPaid)
+		paidByTransfer, err = money.Add(paidByTransfer, paid.byTransfer)
 		if err != nil {
 			return CommittedResult{}, fmt.Errorf("sum bills paid by transfer: %w", err)
 		}
-		notPosted := expected - postedCount
-		if notPosted <= 0 {
+		partsSpent, err = money.Add(partsSpent, paid.partsSpent)
+		if err != nil {
+			return CommittedResult{}, fmt.Errorf("sum bills paid in part: %w", err)
+		}
+		if paid.open <= 0 {
 			continue
 		}
-		converted, err := convert(mag, r.Amount.Currency, r.ID)
-		if err != nil {
-			return CommittedResult{}, err
-		}
-		amount, err := money.Mul(converted, int64(notPosted))
-		if err != nil {
-			return CommittedResult{}, fmt.Errorf("scale recurring %q commitment: %w", r.ID, err)
-		}
-		committedRaw, err = money.Add(committedRaw, amount)
+		committedRaw, err = money.Add(committedRaw, paid.open)
 		if err != nil {
 			return CommittedResult{}, fmt.Errorf("sum committed recurring amounts: %w", err)
 		}
-		items = append(items, CommittedItem{RecurringID: r.ID, Label: r.Label, Amount: money.New(amount, cur)})
+		items = append(items, CommittedItem{RecurringID: r.ID, Label: r.Label, Amount: money.New(paid.open, cur)})
 	}
 	// Transfers are not spending, so a bill paid by one is still in remaining.
 	rem, err := money.Sub(remaining.Amount, paidByTransfer)
 	if err != nil {
 		return CommittedResult{}, fmt.Errorf("deduct bills paid by transfer: %w", err)
 	}
-	return splitCommitted(committedRaw, paidByTransfer, rem, cur, items), nil
+	out := splitCommitted(committedRaw, paidByTransfer, rem, cur, items)
+	out.PartsSpent = money.New(partsSpent, cur)
+	return out, nil
 }
 
 // paidByTransferIn sums what transfers paid in [start, end) of the bills of a
 // budget. Unlike CommittedWithAccounts it says nothing of bills still to come,
 // so it also fits a period that has ended.
 func paidByTransferIn(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, accounts []domain.Account, start, end time.Time, targetCurrency string, rates currency.Rates) (money.Money, error) {
+	payments, err := payBills(budget, recurrings, posted, accounts, start, end, targetCurrency, rates)
+	if err != nil {
+		return money.Money{}, err
+	}
 	var total int64
-	claimed := make([]bool, len(posted))
-	accountByID := accountsByID(accounts)
-	for _, r := range recurrings {
-		if !r.Active() || !r.Amount.IsNegative() || r.CategoryID == "" || !budget.TracksCategory(r.CategoryID) || r.Smooths() {
-			continue
-		}
-		mag, err := money.Abs(r.Amount.Amount)
-		if err != nil {
-			return money.Money{}, fmt.Errorf("recurring %q magnitude: %w", r.ID, err)
-		}
-		expected := len(smoothing.OccurrencesIn(r, start, end))
-		if mag == 0 || expected == 0 {
-			continue
-		}
-		_, paid, err := claimPostedMatchesWithRates(budget, posted, claimed, accountByID, r, mag, expected, start, end, targetCurrency, rates)
-		if err != nil {
-			return money.Money{}, err
-		}
-		if total, err = money.Add(total, paid); err != nil {
+	for _, paid := range payments {
+		if total, err = money.Add(total, paid.byTransfer); err != nil {
 			return money.Money{}, fmt.Errorf("sum bills paid by transfer: %w", err)
 		}
 	}
 	return money.New(total, targetCurrency), nil
-}
-
-func accountsByID(accounts []domain.Account) map[string]domain.Account {
-	out := make(map[string]domain.Account, len(accounts))
-	for _, account := range accounts {
-		out[account.ID] = account
-	}
-	return out
 }
 
 // splitCommitted clips the required amount to what is left after the bills that
@@ -193,6 +167,9 @@ type CommittedResult struct {
 	// loan payment from checking. A transfer is not spending, so this stays
 	// deducted: paying the bill must not free its room again.
 	PaidByTransfer money.Money
+	// PartsSpent is the spending that paid a part of one of this period's bills.
+	// It is in the budget's Spent already.
+	PartsSpent money.Money
 	// Committed is remaining money already claimed by recurring items expected
 	// this period but not yet posted, plus smoothed off-period set-asides.
 	Committed money.Money

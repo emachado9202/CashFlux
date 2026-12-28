@@ -212,6 +212,9 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 			v.issue("match posted recurring spending", matchErr)
 		}
 	}
+	if matchErr == nil && v.CommitmentError == nil && v.Committed.PartsSpent.IsPositive() {
+		postedRecurring, matchErr = postedRecurring.Add(v.Committed.PartsSpent)
+	}
 	scheduledRecurring := v.Committed.Required
 	if scheduledRecurring.Currency == "" {
 		scheduledRecurring = money.Zero(st.Spent.Currency)
