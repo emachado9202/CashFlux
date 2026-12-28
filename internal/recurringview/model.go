@@ -59,10 +59,14 @@ type Model struct {
 }
 
 // MonthlyExpenseTotal sums the positive magnitudes of known negative-flow
-// monthly facts. It is used for the subscription lens subtotal.
+// monthly facts, leaving out paused flows. It is used for the subscription lens
+// subtotal.
 func MonthlyExpenseTotal(flows []FlowFact) (int64, error) {
 	var total int64
 	for _, flow := range flows {
+		if !flow.Recurring.Active() {
+			continue
+		}
 		if !flow.MonthlyAvailable {
 			if flow.MonthlyError != nil {
 				return 0, fmt.Errorf("recurring %q monthly amount: %w", flow.Recurring.ID, flow.MonthlyError)
@@ -120,6 +124,9 @@ func SummarizeSegment(segment string, flows []FlowFact) (SegmentSummary, error) 
 	case "income":
 		var total int64
 		for _, f := range flows {
+			if !f.Recurring.Active() {
+				continue
+			}
 			if !f.MonthlyAvailable {
 				return SegmentSummary{Label: "Income"}, f.MonthlyError
 			}
@@ -136,6 +143,9 @@ func SummarizeSegment(segment string, flows []FlowFact) (SegmentSummary, error) 
 	default:
 		var net int64
 		for _, f := range flows {
+			if !f.Recurring.Active() {
+				continue
+			}
 			if !f.MonthlyAvailable {
 				return SegmentSummary{Label: "Net"}, f.MonthlyError
 			}
@@ -149,8 +159,10 @@ func SummarizeSegment(segment string, flows []FlowFact) (SegmentSummary, error) 
 		return SegmentSummary{Label: "Net", Monthly: net, Annual: a}, err
 	}
 }
+
 // occurrences the recurring surface has historically shown. Monthly totals
-// include paused flows; paused flows do not produce occurrences. Occurrences
+// and shares leave out paused flows, which produce no occurrences either; a
+// paused flow stays in Flows with its own monthly figure. Occurrences
 // include the cutoff date and retain the eight-per-flow safety cap.
 func Build(flows []domain.Recurring, now time.Time, base string, rates currency.Rates) Model {
 	if base == "" {
@@ -184,6 +196,13 @@ func Build(flows []domain.Recurring, now time.Time, base string, rates currency.
 		}
 		if err != nil {
 			fact.MonthlyError = fmt.Errorf("recurring %q monthly amount: %w", flow.ID, err)
+		}
+		if !flow.Active() {
+			// A paused flow keeps its own figure, but costs and brings nothing.
+			model.Flows = append(model.Flows, fact)
+			continue
+		}
+		if err != nil {
 			model.MonthlyAvailable = false
 			model.MonthlyError = errors.Join(model.MonthlyError, fact.MonthlyError)
 			if flow.Amount.Amount >= 0 {
@@ -220,6 +239,9 @@ func Build(flows []domain.Recurring, now time.Time, base string, rates currency.
 	}
 	for i := range model.Flows {
 		fact := &model.Flows[i]
+		if !fact.Recurring.Active() {
+			continue
+		}
 		if fact.MonthlyAmount >= 0 && model.IncomeShareAvailable && fact.MonthlyAvailable {
 			fact.ShareAvailable = true
 			if monthlyIn > 0 {

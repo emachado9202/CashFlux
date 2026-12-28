@@ -458,7 +458,7 @@ func bl6LateFeeRisk(in Input) []smart.Insight {
 		if !known || rate < lateFeeMinAPR {
 			continue
 		}
-		due := bills.NextDue(a.DueDayOfMonth, in.Now)
+		due := bills.FirstDue(a, in.Now)
 		days := dateutil.DaysBetween(in.Now, due)
 		if days < 0 || days > lateFeeWindowDays {
 			continue

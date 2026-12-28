@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/budgeting"
+	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/prefs"
@@ -123,4 +124,45 @@ func containsAny(value string, phrases ...string) bool {
 		}
 	}
 	return false
+}
+
+// A card or loan payment recorded as a transfer pays its bill: the row says so
+// and keeps the money out of what is free. A transfer to savings does not.
+func TestBudgetRowNamesBillsPaidByTransfer(t *testing.T) {
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, time.December, 20, 0, 0, 0, 0, time.UTC)
+	budget := domain.Budget{ID: "transport", CategoryID: "cat", Period: domain.PeriodMonthly, Limit: money.New(130_000, "USD")}
+	bill := domain.Recurring{ID: "car", Label: "Car payment", Amount: money.New(-62_000, "USD"), Cadence: domain.CadenceMonthly,
+		NextDue: time.Date(2026, time.December, 15, 0, 0, 0, 0, time.UTC), AccountID: "chk", CategoryID: "cat"}
+	accounts := []domain.Account{
+		{ID: "chk", Class: domain.ClassAsset, Type: domain.TypeChecking, Currency: "USD"},
+		{ID: "loan", Class: domain.ClassLiability, Type: domain.TypeLoan, Currency: "USD"},
+		{ID: "sav", Class: domain.ClassAsset, Type: domain.TypeSavings, Currency: "USD"},
+	}
+	tests := []struct {
+		name, to, category, desc, want string
+	}{
+		{"loan payment without a category", "loan", "", "Car payment", "$680.00 free; $620.00 in bills already paid"},
+		{"loan payment with a category", "loan", "cat", "Car payment", "$680.00 free; $620.00 in bills already paid"},
+		{"transfer to savings", "sav", "", "Transfer to savings", "$680.00 free after $620.00 in committed bills"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			view := budgeting.EvaluateViewBudget(budget, budgeting.ViewInput{
+				Transactions: []domain.Transaction{{ID: "pay", AccountID: "chk", TransferAccountID: tc.to, CategoryID: tc.category, Desc: tc.desc,
+					Date: time.Date(2026, time.December, 15, 0, 0, 0, 0, time.UTC), Amount: money.New(-62_000, "USD")}},
+				Recurring: []domain.Recurring{bill}, Accounts: accounts, Rates: currency.Rates{Base: "USD"}, Base: "USD",
+				Period: budgeting.ResolveViewPeriod(start, start.AddDate(0, 1, 0), now, time.Monday, time.Time{}),
+			})
+			if view.Error != nil || view.CommitmentError != nil {
+				t.Fatal(view.Error, view.CommitmentError)
+			}
+			f := render.New(t)
+			f.Render(budgetRecurringStatusLine(view.Status, fmtMoney(view.Status.FreeAfterCommitted)))
+			line := byTestID(f, "span", "budget-free-after-committed-transport")
+			if line == nil || line.Text() != tc.want {
+				t.Fatalf("bills line = %v, want %q", line, tc.want)
+			}
+		})
+	}
 }

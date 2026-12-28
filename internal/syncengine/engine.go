@@ -64,6 +64,10 @@ type StatusSnapshot struct {
 // server lost the history it had synced.
 const ServerHistoryLostQuestion = "The server lost its history. Upload everything from this device?"
 
+// WorkspaceDeletedMessage is what a device shows after the server copy of its
+// household was deleted, here or on another device.
+const WorkspaceDeletedMessage = "The server copy of this household was deleted. Everything on this device is still here. Turn off sync on this device to stop seeing this."
+
 // Transport abstracts the cashflux.v2.BlobSync RPC surface.
 type Transport interface {
 	AppendChanges(ctx context.Context, req backendrpc.AppendChangesRequest) (backendrpc.AppendChangesResponse, error)
@@ -659,6 +663,10 @@ func (e *Engine) recordFailureLocked(cursor WorkspaceCursor, err error) error {
 	if errors.Is(err, ErrServerHistoryLost) {
 		status.Message, status.HistoryLost = ServerHistoryLostQuestion, true
 	}
+	if isWorkspaceDeleted(err) {
+		// The server never takes this workspace back, so trying again is no use.
+		status.Message, status.NextRetryAt = WorkspaceDeletedMessage, time.Time{}
+	}
 	e.setStatus(status, true)
 	return err
 }
@@ -693,6 +701,12 @@ func classifySyncError(err error) syncstate.SyncPhase {
 	default:
 		return syncstate.PhaseError
 	}
+}
+
+// isWorkspaceDeleted recognizes the server's refusal of a workspace whose
+// server copy was deleted.
+func isWorkspaceDeleted(err error) bool {
+	return err != nil && (errors.Is(err, ErrWorkspaceDeleted) || strings.Contains(err.Error(), "workspace has been deleted"))
 }
 
 // isHeadMoved recognizes the server's refusal of a conditional append.

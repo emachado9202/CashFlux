@@ -77,7 +77,7 @@ func DeriveWithAccounts(rows []domain.Transaction, accounts []domain.Account, f 
 		categoryRows = txnfilter.ApplyWithLabels(rows, categoryScope, labels)
 	}
 	counts := PresetCounts(rows, f, labels, base, now)
-	view, err := txnview.SummarizeWithScope(visible, categoryRows, accounts, buildSplitScope(f), rates, base)
+	view, err := txnview.SummarizeWithScope(visible, categoryRows, rows, accounts, buildSplitScope(f), rates, base)
 	if err != nil {
 		return Derived{Rows: visible, Issues: issues, Presets: counts, View: txnview.View{Count: len(visible), Categories: []txnview.CategoryTotal{}}}, fmt.Errorf("derive transaction toolbar: %w", err)
 	}

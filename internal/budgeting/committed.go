@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/monstercameron/CashFlux/internal/currency"
 	"github.com/monstercameron/CashFlux/internal/dateutil"
@@ -33,10 +35,21 @@ type CommittedItem struct {
 // and smoothing accruals are converted into the budget's remaining currency;
 // missing rates and arithmetic overflow are returned as errors.
 func CommittedWithRates(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, remaining money.Money, start, end time.Time, rates currency.Rates) (CommittedResult, error) {
+	return CommittedWithAccounts(budget, recurrings, posted, nil, remaining, start, end, rates)
+}
+
+// CommittedWithAccounts is CommittedWithRates with the household's accounts, so
+// that a transfer into savings does not count as paying a bill of the same size
+// unless it is linked to that bill.
+func CommittedWithAccounts(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, accounts []domain.Account, remaining money.Money, start, end time.Time, rates currency.Rates) (CommittedResult, error) {
 	cur := remaining.Currency
-	var committedRaw int64
+	var committedRaw, paidByTransfer int64
 	var items []CommittedItem
 	claimed := make([]bool, len(posted))
+	accountByID := make(map[string]domain.Account, len(accounts))
+	for _, account := range accounts {
+		accountByID[account.ID] = account
+	}
 	convert := func(amount int64, from, id string) (int64, error) {
 		mag, err := money.Abs(amount)
 		if err != nil {
@@ -86,9 +99,13 @@ func CommittedWithRates(budget domain.Budget, recurrings []domain.Recurring, pos
 		if expected == 0 {
 			continue
 		}
-		postedCount, err := claimPostedMatchesWithRates(budget, posted, claimed, r, mag, expected, start, end, rates)
+		postedCount, transferPaid, err := claimPostedMatchesWithRates(budget, posted, claimed, accountByID, r, mag, expected, start, end, cur, rates)
 		if err != nil {
 			return CommittedResult{}, err
+		}
+		paidByTransfer, err = money.Add(paidByTransfer, transferPaid)
+		if err != nil {
+			return CommittedResult{}, fmt.Errorf("sum bills paid by transfer: %w", err)
 		}
 		notPosted := expected - postedCount
 		if notPosted <= 0 {
@@ -108,30 +125,44 @@ func CommittedWithRates(budget domain.Budget, recurrings []domain.Recurring, pos
 		}
 		items = append(items, CommittedItem{RecurringID: r.ID, Label: r.Label, Amount: money.New(amount, cur)})
 	}
-	rem := remaining.Amount
-	if rem <= 0 {
-		return CommittedResult{Required: money.New(committedRaw, cur), Committed: money.Zero(cur), Free: remaining, Items: items}, nil
+	// Transfers are not spending, so a bill paid by one is still in remaining.
+	rem, err := money.Sub(remaining.Amount, paidByTransfer)
+	if err != nil {
+		return CommittedResult{}, fmt.Errorf("deduct bills paid by transfer: %w", err)
 	}
-	committed := committedRaw
-	if committed > rem {
-		committed = rem
+	return splitCommitted(committedRaw, paidByTransfer, rem, cur, items), nil
+}
+
+// splitCommitted clips the required amount to what is left after the bills that
+// transfers paid.
+func splitCommitted(required, paidByTransfer, rem int64, cur string, items []CommittedItem) CommittedResult {
+	committed := max(min(required, rem), 0)
+	return CommittedResult{
+		Required:       money.New(required, cur),
+		PaidByTransfer: money.New(paidByTransfer, cur),
+		Committed:      money.New(committed, cur),
+		Free:           money.New(rem-committed, cur),
+		Items:          items,
 	}
-	return CommittedResult{Required: money.New(committedRaw, cur), Committed: money.New(committed, cur), Free: money.New(rem-committed, cur), Items: items}, nil
 }
 
 // CommittedResult splits a budget's remaining money into the part already
 // spoken-for by recurring commitments this period (Committed) and the part
-// genuinely free to spend (Free). Committed + Free always equals Remaining, so
-// the meter's committed segment and the "free" figure reconcile exactly.
+// genuinely free to spend (Free). Committed + PaidByTransfer + Free always equals
+// Remaining, so the meter and the "free" figure reconcile exactly.
 type CommittedResult struct {
 	// Required is the full outstanding amount, before clipping to available
 	// funds for the meter. Remaining minus Required can reveal a shortfall.
 	Required money.Money
+	// PaidByTransfer is what transfers paid of this period's bills, such as a
+	// loan payment from checking. A transfer is not spending, so this stays
+	// deducted: paying the bill must not free its room again.
+	PaidByTransfer money.Money
 	// Committed is remaining money already claimed by recurring items expected
 	// this period but not yet posted, plus smoothed off-period set-asides.
 	Committed money.Money
-	// Free is Remaining minus Committed (never below zero unless Remaining is
-	// itself negative, i.e. the budget is already over).
+	// Free is Remaining minus PaidByTransfer and Committed (below zero only when
+	// Remaining minus PaidByTransfer already is).
 	Free money.Money
 	// Items enumerates each commitment for the explainer caption.
 	Items []CommittedItem
@@ -174,7 +205,7 @@ func abs64(v int64) int64 {
 func Committed(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, remaining money.Money, start, end time.Time) CommittedResult {
 	cur := remaining.Currency
 
-	var committedRaw int64
+	var committedRaw, paidByTransfer int64
 	var items []CommittedItem
 	claimed := make([]bool, len(posted))
 	for _, r := range recurrings {
@@ -206,7 +237,8 @@ func Committed(budget domain.Budget, recurrings []domain.Recurring, posted []dom
 		if expected == 0 {
 			continue
 		}
-		postedCount, _ := claimPostedMatchesWithRates(budget, posted, claimed, r, mag, expected, start, end, currency.Rates{Base: r.Amount.Currency})
+		postedCount, transferPaid, _ := claimPostedMatchesWithRates(budget, posted, claimed, nil, r, mag, expected, start, end, cur, currency.Rates{Base: r.Amount.Currency})
+		paidByTransfer += transferPaid
 		notPosted := expected - postedCount
 		if notPosted <= 0 {
 			continue
@@ -219,24 +251,7 @@ func Committed(budget domain.Budget, recurrings []domain.Recurring, posted []dom
 		})
 	}
 
-	rem := remaining.Amount
-	if rem <= 0 {
-		// Budget met or over: nothing is "free to commit"; carry remaining as free.
-		return CommittedResult{
-			Committed: money.Zero(cur),
-			Free:      remaining,
-			Items:     items,
-		}
-	}
-	committed := committedRaw
-	if committed > rem {
-		committed = rem
-	}
-	return CommittedResult{
-		Committed: money.New(committed, cur),
-		Free:      money.New(rem-committed, cur),
-		Items:     items,
-	}
+	return splitCommitted(committedRaw, paidByTransfer, remaining.Amount-paidByTransfer, cur, items)
 }
 
 // countPostedMatches counts posted expense transactions in [start, end) that plausibly
@@ -252,18 +267,32 @@ func countPostedMatchesWithRates(budget domain.Budget, posted []domain.Transacti
 	return len(contributions), err
 }
 
+// postedMatch is one posted transaction that may have paid a bill.
+type postedMatch struct {
+	index      int
+	isTransfer bool
+	amount     money.Money
+}
+
 // claimPostedMatchesWithRates matches at most limit unclaimed posted
 // transactions to recurring schedule r, preferring description/label matches
-// before falling back to same-category-and-amount matches (#138). Each matched
-// transaction index is marked claimed so one posting never clears two bills.
-func claimPostedMatchesWithRates(budget domain.Budget, posted []domain.Transaction, claimed []bool, r domain.Recurring, mag int64, limit int, start, end time.Time, rates currency.Rates) (int, error) {
+// before falling back to same-category-and-amount matches (#138). Outgoing
+// transfer legs (e.g. checking → auto loan payments) also settle matching bills
+// when their amount is within tolerance, they satisfy account/destination rules,
+// and they explicitly or strictly identify the bill; their converted total is
+// returned in transferPaid so the budget keeps that money deducted from Free.
+// Each matched transaction index is marked claimed so one posting never clears
+// two bills.
+func claimPostedMatchesWithRates(budget domain.Budget, posted []domain.Transaction, claimed []bool, accounts map[string]domain.Account, r domain.Recurring, mag int64, limit int, start, end time.Time, targetCurrency string, rates currency.Rates) (int, int64, error) {
 	if limit <= 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 	tol := amountTolerance(mag)
-	labelNorm := strings.ToLower(strings.TrimSpace(r.Label))
-	var labelMatches []int
-	var amountMatches []int
+	labelNorm := normalizeBillText(r.Label)
+	var expenseLabelMatches []postedMatch
+	var transferLabelMatches []postedMatch
+	var expenseAmountMatches []postedMatch
+	var transferAmountMatches []postedMatch
 	for i, t := range posted {
 		if i < len(claimed) && claimed[i] {
 			continue
@@ -271,9 +300,30 @@ func claimPostedMatchesWithRates(budget domain.Budget, posted []domain.Transacti
 		if !dateutil.InRange(t.Date, start, end) {
 			continue
 		}
+		if t.IsTransfer() {
+			matched, byLabel := transferMatchesRecurring(budget, r, t, accounts, labelNorm)
+			if !matched {
+				continue
+			}
+			full, err := t.Amount.AbsChecked()
+			if err != nil {
+				return 0, 0, err
+			}
+			// Without a rate nobody can say that the transfer paid this bill.
+			if within, err := withinBillTolerance(r, full, mag, tol, rates); err != nil || !within {
+				continue
+			}
+			m := postedMatch{index: i, isTransfer: true, amount: full}
+			if byLabel {
+				transferLabelMatches = append(transferLabelMatches, m)
+			} else {
+				transferAmountMatches = append(transferAmountMatches, m)
+			}
+			continue
+		}
 		_, ok, err := ContributionChecked(budget, t, nil)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if !ok {
 			continue
@@ -281,44 +331,157 @@ func claimPostedMatchesWithRates(budget domain.Budget, posted []domain.Transacti
 		candidate := domain.Budget{CategoryID: r.CategoryID, Direction: budget.Direction}
 		full, ok, err := ContributionChecked(candidate, t, nil)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		if !ok {
 			continue
 		}
-		converted, err := rates.Convert(full, r.Amount.Currency)
+		within, err := withinBillTolerance(r, full, mag, tol, rates)
 		if err != nil {
-			return 0, fmt.Errorf("match recurring %q contribution: %w", r.ID, err)
+			return 0, 0, err
 		}
-		delta, err := money.Sub(converted.Amount, mag)
-		if err != nil {
-			return 0, err
-		}
-		difference, err := money.Abs(delta)
-		if err != nil {
-			return 0, err
-		}
-		if difference > tol {
+		if !within {
 			continue
 		}
-		descNorm := strings.ToLower(strings.TrimSpace(t.Note))
-		if labelNorm != "" && descNorm != "" && (strings.Contains(descNorm, labelNorm) || strings.Contains(labelNorm, descNorm)) {
-			labelMatches = append(labelMatches, i)
+		m := postedMatch{index: i}
+		if matchesBillLabel(labelNorm, t) {
+			expenseLabelMatches = append(expenseLabelMatches, m)
 		} else {
-			amountMatches = append(amountMatches, i)
+			expenseAmountMatches = append(expenseAmountMatches, m)
 		}
 	}
+	candidates := make([]postedMatch, 0, len(expenseLabelMatches)+len(transferLabelMatches)+len(expenseAmountMatches)+len(transferAmountMatches))
+	candidates = append(candidates, expenseLabelMatches...)
+	candidates = append(candidates, transferLabelMatches...)
+	candidates = append(candidates, expenseAmountMatches...)
+	candidates = append(candidates, transferAmountMatches...)
 	count := 0
-	for _, idx := range append(labelMatches, amountMatches...) {
+	var transferPaid int64
+	for _, m := range candidates {
 		if count >= limit {
 			break
 		}
-		if idx < len(claimed) {
-			claimed[idx] = true
+		if m.isTransfer {
+			converted, err := rates.Convert(m.amount, targetCurrency)
+			if err != nil {
+				return 0, 0, fmt.Errorf("convert transfer-paid recurring %q to %s: %w", r.ID, targetCurrency, err)
+			}
+			transferPaid, err = money.Add(transferPaid, converted.Amount)
+			if err != nil {
+				return 0, 0, fmt.Errorf("sum transfer-paid recurring %q: %w", r.ID, err)
+			}
+		}
+		if m.index < len(claimed) {
+			claimed[m.index] = true
 		}
 		count++
 	}
-	return count, nil
+	return count, transferPaid, nil
+}
+
+// withinBillTolerance reports whether a posted payment is about as large as the
+// bill, compared in the bill's currency.
+func withinBillTolerance(r domain.Recurring, full money.Money, mag, tol int64, rates currency.Rates) (bool, error) {
+	converted, err := rates.Convert(full, r.Amount.Currency)
+	if err != nil {
+		return false, fmt.Errorf("match recurring %q contribution: %w", r.ID, err)
+	}
+	delta, err := money.Sub(converted.Amount, mag)
+	if err != nil {
+		return false, err
+	}
+	difference, err := money.Abs(delta)
+	if err != nil {
+		return false, err
+	}
+	return difference <= tol, nil
+}
+
+// normalizeBillText lowers the case and collapses the spaces of a bill's name.
+func normalizeBillText(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
+}
+
+// containsWholePhrase reports whether haystack contains needle as a complete
+// phrase on word boundaries, never matching a short transaction text against a
+// longer bill label in reverse.
+func containsWholePhrase(haystack, needle string) bool {
+	if needle == "" || len(haystack) < len(needle) {
+		return false
+	}
+	isWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	startRune, _ := utf8.DecodeRuneInString(needle)
+	endRune, _ := utf8.DecodeLastRuneInString(needle)
+	needLeft := isWord(startRune)
+	needRight := isWord(endRune)
+	for off := 0; off <= len(haystack)-len(needle); {
+		idx := strings.Index(haystack[off:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		leftOK := !needLeft || pos == 0
+		if !leftOK {
+			prev, _ := utf8.DecodeLastRuneInString(haystack[:pos])
+			leftOK = !isWord(prev)
+		}
+		end := pos + len(needle)
+		rightOK := !needRight || end == len(haystack)
+		if !rightOK {
+			next, _ := utf8.DecodeRuneInString(haystack[end:])
+			rightOK = !isWord(next)
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(haystack[pos:])
+		off = pos + size
+	}
+	return false
+}
+
+// matchesBillLabel reports whether a posted transaction names the bill.
+func matchesBillLabel(labelNorm string, t domain.Transaction) bool {
+	if labelNorm == "" {
+		return false
+	}
+	for _, field := range []string{t.Note, t.Desc, t.Payee} {
+		if containsWholePhrase(normalizeBillText(field), labelNorm) {
+			return true
+		}
+	}
+	return false
+}
+
+// transferMatchesRecurring reports whether an outgoing transfer can have paid
+// the bill, and whether it names the bill. A transfer to an account that is not
+// a debt pays a bill only when its category or bill link says so.
+func transferMatchesRecurring(budget domain.Budget, r domain.Recurring, t domain.Transaction, accounts map[string]domain.Account, labelNorm string) (matched, byLabel bool) {
+	if !t.IsTransfer() || !t.Amount.IsNegative() || !t.CountsInReports() {
+		return false, false
+	}
+	if !ownsTransactionScope(budget, t) {
+		return false, false
+	}
+	if r.AccountID != "" && t.AccountID != r.AccountID && t.TransferAccountID != r.AccountID && t.BillAccountID != r.AccountID {
+		return false, false
+	}
+	if t.BillAccountID != "" && t.BillAccountID != t.TransferAccountID && t.BillAccountID != r.AccountID {
+		return false, false
+	}
+	labelMatch := matchesBillLabel(labelNorm, t)
+	explicitCategory := r.CategoryID != "" && t.CategoryID == r.CategoryID
+	explicitBillLink := t.BillAccountID != "" && ((r.AccountID != "" && t.BillAccountID == r.AccountID) || (t.BillAccountID == t.TransferAccountID && labelMatch))
+	if dest, ok := accounts[t.TransferAccountID]; ok && !dest.IsLiability() && !explicitCategory && !explicitBillLink {
+		return false, false
+	}
+	if labelMatch {
+		return true, true
+	}
+	if explicitCategory || explicitBillLink {
+		return true, false
+	}
+	return false, false
 }
 
 func postedContributions(budget domain.Budget, posted []domain.Transaction, r domain.Recurring, mag int64, start, end time.Time, rates currency.Rates) ([]money.Money, error) {
@@ -345,19 +508,11 @@ func postedContributions(budget domain.Budget, posted []domain.Transaction, r do
 		if !ok {
 			continue
 		}
-		converted, err := rates.Convert(full, r.Amount.Currency)
-		if err != nil {
-			return nil, fmt.Errorf("match recurring %q contribution: %w", r.ID, err)
-		}
-		delta, err := money.Sub(converted.Amount, mag)
+		within, err := withinBillTolerance(r, full, mag, tol, rates)
 		if err != nil {
 			return nil, err
 		}
-		difference, err := money.Abs(delta)
-		if err != nil {
-			return nil, err
-		}
-		if difference <= tol {
+		if within {
 			out = append(out, amount)
 		}
 	}

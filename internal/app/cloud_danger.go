@@ -7,11 +7,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/monstercameron/CashFlux/internal/backendrpc"
 	"github.com/monstercameron/CashFlux/internal/prefs"
+	"github.com/monstercameron/CashFlux/internal/rpcprotocol"
 	uiw "github.com/monstercameron/CashFlux/internal/ui"
 	"github.com/monstercameron/CashFlux/internal/ui/tw"
 	"github.com/monstercameron/CashFlux/internal/uistate"
@@ -24,6 +26,7 @@ type cloudDangerProps struct {
 	Household, Server string
 	OnPause           func(func(error))
 	OnDelete          func(func(error)) // injected by the container; never a transport call in the view
+	Member            bool              // the household is shared by someone else, who alone can delete its copy
 }
 
 type cloudDangerRequest struct {
@@ -35,6 +38,10 @@ func cloudDangerView(p cloudDangerProps) uic.Node {
 	request := uic.UseState(cloudDangerRequest{})
 	open := func(mode string, run func(func(error))) {
 		request.Set(cloudDangerRequest{Mode: mode, Household: p.Household, Server: p.Server, Run: run})
+	}
+	deleteDesc := "cloud1.deleteDesc"
+	if p.Member {
+		deleteDesc = "cloud1.deleteOwnerOnly"
 	}
 	r := request.Get()
 	return uiw.Card(uiw.CardProps{
@@ -53,9 +60,9 @@ func cloudDangerView(p cloudDangerProps) uic.Node {
 				}),
 				uiw.SettingRow(uiw.SettingRowProps{
 					Title:       uistate.T("cloud1.delete"),
-					Description: uistate.T("cloud1.deleteDesc"),
+					Description: uistate.T(deleteDesc),
 					Danger:      true,
-					Action:      uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("cloud1.delete"), TestID: "cloud-delete-server", Kind: cloudActionDanger, OnClick: func() { open("delete", p.OnDelete) }, Disabled: p.OnDelete == nil}),
+					Action:      uic.CreateElement(cloudAction, cloudActionProps{Label: uistate.T("cloud1.delete"), TestID: "cloud-delete-server", Kind: cloudActionDanger, OnClick: func() { open("delete", p.OnDelete) }, Disabled: p.OnDelete == nil || p.Member}),
 				}),
 			),
 			P(css.Class(tw.FontXS, tw.TextDim), uistate.T("cloud1.eraseHint")),
@@ -122,13 +129,39 @@ func cloudDangerConfirm(p cloudDangerConfirmProps) uic.Node {
 	})
 }
 
-// cloudDeleteCopy stops this device durably before issuing the existing deletion
-// RPC. A mutex waits out its in-flight snapshot push; the scope is captured here
+// deleteCloudCopyRPC removes the v2 BlobSync workspace copy first, then removes
+// the legacy v1 workspace copy. Only Unimplemented on the v2 call (an older
+// server without BlobSync) falls back to v1-only; every other error fails
+// without claiming the cloud copy was deleted.
+func deleteCloudCopyRPC(
+	ctx context.Context,
+	workspaceID, deviceID string,
+	invoke func(ctx context.Context, method string, req any, resp any) error,
+) error {
+	var v2Out backendrpc.BlobSyncDeleteWorkspaceResponse
+	if err := invoke(ctx, backendrpc.MethodBlobSyncDelete, backendrpc.BlobSyncDeleteWorkspaceRequest{Workspace: workspaceID}, &v2Out); err != nil && !rpcprotocol.IsCode(err, "Unimplemented") {
+		return fmt.Errorf("delete v2 cloud workspace: %w", err)
+	}
+	var v1Out backendrpc.DeleteWorkspaceResponse
+	if err := invoke(ctx, backendrpc.MethodSyncDeleteWorkspace, backendrpc.DeleteWorkspaceRequest{ID: workspaceID, DeviceID: deviceID}, &v1Out); err != nil {
+		return fmt.Errorf("delete legacy cloud workspace: %w", err)
+	}
+	return nil
+}
+
+// cloudDeleteCopy stops this device durably before issuing the deletion RPCs.
+// A mutex waits out its in-flight snapshot push; the scope is captured here
 // and never read from a different workspace after the asynchronous pause.
 func cloudDeleteCopy(pr prefs.Prefs, workspaceID string, pause func(func(error)), done func(error)) {
 	owner := signedInUserID()
 	if activeWorkspaceID() != workspaceID {
 		done(errors.New("the active household changed"))
+		return
+	}
+	if activeWorkspaceIsMemberShared() {
+		// The copy belongs to the person who shared it. A request from here
+		// would address this account's own storage and report a false success.
+		done(errors.New("only the owner can delete the server copy"))
 		return
 	}
 	pause(func(err error) {
@@ -145,8 +178,9 @@ func cloudDeleteCopy(pr prefs.Prefs, workspaceID string, pause func(func(error))
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			var out backendrpc.DeleteWorkspaceResponse
-			err := invokeAuthed(ctx, pr, backendrpc.MethodSyncDeleteWorkspace, backendrpc.DeleteWorkspaceRequest{ID: workspaceID, DeviceID: syncDeviceID()}, &out)
+			err := deleteCloudCopyRPC(ctx, workspaceID, syncDeviceID(), func(c context.Context, method string, req any, resp any) error {
+				return invokeAuthed(c, pr, method, req, resp)
+			})
 			if err != nil {
 				logSyncError("delete cloud workspace failed", err)
 			} else {

@@ -265,6 +265,7 @@ func calculateBudgetFutureTotals(app *appstate.App, member string, w period.Wind
 		Transactions: transactions,
 		Categories:   categories,
 		Recurring:    app.Recurring(),
+		Accounts:     app.Accounts(),
 		Rates:        rates,
 		Base:         base,
 		PoolRollover: p.BudgetRolloverLeftover,

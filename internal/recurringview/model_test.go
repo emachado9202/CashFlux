@@ -24,14 +24,17 @@ func TestBuildMonthlyFactsConvertBeforeCheckedAggregation(t *testing.T) {
 	model := Build(flows, now, "USD", currency.Rates{
 		Base: "USD", Rates: map[string]float64{"EUR": 1.5},
 	})
-	if !model.MonthlyAvailable || model.MonthlyIn != 12000 || model.MonthlyOut != 1500 || model.MonthlyNet != 10500 {
+	if !model.MonthlyAvailable || model.MonthlyIn != 10000 || model.MonthlyOut != 1500 || model.MonthlyNet != 8500 {
 		t.Fatalf("monthly summary = %+v", model)
 	}
 	if len(model.Flows) != 3 || model.Flows[1].Recurring.ID != "yearly-euro" || model.Flows[1].MonthlyAmount != -1500 {
 		t.Fatalf("base converted flow facts = %+v", model.Flows)
 	}
-	if got := model.Flows[2]; !got.MonthlyAvailable || got.MonthlyAmount != 2000 {
-		t.Fatalf("paused flow should remain in monthly roster totals: %+v", got)
+	if got := model.Flows[2]; !got.MonthlyAvailable || got.MonthlyAmount != 2000 || got.ShareAvailable {
+		t.Fatalf("paused flow should keep its own figure without a share: %+v", got)
+	}
+	if income, err := SummarizeSegment("income", model.Flows); err != nil || income.Monthly != 10000 {
+		t.Fatalf("income segment = %+v, %v; want 10000 without the paused flow", income, err)
 	}
 	if len(model.Occurrences) != 0 {
 		t.Fatalf("all monthly flows are due after the next-30-day window: %+v", model.Occurrences)
@@ -144,5 +147,21 @@ func TestMonthlyExpenseTotalAndAnnualizeAreChecked(t *testing.T) {
 	}
 	if _, err := AnnualizeMonthly(math.MaxInt64); err == nil {
 		t.Fatal("annualization overflow was hidden")
+	}
+}
+
+// A paused flow without an exchange rate must not hide the totals of the others.
+func TestPausedFlowWithoutRateLeavesTotalsAvailable(t *testing.T) {
+	model := Build([]domain.Recurring{
+		{ID: "rent", Amount: money.New(-10000, "USD"), Cadence: domain.CadenceMonthly},
+		{ID: "paused", Amount: money.New(-3000, "EUR"), Cadence: domain.CadenceMonthly, Paused: true},
+	}, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), "USD", currency.Rates{Base: "USD"})
+	if !model.MonthlyAvailable || model.MonthlyOut != 10000 {
+		t.Fatalf("totals = %+v", model)
+	}
+	for _, segment := range []string{"bills", "subs", "all"} {
+		if _, err := SummarizeSegment(segment, model.Flows); err != nil {
+			t.Fatalf("%s: %v", segment, err)
+		}
 	}
 }

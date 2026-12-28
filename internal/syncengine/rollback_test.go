@@ -218,3 +218,62 @@ func TestUploadAfterLostHistoryHoldsWhatOnlyTheServerHas(t *testing.T) {
 		t.Fatalf("B's edit was not uploaded: %q", acc.Name)
 	}
 }
+
+// deletedTransport answers as the server does once a workspace's copy was deleted.
+type deletedTransport struct {
+	*memBlobSyncServer
+	deleted bool
+}
+
+func (d *deletedTransport) refusal() error {
+	if d.deleted {
+		return errors.New("rpc error: code = FailedPrecondition desc = workspace has been deleted")
+	}
+	return nil
+}
+
+func (d *deletedTransport) ListChanges(ctx context.Context, req backendrpc.ListChangesRequest) (backendrpc.ListChangesResponse, error) {
+	if err := d.refusal(); err != nil {
+		return backendrpc.ListChangesResponse{}, err
+	}
+	return d.memBlobSyncServer.ListChanges(ctx, req)
+}
+
+func (d *deletedTransport) AppendChanges(ctx context.Context, req backendrpc.AppendChangesRequest) (backendrpc.AppendChangesResponse, error) {
+	if err := d.refusal(); err != nil {
+		return backendrpc.AppendChangesResponse{}, err
+	}
+	return d.memBlobSyncServer.AppendChanges(ctx, req)
+}
+
+// Another device deleted the server copy: this one keeps its data and its
+// unsent work, sends nothing, explains itself and does not try again.
+func TestDeletedServerCopyLeavesTheOtherDeviceItsData(t *testing.T) {
+	server := &deletedTransport{memBlobSyncServer: newMemBlobSyncServer()}
+	b := newDevice(t, server, "b")
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-sent", "Sent") })
+	b.sync()
+	b.edit(func(db *store.SQLiteStore) error { return addCategory(db, "cat-unsent", "Not sent yet") })
+	before, err := b.local.Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := len(b.state.outbox)
+	appends := server.appends
+	server.deleted = true
+	for i := 0; i < 2; i++ {
+		if err := b.engine.SyncOnce(context.Background()); err == nil {
+			t.Fatal("sync reported success for a deleted server copy")
+		}
+	}
+	after, err := b.local.Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) || len(b.state.outbox) < pending || server.appends != appends {
+		t.Fatalf("records %d -> %d, queue %d -> %d, appends %d -> %d", len(before), len(after), pending, len(b.state.outbox), appends, server.appends)
+	}
+	if st := b.engine.Status(); st.Message != WorkspaceDeletedMessage || !st.NextRetryAt.IsZero() {
+		t.Fatalf("status = %+v, want the plain message and no retry", st)
+	}
+}

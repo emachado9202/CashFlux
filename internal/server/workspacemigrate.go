@@ -118,7 +118,18 @@ var (
 	// data — silently, with the migration reported as successful. Both sides are
 	// therefore locked, which closes the window rather than narrowing it.
 	ErrMigrationTargetUnlocked = errors.New("server migrate: both accounts must be suspended for the duration")
+	// ErrMigrationSealedUnsupported refuses plaintext replace or merge when either
+	// side contains end-to-end encrypted BlobSync rows.
+	ErrMigrationSealedUnsupported = errors.New("server migrate: sealed workspaces cannot be replaced, merged or rolled back on the server")
+	// ErrMigrationSharedUnsupported refuses to transfer a workspace whose members,
+	// key wraps or bank connections are bound to the current owner. Re-owning the
+	// rows would leave members without a readable key and banks without an owner.
+	ErrMigrationSharedUnsupported = errors.New("server migrate: remove the workspace's members and bank connections before it changes owner")
 )
+
+// sealedWorkspaceTables hold the rows of the BlobSync protocol, keyed by
+// (user_id, workspace_id).
+var sealedWorkspaceTables = []string{"change_log", "ws_head", "ws_snapshot", "keyring"}
 
 // PreviewMigration assembles the before picture without changing anything.
 func (s *Store) PreviewMigration(mode MigrationMode, sourceUserID, targetUserID, workspaceID string) (MigrationPreview, error) {
@@ -162,6 +173,16 @@ func (s *Store) PreviewMigration(mode MigrationMode, sourceUserID, targetUserID,
 	} else {
 		out.SourceBlobs = n
 	}
+	sealedBytes, sealedHead, hasSealed, err := s.sealedWorkspaceStats(sourceUserID, workspaceID)
+	if err != nil {
+		return MigrationPreview{}, err
+	}
+	if hasSealed {
+		out.SourceBytes += sealedBytes
+		if sealedHead > out.SourceVersion {
+			out.SourceVersion = sealedHead
+		}
+	}
 
 	switch mode {
 	case MigrateTransfer:
@@ -179,7 +200,14 @@ func (s *Store) PreviewMigration(mode MigrationMode, sourceUserID, targetUserID,
 					"the target already has a workspace named %q (%s) — after the transfer it will have two", t.Name, t.ID))
 			}
 		}
-		if out.SourceBytes == 0 {
+		var bound bool
+		if err := s.db.QueryRow(ownerBoundDataExists, sourceUserID, workspaceID).Scan(&bound); err != nil {
+			return MigrationPreview{}, fmt.Errorf("server store: check sharing: %w", err)
+		}
+		if bound {
+			return blockPreview(out, ErrMigrationSharedUnsupported.Error()), nil
+		}
+		if out.SourceBytes == 0 && !hasSealed {
 			out.Warnings = append(out.Warnings, "the source workspace has no snapshot yet — this transfers an empty workspace")
 		}
 	case MigrateReplace:
@@ -243,6 +271,11 @@ func (s *Store) PreviewReplace(sourceUserID, sourceWorkspaceID, targetUserID, ta
 	if out.TargetBlobs, err = s.countWorkspaceBlobs(out.TargetUserID, out.TargetWorkspac); err != nil {
 		return MigrationPreview{}, err
 	}
+	if sealed, err := s.anySealedWorkspace(out.SourceUserID, out.WorkspaceID, out.TargetUserID, out.TargetWorkspac); err != nil {
+		return MigrationPreview{}, err
+	} else if sealed {
+		return blockPreview(out, ErrMigrationSealedUnsupported.Error()), nil
+	}
 	if out.SourceBytes == 0 {
 		return blockPreview(out, "the source workspace has no snapshot — replacing with nothing would erase the target"), nil
 	}
@@ -300,6 +333,75 @@ func (s *Store) countWorkspaceBlobs(userID, workspaceID string) (int, error) {
 		return 0, fmt.Errorf("server store: count workspace blobs: %w", err)
 	}
 	return n, nil
+}
+
+// sealedWorkspaceStats sizes a workspace's BlobSync rows for a preview.
+func (s *Store) sealedWorkspaceStats(userID, workspaceID string) (bytes int, head int64, hasSealed bool, err error) {
+	var snapBytes, logBytes, keyBytes int
+	if err = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(blob)), 0) FROM ws_snapshot WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&snapBytes); err != nil {
+		return 0, 0, false, fmt.Errorf("server store: sealed snapshot stats: %w", err)
+	}
+	if err = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(blob)), 0) FROM change_log WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&logBytes); err != nil {
+		return 0, 0, false, fmt.Errorf("server store: sealed change_log stats: %w", err)
+	}
+	if err = s.db.QueryRow(`SELECT COALESCE(SUM(LENGTH(blob)), 0) FROM keyring WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&keyBytes); err != nil {
+		return 0, 0, false, fmt.Errorf("server store: sealed keyring stats: %w", err)
+	}
+	err = s.db.QueryRow(`SELECT COALESCE(MAX(next_seq), 0) FROM ws_head WHERE user_id = ? AND workspace_id = ?`, userID, workspaceID).Scan(&head)
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("server store: sealed ws_head stats: %w", err)
+	}
+	if head > 0 {
+		head-- // next_seq is 1 past the last committed seq
+	}
+	bytes = snapBytes + logBytes + keyBytes
+	if err = s.db.QueryRow(sealedDataExists, userID, workspaceID).Scan(&hasSealed); err != nil {
+		return 0, 0, false, fmt.Errorf("server store: sealed workspace check: %w", err)
+	}
+	return bytes, head, hasSealed, nil
+}
+
+// sealedDataExists is true for a workspace that holds, or ever held, BlobSync
+// data. Schema v24 gave every older workspace an empty ws_head row, so a head
+// alone proves nothing: it counts once it has records or a tombstone.
+const sealedDataExists = `SELECT
+  EXISTS(SELECT 1 FROM change_log WHERE user_id = ?1 AND workspace_id = ?2)
+  OR EXISTS(SELECT 1 FROM ws_snapshot WHERE user_id = ?1 AND workspace_id = ?2)
+  OR EXISTS(SELECT 1 FROM keyring WHERE user_id = ?1 AND workspace_id = ?2)
+  OR EXISTS(SELECT 1 FROM ws_head WHERE user_id = ?1 AND workspace_id = ?2
+            AND (next_seq > 1 OR had_records = 1 OR deleted_at <> ''))`
+
+func hasSealedWorkspaceTx(tx *sql.Tx, userID, workspaceID string) (bool, error) {
+	var sealed bool
+	if err := tx.QueryRow(sealedDataExists, userID, workspaceID).Scan(&sealed); err != nil {
+		return false, fmt.Errorf("server migrate: check sealed workspace: %w", err)
+	}
+	return sealed, nil
+}
+
+// ownerBoundDataExists is true for a workspace that is shared, has an open
+// invite or has a bank connection that was not removed.
+const ownerBoundDataExists = `SELECT
+  EXISTS(SELECT 1 FROM workspace_members WHERE owner_user_id = ?1 AND workspace_id = ?2)
+  OR EXISTS(SELECT 1 FROM workspace_key_wraps WHERE owner_user_id = ?1 AND workspace_id = ?2)
+  OR EXISTS(SELECT 1 FROM workspace_invites WHERE owner_user_id = ?1 AND workspace_id = ?2
+            AND revoked_at IS NULL AND completed_at IS NULL)
+  OR EXISTS(SELECT 1 FROM bank_enrollments WHERE owner_user_id = ?1 AND workspace_id = ?2
+            AND status <> 'removed')`
+
+// anySealedWorkspace reports whether either side of a replace or merge holds
+// BlobSync data.
+func (s *Store) anySealedWorkspace(sourceUserID, sourceWorkspaceID, targetUserID, targetWorkspaceID string) (bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("server migrate: check sealed begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	srcSealed, err := hasSealedWorkspaceTx(tx, sourceUserID, sourceWorkspaceID)
+	if err != nil || srcSealed {
+		return srcSealed, err
+	}
+	return hasSealedWorkspaceTx(tx, targetUserID, targetWorkspaceID)
 }
 
 // TransferWorkspace moves ownership of one workspace to another account, in a
@@ -387,6 +489,26 @@ func (s *Store) transferWorkspace(sourceUserID, targetUserID, workspaceID string
 	if clash > 0 {
 		return MigrationResult{}, ErrMigrationTargetExists
 	}
+	if targetSealed, err := hasSealedWorkspaceTx(tx, targetUserID, workspaceID); err != nil {
+		return MigrationResult{}, err
+	} else if targetSealed {
+		return MigrationResult{}, ErrMigrationTargetExists
+	}
+	var bound bool
+	if err := tx.QueryRow(ownerBoundDataExists, sourceUserID, workspaceID).Scan(&bound); err != nil {
+		return MigrationResult{}, fmt.Errorf("server migrate: check sharing: %w", err)
+	}
+	if bound {
+		return MigrationResult{}, ErrMigrationSharedUnsupported
+	}
+	// An empty head of the target would collide with the one that moves in, and
+	// the old owner's devices must not hear about a workspace they no longer own.
+	if _, err := tx.Exec(`DELETE FROM ws_head WHERE user_id = ? AND workspace_id = ?`, targetUserID, workspaceID); err != nil {
+		return MigrationResult{}, fmt.Errorf("server migrate: clear target head: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM push_subscriptions WHERE owner_user_id = ? AND workspace_id = ?`, sourceUserID, workspaceID); err != nil {
+		return MigrationResult{}, fmt.Errorf("server migrate: end notifications: %w", err)
+	}
 	res, err := tx.Exec(`UPDATE workspaces SET user_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
 		targetUserID, formatTime(now.UTC()), workspaceID, sourceUserID)
 	if err != nil {
@@ -399,9 +521,11 @@ func (s *Store) transferWorkspace(sourceUserID, targetUserID, workspaceID string
 	if affected == 0 {
 		return MigrationResult{}, ErrMigrationSourceMissing
 	}
-	// The workspace's data has to follow it. Same transaction as the line above,
-	// so ownership can never end up split between two accounts.
-	for _, table := range []string{"snapshots", "snapshot_history", "workspace_blobs"} {
+	// The workspace's data (including sealed BlobSync rows) has to follow it.
+	// Same transaction as the line above, so ownership can never end up split
+	// between two accounts.
+	tables := append([]string{"snapshots", "snapshot_history", "workspace_blobs"}, sealedWorkspaceTables...)
+	for _, table := range tables {
 		if _, err := tx.Exec(
 			`UPDATE `+table+` SET user_id = ? WHERE user_id = ? AND workspace_id = ?`,
 			targetUserID, sourceUserID, workspaceID); err != nil {
@@ -455,6 +579,16 @@ func (s *Store) replaceWorkspaceSnapshot(sourceUserID, sourceWorkspaceID, target
 		if err := requireBothSuspendedTx(tx, sourceUserID, targetUserID); err != nil {
 			return MigrationResult{}, err
 		}
+	}
+	if srcSealed, err := hasSealedWorkspaceTx(tx, sourceUserID, sourceWorkspaceID); err != nil {
+		return MigrationResult{}, err
+	} else if srcSealed {
+		return MigrationResult{}, ErrMigrationSealedUnsupported
+	}
+	if tgtSealed, err := hasSealedWorkspaceTx(tx, targetUserID, targetWorkspaceID); err != nil {
+		return MigrationResult{}, err
+	} else if tgtSealed {
+		return MigrationResult{}, ErrMigrationSealedUnsupported
 	}
 	var sourceDataset []byte
 	err = tx.QueryRow(`SELECT dataset_json FROM snapshots WHERE user_id = ? AND workspace_id = ?`,
@@ -580,6 +714,11 @@ func (s *Store) rollbackWorkspaceSnapshot(userID, workspaceID string, version in
 		if err := check(tx, dbOwnerID); err != nil {
 			return MigrationResult{}, err
 		}
+	}
+	if sealed, err := hasSealedWorkspaceTx(tx, dbOwnerID, workspaceID); err != nil {
+		return MigrationResult{}, err
+	} else if sealed {
+		return MigrationResult{}, ErrMigrationSealedUnsupported
 	}
 
 	var restore []byte

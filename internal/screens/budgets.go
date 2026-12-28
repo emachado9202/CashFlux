@@ -328,7 +328,7 @@ func computeBudgetViewRaw(app *appstate.App, activeMemberID string, vw period.Wi
 	input := budgeting.ViewInput{
 		Ledger:       &ledger,
 		Period:       budgeting.ResolveViewPeriod(start, end, time.Now(), pr.WeekStartWeekday(), budgetPayCycleAnchor(pr.PayCycleAnchor)),
-		Transactions: app.Transactions(), Categories: app.Categories(), Recurring: app.Recurring(),
+		Transactions: app.Transactions(), Categories: app.Categories(), Recurring: app.Recurring(), Accounts: app.Accounts(),
 		Rates: rates, Base: base, PoolRollover: pr.BudgetRolloverLeftover, ShowPrior: showLastMonth,
 	}
 	builder := newBudgetViewBuilder(input, showLastMonth)

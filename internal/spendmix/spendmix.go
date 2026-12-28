@@ -73,30 +73,36 @@ func Summarize(txns []domain.Transaction, cats []domain.Category,
 		classOf[c.ID] = c.ClassOf()
 	}
 	var m Mix
+	add := func(categoryID string, minor int64) {
+		m.TotalMinor += minor
+		if categoryID == "" {
+			m.UncategorizedMinor += minor
+			return
+		}
+		switch classOf[categoryID] {
+		case domain.ClassFixed:
+			m.FixedMinor += minor
+		case domain.ClassNonMonthly:
+			m.NonMonthlyMinor += minor
+		default:
+			m.FlexMinor += minor
+		}
+	}
 	for _, t := range txns {
 		if !t.IsExpense() || !t.CountsInReports() || !dateutil.InRange(t.Date, start, end) {
 			continue
 		}
-		amt, err := rates.ToBase(t.Amount)
-		if err != nil {
+		if t.HasSplits() {
+			// Each line counts in its own category; a discount line lowers it.
+			for _, line := range t.Splits {
+				if amount, err := rates.ToBase(line.Amount); err == nil {
+					add(line.CategoryID, -amount.Amount)
+				}
+			}
 			continue
 		}
-		v := amt.Amount
-		if v < 0 {
-			v = -v
-		}
-		m.TotalMinor += v
-		if t.CategoryID == "" {
-			m.UncategorizedMinor += v
-			continue
-		}
-		switch classOf[t.CategoryID] {
-		case domain.ClassFixed:
-			m.FixedMinor += v
-		case domain.ClassNonMonthly:
-			m.NonMonthlyMinor += v
-		default:
-			m.FlexMinor += v
+		if amount, err := rates.ToBase(t.Amount); err == nil {
+			add(t.CategoryID, -amount.Amount)
 		}
 	}
 	return m

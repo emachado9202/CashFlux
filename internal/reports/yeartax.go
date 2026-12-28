@@ -39,7 +39,8 @@ type YearTaxSummary struct {
 // YearTax rolls every income and expense transaction dated in [start, end) up by
 // category, in the base currency, for a year-end / tax summary. Transfers are
 // excluded (IsIncome / IsExpense already skip them); foreign amounts convert
-// through the FX table like the rest of the reports. Rows are sorted by largest
+// through the FX table like the rest of the reports. A split counts by its lines,
+// a discount line lowers its category, and rows left out of reports are skipped. Rows are sorted by largest
 // net magnitude first (the categories that move the return most), ties broken by
 // category id for determinism. year is echoed into the summary as the header
 // label and does not itself filter — pass the bounds that define the tax year.
@@ -47,17 +48,41 @@ func YearTax(txns []domain.Transaction, year int, start, end time.Time, rates cu
 	income := map[string]int64{}
 	expense := map[string]int64{}
 	for _, t := range txns {
-		if !dateutil.InRange(t.Date, start, end) {
+		if !t.CountsInReports() || !dateutil.InRange(t.Date, start, end) {
 			continue
 		}
 		switch {
 		case t.IsIncome():
+			if t.HasSplits() {
+				for _, line := range t.Splits {
+					conv, err := rates.Convert(line.Amount, rates.Base)
+					if err != nil {
+						return YearTaxSummary{}, err
+					}
+					income[line.CategoryID] += conv.Amount
+				}
+				continue
+			}
 			conv, err := rates.Convert(t.Amount, rates.Base)
 			if err != nil {
 				return YearTaxSummary{}, err
 			}
 			income[t.CategoryID] += conv.Abs().Amount
 		case t.IsExpense():
+			if t.HasSplits() {
+				for _, line := range t.Splits {
+					conv, err := rates.Convert(line.Amount, rates.Base)
+					if err != nil {
+						return YearTaxSummary{}, err
+					}
+					amount, err := conv.NegChecked()
+					if err != nil {
+						return YearTaxSummary{}, err
+					}
+					expense[line.CategoryID] += amount.Amount
+				}
+				continue
+			}
 			conv, err := rates.Convert(t.Amount, rates.Base)
 			if err != nil {
 				return YearTaxSummary{}, err

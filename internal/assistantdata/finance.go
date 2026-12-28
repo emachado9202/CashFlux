@@ -264,7 +264,7 @@ func (f Finance) Budgets(w reports.AskedWindow) []BudgetFact {
 		member = f.input.Scope.Owners[0]
 	}
 	budgets := budgeting.ViewBudgets(f.input.Budgets, member)
-	in := budgeting.ViewInput{Ledger: &f.netted, Transactions: f.netted, Categories: f.input.Categories, Recurring: f.input.Recurring,
+	in := budgeting.ViewInput{Ledger: &f.netted, Transactions: f.netted, Categories: f.input.Categories, Recurring: f.input.Recurring, Accounts: f.input.Accounts,
 		Period: budgeting.ResolveViewPeriod(w.Start, w.End, f.input.Now, f.input.WeekStart, f.input.PayCycleAnchor),
 		Rates:  f.input.Rates, Base: f.Base(), PoolRollover: f.input.PoolRollover}
 	names := map[string]string{}

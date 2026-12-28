@@ -57,7 +57,7 @@ func (a *App) budgetViewInput(ref time.Time, p prefs.Prefs, anchor time.Time) bu
 	ledger := budgeting.NewNettedLedger(transactions, a.TxnLinks())
 	return budgeting.ViewInput{Ledger: &ledger,
 		Period:       budgeting.ViewPeriod{Anchor: ref, Now: a.clock(), WeekStart: p.WeekStartWeekday(), PayCycleAnchor: anchor},
-		Transactions: transactions, Categories: a.Categories(), Recurring: a.Recurring(),
+		Transactions: transactions, Categories: a.Categories(), Recurring: a.Recurring(), Accounts: a.Accounts(),
 		Rates: currency.Rates{Base: base, Rates: settings.FXRates}, Base: base, PoolRollover: p.BudgetRolloverLeftover,
 	}
 }

@@ -35,10 +35,12 @@ func ResolveViewPeriod(start, end, now time.Time, weekStart time.Weekday, payCyc
 type ViewInput struct {
 	// Ledger is an explicit scope-local refund read model. When nil, the legacy
 	// transaction/netting adapter is used for compatibility with older callers.
-	Ledger                  *NettedLedger
-	Period                  ViewPeriod
-	Transactions            []domain.Transaction
-	Categories              []domain.Category
+	Ledger       *NettedLedger
+	Period       ViewPeriod
+	Transactions []domain.Transaction
+	Categories   []domain.Category
+	// Accounts tells a loan payment from a transfer into savings when a transfer is matched to a bill.
+	Accounts                []domain.Account
 	Recurring               []domain.Recurring
 	Rates                   currency.Rates
 	Base                    string
@@ -168,10 +170,16 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	v.Status.Budget = b
 	commitBudget := b
 	commitBudget.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
+	// remaining leaves out the bills that transfers paid: they are not spending,
+	// but their money is gone.
+	remaining := st.Remaining
 	if !b.IsSaving() {
-		v.Committed, err = CommittedWithRates(commitBudget, in.Recurring, in.Transactions, st.Remaining, start, end, in.Rates)
+		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, in.Transactions, in.Accounts, st.Remaining, start, end, in.Rates)
 		if err == nil {
-			v.FreeAfterCommitted, err = st.Remaining.Sub(v.Committed.Required)
+			remaining, err = st.Remaining.Sub(v.Committed.PaidByTransfer)
+		}
+		if err == nil {
+			v.FreeAfterCommitted, err = remaining.Sub(v.Committed.Required)
 		}
 		if err != nil {
 			v.CommitmentError = &BudgetEvaluationError{BudgetID: b.ID, Operation: "calculate committed budget", Err: err}
@@ -199,6 +207,12 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	if scheduledRecurring.Currency == "" {
 		scheduledRecurring = money.Zero(st.Spent.Currency)
 	}
+	if v.CommitmentError == nil && v.Committed.PaidByTransfer.IsPositive() {
+		scheduledRecurring, err = scheduledRecurring.Add(v.Committed.PaidByTransfer)
+		if err != nil {
+			matchErr = err
+		}
+	}
 	var pace Pace
 	switch {
 	case matchErr != nil:
@@ -215,10 +229,10 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	if !b.IsSaving() && !pace.PeriodEnded && !pace.OnTrack && pace.Elapsed > 0 && pace.Elapsed < 1 && st.State != StateOver {
 		v.PaceOver = pace.OverBy
 	}
-	if st.Remaining.Amount > 0 {
+	if remaining.Amount > 0 {
 		left := int((end.Sub(p.Now).Hours() + 23) / 24)
 		if left > 0 {
-			v.RestPerDay, err = money.MulDiv(st.Remaining.Amount, 1, int64(left), money.RoundTowardZero)
+			v.RestPerDay, err = money.MulDiv(remaining.Amount, 1, int64(left), money.RoundTowardZero)
 			if err != nil {
 				v.issue("calculate remaining budget per day", err)
 			}
