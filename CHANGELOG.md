@@ -19,7 +19,7 @@ and every commit updates this file under `Unreleased`.
 - A payment entered for a later day no longer frees the money of its bill before that day.
 - With leftovers of last month pooled, weekly, quarterly and yearly budgets count each ended period once, in the month after its end. Budgets that save or only track add nothing.
 - A card due on the 29th, 30th or 31st keeps a whole statement period after a short month.
-- A card that was paid too much no longer counts as debt in credit health, the health score and reports.
+- A card that was paid too much no longer counts as debt in credit health, the health score and reports. Cards still kept in the older format, which the app could not convert, stay as they were.
 
 ## [3.4.2] - 2026-12-28
 

@@ -6,7 +6,7 @@ Where ours differs:
 - Encrypted files: upstream checks the HTTP route and one format. Ours has a second route (gRPC, the one the app uses) and a second format for shared households, so both are covered. The load generator sent random bytes and now sends them in that format.
 - Bills paid by transfer: upstream adds them on each page. Here `Status` itself includes them (`WithPaid`), because closing, sweeping, covering and the rows all read it. `Purchases` takes them out again for pace and for the reasons a budget is over. Screens that do not use the budget view call `EvaluateRollupWithBills`.
 - Part payments: upstream relies on its package `repay`. Ours matches whole payments of all bills first and then smaller ones that say what they are for.
-- Overpaid cards: when an account has no recorded sign and no opening balance, the sign of the balance decides, so such a card still counts as debt.
+- Overpaid cards: only debts kept as negative balances can be seen as overpaid. On older cards that `liabconvert` could not convert, charges typed by hand lowered the debt, so a balance below zero may be a real debt and still counts as one.
 
 Not changed: the monthly total at the top of Budgets counts purchases only, so it does not include bills paid by transfer. The pacing suggestion (SMART-B9) looks at purchases only, too. Carry-over of past periods matches payments to bills as they are today; a paused or changed bill is matched in its present form.
 

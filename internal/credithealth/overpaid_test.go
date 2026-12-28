@@ -11,8 +11,8 @@ import (
 	"github.com/monstercameron/CashFlux/internal/money"
 )
 
-// A card that was paid too much uses nothing of its limit, whichever way it
-// stores what is owed. It used to count as if that much were owed, and somebody
+// A card that was paid too much uses nothing of its limit. On a card kept in
+// the older convention the same balance can be a debt, so it stays one. It used to count as if that much were owed, and somebody
 // was told to pay for a card that owes them money.
 func TestOverpaidCardUsesNothing(t *testing.T) {
 	rates := currency.Rates{Base: "USD"}
@@ -24,7 +24,7 @@ func TestOverpaidCardUsesNothing(t *testing.T) {
 	}{
 		{"owes, stored above zero", domain.LiabilityPositiveOwed, 50000, 50, 20000},
 		{"owes, stored below zero", domain.LiabilityNegativeOwed, -50000, 50, 20000},
-		{"overpaid, stored above zero", domain.LiabilityPositiveOwed, -50000, 0, 0},
+		{"below zero in the older convention", domain.LiabilityPositiveOwed, -50000, 50, 20000},
 		{"overpaid, stored below zero", domain.LiabilityNegativeOwed, 50000, 0, 0},
 		{"no known sign counts as debt", "", -50000, 50, 20000},
 	} {

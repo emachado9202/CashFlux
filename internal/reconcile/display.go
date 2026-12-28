@@ -56,12 +56,19 @@ func OwedMinor(stated int64) int64 {
 
 // Owed is what is owed on an account with this stored balance, as a non-negative figure. A card or a
 // loan that was paid too much owes nothing.
+//
+// That is only known for a debt kept as a negative balance. In the older convention, charges typed by
+// hand were stored as if they paid the debt down (see package liabconvert), so a balance below zero can
+// be a real debt there. It counts as one, because hiding a debt is worse than showing one too many.
 func Owed(a domain.Account, storedMinor int64) (int64, error) {
-	if _, err := money.Abs(storedMinor); err != nil {
+	magnitude, err := money.Abs(storedMinor)
+	if err != nil {
 		return 0, err
 	}
-	balance := money.New(storedMinor, a.Currency)
-	return OwedMinor(DisplayBalance(a, balance, balance).Balance.Amount), nil
+	if a.IsLiability() && a.InflowSign() > 0 && storedMinor > 0 {
+		return 0, nil
+	}
+	return magnitude, nil
 }
 
 // StatedOwed is the stated balance for an amount owed: the magnitude of owed as a negative figure.
