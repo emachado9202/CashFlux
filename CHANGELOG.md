@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.4.3] - 2026-12-28
+
 ### Security
 
 - The server keeps the answer to a sign-in for a retry only in encrypted form. It used to hold both session tokens in readable text in its database, and so in backups. Readable answers from earlier versions are removed when the server starts.

@@ -1,3 +1,7 @@
+## 2026-12-28 — Release v3.4.3
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.4.2 to 3.4.3, and the CHANGELOG's Unreleased section becomes [3.4.3]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-28 — Eight fixes from upstream's draft PR #924
 
 The draft was reviewed at `8020c3fed`. Most of it is upstream's new app and sync engine, which this fork does not have. Eight fixes to rules that we share were taken over; five needed code of our own.
