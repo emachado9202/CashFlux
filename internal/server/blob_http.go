@@ -66,8 +66,8 @@ func handlePutBlob(cfg Config, store *Store) http.HandlerFunc {
 			writeErrorJSON(w, ErrorReasonInvalidArgument, "blob hash mismatch")
 			return
 		}
-		mime, ok := safeBlobMIME(w, r.Header.Get("Content-Type"), data)
-		if !ok {
+		if !isSealedBlob(data) {
+			writeErrorJSON(w, ErrorReasonInvalidArgument, "only encrypted files are accepted")
 			return
 		}
 		if !withinStorageQuota(w, store, owner, hash, int64(len(data)), cfg) {
@@ -75,7 +75,7 @@ func handlePutBlob(cfg Config, store *Store) http.HandlerFunc {
 		}
 		ctx, cancel := blobIOContext(r.Context(), cfg)
 		defer cancel()
-		blob, err := store.PutLinkedBlobContext(ctx, blobRoot(cfg), data, mime, "", cfg.BlobMaxBytes, owner, workspaceID)
+		blob, err := store.PutLinkedBlobContext(ctx, blobRoot(cfg), data, sealedBlobMIME, "", cfg.BlobMaxBytes, owner, workspaceID)
 		if err != nil {
 			writeErrorJSON(w, ErrorReasonInternal, "blob write failed")
 			return
@@ -315,35 +315,6 @@ func writeBlobHeaders(w http.ResponseWriter, blob Blob) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("ETag", `"`+blob.Hash+`"`)
-}
-
-func safeBlobMIME(w http.ResponseWriter, declared string, data []byte) (string, bool) {
-	declared = strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
-	if declared != "" && forbiddenBlobMIME(declared) {
-		writeErrorJSON(w, ErrorReasonUnsupportedMedia, "blob content type is not allowed")
-		return "", false
-	}
-	sniffed := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
-	if forbiddenBlobMIME(sniffed) {
-		writeErrorJSON(w, ErrorReasonUnsupportedMedia, "blob content type is not allowed")
-		return "", false
-	}
-	if declared != "" && declared != "application/octet-stream" {
-		return declared, true
-	}
-	if sniffed == "" {
-		return "application/octet-stream", true
-	}
-	return sniffed, true
-}
-
-func forbiddenBlobMIME(mime string) bool {
-	switch mime {
-	case "text/html", "application/xhtml+xml", "image/svg+xml":
-		return true
-	default:
-		return false
-	}
 }
 
 func blobRoot(cfg Config) string {

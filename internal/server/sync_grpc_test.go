@@ -358,7 +358,7 @@ func TestSyncServiceGRPCBridgeBlobRoundTrip(t *testing.T) {
 		t.Fatalf("PutWorkspace response = %+v", put)
 	}
 
-	data := []byte("receipt over bridge")
+	data := sealTestBlob("receipt over bridge")
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 	blobURL := bridge.URL + "/v1/blobs/" + hash + "?workspaceId=w-blob-bridge"
