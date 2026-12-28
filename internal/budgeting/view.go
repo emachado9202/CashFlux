@@ -149,9 +149,15 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 		return v
 	}
 	st.End = end
+	// A payment dated after today is not spent yet, so it has not paid its bill
+	// either: until its day the bill is still to be paid.
+	posted := []domain.Transaction(in.Transactions)
+	if spendEnd.Before(end) {
+		posted = transactionsBetween(posted, start, spendEnd)
+	}
 	smoothingBudget := b
 	smoothingBudget.CategoryIDs = ScopeOf(b, v.Covers).CategoryIDs
-	offset, items, err := SmoothingLandingItemsWithRates(smoothingBudget, in.Recurring, in.Transactions, start, end, in.Rates)
+	offset, items, err := SmoothingLandingItemsWithRates(smoothingBudget, in.Recurring, posted, start, end, in.Rates)
 	if err != nil {
 		v.fail("calculate smoothed budget spend", err)
 		return v
@@ -174,7 +180,7 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	// remaining and v.Status count them, st does not.
 	remaining := st.Remaining
 	if !b.IsSaving() {
-		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, in.Transactions, in.Accounts, st.Remaining, start, end, in.Rates)
+		v.Committed, err = CommittedWithAccounts(commitBudget, in.Recurring, posted, in.Accounts, st.Remaining, start, end, in.Rates)
 		if err == nil {
 			remaining, err = st.Remaining.Sub(v.Committed.PaidByTransfer)
 		}
@@ -201,7 +207,7 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	postedRecurring := money.Zero(st.Spent.Currency)
 	var matchErr error
 	if !b.IsSaving() {
-		postedRecurring, matchErr = matchedRecurringPosted(commitBudget, in.Recurring, in.Transactions, start, end, st.Spent.Currency, in.Rates)
+		postedRecurring, matchErr = matchedRecurringPosted(commitBudget, in.Recurring, posted, start, end, st.Spent.Currency, in.Rates)
 		if matchErr != nil {
 			v.issue("match posted recurring spending", matchErr)
 		}
@@ -253,6 +259,17 @@ func EvaluateViewBudget(b domain.Budget, in ViewInput) ViewBudget {
 	v.Issues = DeduplicateViewIssues(v.Issues)
 	v.Status.Issues = v.Issues
 	return v
+}
+
+// transactionsBetween returns the transactions dated in [start, end).
+func transactionsBetween(all []domain.Transaction, start, end time.Time) []domain.Transaction {
+	var out []domain.Transaction
+	for _, t := range all {
+		if dateutil.InRange(t.Date, start, end) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func matchedRecurringPosted(budget domain.Budget, recurrings []domain.Recurring, posted []domain.Transaction, start, end time.Time, targetCurrency string, rates currency.Rates) (money.Money, error) {
