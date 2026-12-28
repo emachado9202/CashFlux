@@ -26,7 +26,7 @@ func creditHistoryHostFixture(t *testing.T) (*appstate.App, domain.Account) {
 	previousCSS := css.SetSink(reportTestCSSSink{})
 	t.Cleanup(func() { css.SetSink(previousCSS) })
 	app := primaryAccountsGoalsApp(t)
-	account := domain.Account{ID: "history-card", Name: "History card", OwnerID: domain.GroupOwnerID, Scope: domain.ScopeShared, Class: domain.ClassLiability, Type: domain.TypeCreditCard, Currency: "USD", OpeningBalance: money.Zero("USD"), CreditLimit: money.New(10000, "USD")}
+	account := domain.Account{ID: "history-card", Name: "History card", OwnerID: domain.GroupOwnerID, Scope: domain.ScopeShared, Class: domain.ClassLiability, Type: domain.TypeCreditCard, Currency: "USD", OpeningBalance: money.Zero("USD"), LiabilitySign: domain.LiabilityNegativeOwed, CreditLimit: money.New(10000, "USD")}
 	// Fixture setup inserts a valid account without creating extra automatic
 	// balance snapshots; production reads and editor writes remain unmodified.
 	if err := app.Store().PutAccount(account); err != nil {
