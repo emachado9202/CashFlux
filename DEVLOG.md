@@ -1,3 +1,7 @@
+## 2026-12-28 — Release v3.4.2
+
+Cut with `tools/release.sh`: internal/version/version.go moves from 3.4.1 to 3.4.2, and the CHANGELOG's Unreleased section becomes [3.4.2]. Pushing the tag builds the image and the droplet's deploy hook moves production to it.
+
 ## 2026-12-27 — Seven more upstream fixes, adapted to our app
 
 Upstream was reviewed up to `3d2d25940`. It has deleted the app that ours comes from, so fixes no longer apply as they are: one merged without conflicts and did not compile. Three were written again with the same rule (workspace moves, paused bills, bills paid by transfer); the others were picked and adjusted.

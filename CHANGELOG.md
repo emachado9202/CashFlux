@@ -6,6 +6,8 @@ and every commit updates this file under `Unreleased`.
 
 ## [Unreleased]
 
+## [3.4.2] - 2026-12-28
+
 ### Security
 
 - Only an owner can change another owner's account, make somebody an owner, move an owner's data, end their sessions or change the plan. Becoming an owner needs a new sign-in and ends earlier codes and sessions.
