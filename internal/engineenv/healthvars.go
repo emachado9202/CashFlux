@@ -27,6 +27,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/ledger"
 	"github.com/monstercameron/CashFlux/internal/money"
 	"github.com/monstercameron/CashFlux/internal/periodage"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 	"github.com/monstercameron/CashFlux/internal/reports"
 )
 
@@ -197,7 +198,7 @@ func healthInputs(d Data, bals map[string]money.Money) healthscore.Inputs {
 			fail("utilization", fmt.Errorf("account %s balance unavailable", a.ID))
 			break
 		}
-		owed, err := money.Abs(bal.Amount)
+		owed, err := reconcile.Owed(a, bal.Amount)
 		if err != nil {
 			fail("utilization", fmt.Errorf("account %s balance magnitude: %w", a.ID, err))
 			break

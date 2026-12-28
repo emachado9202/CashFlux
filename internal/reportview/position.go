@@ -11,6 +11,7 @@ import (
 	"github.com/monstercameron/CashFlux/internal/domain"
 	"github.com/monstercameron/CashFlux/internal/ledger"
 	"github.com/monstercameron/CashFlux/internal/money"
+	"github.com/monstercameron/CashFlux/internal/reconcile"
 	"github.com/monstercameron/CashFlux/internal/reports"
 	"github.com/monstercameron/CashFlux/internal/vitals"
 )
@@ -82,7 +83,7 @@ func BuildPosition(accounts []domain.Account, txns []domain.Transaction, flows [
 		if err != nil {
 			return fail("debt conversion", err)
 		}
-		mag, err := money.Abs(converted)
+		mag, err := reconcile.Owed(a, converted)
 		if err != nil {
 			return fail("debt magnitude", err)
 		}
